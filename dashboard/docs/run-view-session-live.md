@@ -37,6 +37,17 @@ The run survived the restart with the same `startedAt` and kept working: step 4 
 after, on the same run. Its picture at `real-session-feature-5-after-restart.png` is the first frame the
 returning server served.
 
+The watcher's own summary when it stopped:
+
+```
+reads: 307
+outages: 1 (survived: yes, same run)
+runs: JUL-421 started 2026-11-28T17:23:09.407Z
+stages: Feature -> Opening a PR
+warnings: burning_fast
+shots: 23 in ~/.local/state/julia-scratch/verify-session-live/shots
+```
+
 ## What the pictures show
 
 - `real-session-idle.png`: nothing running, a Start on each Ready card, `JUL-421` at the top.
