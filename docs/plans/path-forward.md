@@ -155,7 +155,7 @@ These override earlier lines in this file where they differ. Every step below st
 - **Advisor.** The advisor sees a card only with a PASS and its evidence, after a second FAIL, or when the builder is blocked. It checks each PASS for a rubber stamp; a rubber stamp counts as a FAIL. A blocker's fix goes through pstack as a card.
 - **Every change has a card**, corrections included.
 - **Built one step at a time.** Each step of the path is built and proven before the next is started: build, Shipping, Remediation, preview, smoke test, merge, live check, UAT after landing, retro.
-- **Memory helpers run on Mastra's suggested free default model.** This lands before the workflow work.
+- **Memory helpers run on Mastra's suggested free default model.**
 - **Tests of the machine run on free models only**, never on a real card while the machine change is unmerged.
 
 ## 14 November decisions (Todd)
