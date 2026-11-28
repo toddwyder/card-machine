@@ -5,7 +5,7 @@
 // import it takes is the playbook reader: a to-do list has to carry a playbook's own words for the
 // screen to name the stage, and copying those words here would let them drift from the skill.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -167,8 +167,8 @@ function writeReady(kind) {
 
 // A real SQLite database with the schema Mastra writes the session's to-do list into. A scene
 // with no list still gets the table, so the app reads an empty list rather than a broken file.
-function writeState(tasks, now) {
-  const db = new DatabaseSync(STATE_FILE);
+function writeState(tasks, now, file = STATE_FILE) {
+  const db = new DatabaseSync(file);
   try {
     db.exec('CREATE TABLE mastra_thread_state (threadId TEXT, type TEXT, value TEXT, createdAt INTEGER, updatedAt INTEGER, PRIMARY KEY(threadId, type))');
     if (tasks) {
@@ -199,6 +199,22 @@ export function prepare({ scene = 'running', readings = 'normal', now = NOW, rea
 export function recordSpend(tokens) {
   const record = JSON.parse(readFileSync(RUN_FILE, 'utf8'));
   writeFileSync(RUN_FILE, `${JSON.stringify({ ...record, tokens, heartbeatAt: Date.now() }, null, 2)}\n`);
+}
+
+/**
+ * The session's to-do list as it moves: rewrite the list under a running scene the way the
+ * session's next task_write would, leaving the record (and so the run) in place. Written to a
+ * second file and renamed over the first, because the app reads `state.db` while the test writes.
+ */
+export function recordSteps(playbook, statuses = []) {
+  const next = `${STATE_FILE}.next`;
+  writeState(tasks(playbook, statuses), NOW, next);
+  renameSync(next, STATE_FILE);
+  const record = JSON.parse(readFileSync(RUN_FILE, 'utf8'));
+  writeFileSync(
+    RUN_FILE,
+    `${JSON.stringify({ ...record, lastActivityAt: Date.now(), heartbeatAt: Date.now() }, null, 2)}\n`,
+  );
 }
 
 export const buildFixture = (now = NOW) => prepare({ now });
