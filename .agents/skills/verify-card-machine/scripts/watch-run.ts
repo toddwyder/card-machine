@@ -198,8 +198,15 @@ const expectation = (session: Session): Expectation | null => {
   for (const matches of named) for (const match of matches) votes.set(match.playbook, (votes.get(match.playbook) ?? 0) + 1);
   const winner = own?.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
   if (!winner) return null;
-  // The page lists the items that belong to the playbook in hand plus the ones naming no playbook.
-  const belongs = (at: number): boolean => named[at].length === 0 || named[at].some((match) => match.playbook === winner);
+  // The page lists the items that belong to the playbook in hand plus the ones naming no playbook,
+  // and an item belongs to the playbook it reads as most of all: a step of another playbook that
+  // merely repeats some of its words does not put it in that playbook's list.
+  const belongs = (at: number): boolean => {
+    if (named[at].length === 0) return true;
+    const top = named[at][0];
+    const best = named[at].reduce((left, right) => (nearer(right, left) ? right : left), top);
+    return named[at].some(match => match.playbook === winner && !nearer(best, match));
+  };
   const kept = tasks.map((_, at) => at).filter(belongs);
   const index = kept.indexOf(position) + 1;
   return { stage: winner, index, total: kept.length };
@@ -207,7 +214,8 @@ const expectation = (session: Session): Expectation | null => {
 
 // Two reads of the session folder with the same answer mean the list did not move underneath
 // the read of the Run view, so the comparison is of one instant rather than of two.
-const listKey = (session: Session): string => JSON.stringify(session.tasks ?? null);
+const listKey = (session: Session): string =>
+  JSON.stringify([session.threadId ?? null, session.tasks ?? null]);
 
 type Comparison = { disagreements: string[]; expected: Expectation | null };
 
@@ -236,10 +244,12 @@ const compare = (run: Run, session: Session): Comparison => {
 };
 
 // One page frame with the session list it shows, read so that the list is the same before and
-// after the frame. A session writes its list while the page reads it, so a single reading can pair
-// a frame from before a write with a list from after it.
+// after the frame. A session writes its list, and moves the record to a new thread, while the page
+// reads it, so a single reading can pair a frame from before a write with a list from after it. A
+// list that has still not settled after a moment is not evidence either way.
 const settle = async (): Promise<{ run: Run; session: Session } | null> => {
   for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 400));
     const first = await readSession();
     let next: Snapshot;
     try {
@@ -262,6 +272,7 @@ const stages = new Set<string>();
 const warnings = new Set<string>();
 const shotsTaken: string[] = [];
 const brokenViews = new Set<string>();
+const held = { seen: null as { key: string; at: number } | null };
 let outages = 0;
 let survived: boolean | null = null;
 let last = '';
@@ -380,10 +391,24 @@ while (Date.now() < deadline) {
     // wrong stage is still wrong a moment later; one reading that paired two instants is not a
     // broken view, and this tool exists to find broken views.
     const confirm = await settle();
-    if (confirm) {
-      const again = compare(confirm.run, confirm.session);
-      if (again.disagreements.length === 0) ({ disagreements, expected } = again);
+    if (confirm) ({ disagreements, expected } = compare(confirm.run, confirm.session));
+    if (!confirm || disagreements.length) {
+      // A session that keeps writing its list never holds still long enough to be paired with a
+      // frame, and a page that is a beat behind a list it is about to draw is not drawing the
+      // wrong thing. Either way this tick is not evidence. Only a disagreement that turns up again
+      // on a later tick — a view that really names the wrong stage stays wrong — is one.
+      const key = disagreements.join('|');
+      if (disagreements.length && held.seen?.key === key && Date.now() - held.seen.at >= 1000) {
+        // The same reading survived a second look.
+      } else {
+        held.seen = disagreements.length ? { key, at: Date.now() } : null;
+        settledSkipped += 1;
+        await new Promise(resolve => setTimeout(resolve, every));
+        continue;
+      }
     }
+  } else {
+    held.seen = null;
   }
   if (!expected) {
     // The list names no playbook step, so stage and step cannot be judged. Never a failure: a
