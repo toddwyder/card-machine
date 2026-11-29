@@ -113,6 +113,7 @@ export default {
         '\\.e2e/',
         '^graphify-out/',
         '^\\.agents/',
+        '^dashboard/next-env\\.d\\.ts$',
         plantedFixtures,
       ],
     },

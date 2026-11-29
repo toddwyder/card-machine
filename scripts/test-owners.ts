@@ -107,8 +107,7 @@ const INSTALL_ATTEMPTS = 3;
 const INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
 
 // apt inside "--with-deps" can sit for minutes on a mirror DNS failure, so each try is bounded.
-// The system libraries Chromium needs ship on the runner image; only fallback fonts come from apt,
-// so after the tries run out the browser alone is installed rather than failing the run.
+// A Chromium that never installs fails the run here, before any browser test can start.
 function installChromium(cwd: string) {
   const install = ['--no-install', 'playwright', 'install'];
   for (let attempt = 1; attempt <= INSTALL_ATTEMPTS; attempt++) {

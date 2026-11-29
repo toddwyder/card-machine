@@ -1,5 +1,8 @@
 node_modules
 .next/
+# Next writes these when it finds TypeScript in the dashboard; the committed
+# dashboard/tsconfig.json is the one to edit.
+next-env.d.ts
 test-results/
 playwright-report/
 .env

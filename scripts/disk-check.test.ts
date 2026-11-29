@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { runDailyResourceCheck } from './disk-check.ts';
+import { collectSnapshot } from './check-server-in-use.ts';
+import { evaluateServerState } from './server-in-use.ts';
+
+const SCRATCH = '/home/ubuntu/.local/state/julia-scratch';
+const CARD = 'JUL-999';
+
+function plantSession(dir: string, { ended = false } = {}) {
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({
+    card: CARD,
+    title: 'planted card',
+    startedAt: Date.now() - 60_000,
+    endedAt: ended ? Date.now() : null,
+    heartbeatAt: Date.now(),
+    status: ended ? 'done' : 'running',
+    tasks: [],
+    tokens: 0,
+  }));
+}
 
 function cleanSnapshot(overrides = {}) {
   return {
@@ -244,4 +264,26 @@ test('a machine the check cannot read is reported instead of ending the run with
   assert.equal(result.alert, true);
   assert.match(alerted, /could not read the machine/);
   assert.match(alerted, /Session record unreadable/);
+});
+
+test('a running Start card keeps its folders, and the card ending clears them', () => {
+  const root = mkdtempSync(join(SCRATCH, 'card-plant-'));
+  const sessionDir = join(root, CARD);
+  mkdirSync(sessionDir);
+  try {
+    plantSession(sessionDir);
+    const running = evaluateServerState(collectSnapshot({ local: true, sessionDir }));
+    assert.deepEqual(running.activeCards, [CARD]);
+    assert.ok(running.kept.some(item => item.name === root), 'the planted folder is kept while the card runs');
+    assert.equal(running.leftovers.some(item => item.name === root), false, 'nothing under the running card is a leftover');
+
+    plantSession(sessionDir, { ended: true });
+    const ended = evaluateServerState(collectSnapshot({ local: true, sessionDir }));
+    assert.deepEqual(ended.activeCards, []);
+    const leftover = ended.leftovers.find(item => item.name === root);
+    assert.ok(leftover, 'the same folder is a leftover once the card has ended');
+    assert.equal(leftover?.kind, 'scratch');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
