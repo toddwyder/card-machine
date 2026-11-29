@@ -27,6 +27,7 @@ export const PROGRAMS = [
   ['scripts/julia-agents.mjs', 'Runs a machine command with the Julia keys it needs.'],
   ['dashboard/lib/card-session.ts', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
   ['machine/card-run.ts', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
+  ['machine/refuse-a-step-outside-the-playbook.ts', 'The card run\'s to-do list: refuses an item that names no step of the playbook the run follows, at the moment the session writes it.'],
 ].map(([path, what]) => ({ path, what }));
 
 // Every plain program in the machine folder belongs on the list, so a piece

@@ -1,0 +1,11 @@
+{
+  "PreToolUse": [
+    {
+      "type": "command",
+      "command": "node machine/refuse-a-step-outside-the-playbook.ts",
+      "matcher": { "tool_name": "^(task_write|task_update)$" },
+      "description": "A card run's to-do list is its playbook's steps, so an item that names no step of that playbook is refused when it is written.",
+      "timeout": 15000
+    }
+  ]
+}

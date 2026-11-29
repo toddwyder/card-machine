@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { foldRunView, playbookName, readPlaybooks, runSteps } from './run-view.ts';
+import { foldRunView, playbookName, readPlaybooks, reportsIn, runSteps, stepsOutsideThePlaybook } from './run-view.ts';
 import type { Playbook, RunViewSettings, RunViewSnapshot, SessionRecord, Task } from './run-view.ts';
 
 const settings: RunViewSettings = { stuckAfterMs: 420000, quotaLowPercent: 20, burningFastTokensPerMinute: 25000 };
@@ -70,7 +70,8 @@ test('a session that writes its own detail after a step still lands on that step
   assert.equal(steps.stage, 'Feature');
   assert.equal(steps.total, 8);
   assert.equal(steps.index, 5);
-  assert.equal(steps.current!.title, tasks[4].content);
+  // The step on screen is the playbook's step, not the sentence the session wrote about it.
+  assert.equal(steps.current!.title, stepsOf('feature')[4]);
 });
 
 test('the run follows the session into the playbook it appended after its own', () => {
@@ -92,13 +93,16 @@ test('an in-progress step in an earlier playbook wins', () => {
   assert.equal(steps.index, 2);
 });
 
-test('a step the session wrote in its own words stays on the list', () => {
+test('an item the session wrote in its own words is not a step on the screen', () => {
+  // A to-do item is a report about a step, not a step of its own. The session's work item is its
+  // own business; the screen draws the playbook's steps and nothing else.
   const tasks = listOf('feature', []);
   tasks.splice(2, 0, { id: 'step-own', content: 'Ask Todd which card title to use', status: 'pending' });
   const steps = runSteps(tasks);
   assert.equal(steps.stage, 'Feature');
-  assert.equal(steps.total, 9);
-  assert.equal(steps.list[2].title, 'Ask Todd which card title to use');
+  assert.equal(steps.total, 8);
+  assert.deepEqual(steps.list.map(entry => entry.title), stepsOf('feature'));
+  assert.deepEqual(stepsOutsideThePlaybook(tasks, 'feature'), ['Ask Todd which card title to use']);
 });
 
 test('a finished list reads its last step, and a list no playbook writes reads nothing', () => {
@@ -128,15 +132,32 @@ test('a declared playbook names the stage and its own steps before the session w
   assert.equal(run.steps.total, stepsOf('autopilot-full').length);
 });
 
-test('a declared playbook keeps its name while the session writes the work its own steps', () => {
-  // Autopilot-full carries the card, and the root session names the work it hands out. The stage
-  // stays the playbook Start began; the step in hand moves with the session's list.
+test('a declared playbook draws only its own steps, never the words the session wrote', () => {
+  // Autopilot-full carries the card. Another playbook's steps, or a session's own work items, are
+  // not steps of the declared playbook, so the screen keeps Autopilot-full's steps.
   const tasks = listOf('feature', []);
   tasks[2].status = 'in_progress';
   const steps = runSteps(tasks, playbooks, 'autopilot-full');
   assert.equal(steps.stage, 'Autopilot-full');
-  assert.equal(steps.total, 8);
-  assert.equal(steps.index, 3);
+  assert.equal(steps.total, stepsOf('autopilot-full').length);
+  assert.deepEqual(steps.list.map(entry => entry.title), stepsOf('autopilot-full'));
+  assert.equal(steps.index, 1);
+  assert.deepEqual(stepsOutsideThePlaybook(tasks, 'autopilot-full'), tasks.map(task => task.content));
+});
+
+test('the steps a session never reported are not steps, even in a declared playbook', () => {
+  // JUL-426's bug, in one call: a session copied Autopilot-full's steps, then replaced them with
+  // work of its own. The screen showed those borrowed words as Autopilot-full's steps, 2 of 2.
+  const borrowed = [
+    { id: 'a', content: 'Bake a chocolate cake', status: 'pending' },
+    { id: 'b', content: 'Walk the dog', status: 'in_progress' },
+  ];
+  const steps = runSteps(borrowed, playbooks, 'autopilot-full');
+  assert.equal(steps.stage, 'Autopilot-full');
+  assert.equal(steps.index, 1);
+  assert.equal(steps.total, stepsOf('autopilot-full').length);
+  assert.deepEqual(steps.list.map(entry => entry.status), Array(steps.total).fill('pending'));
+  assert.deepEqual(reportsIn(borrowed).loose, ['Bake a chocolate cake', 'Walk the dog']);
 });
 
 test('only a live session is drawn as a run', () => {
