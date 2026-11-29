@@ -124,10 +124,8 @@ jobs:
         run: npm run check:language
       - name: Type check the maintained TypeScript
         run: npm run check:types
-      - name: Guard the workflow folder
-        run: npm run guard:flow
-      - name: Guard the machine boundaries
-        run: npm run guard:boundaries
+      - name: Guard that every code file is reached from a live entry point
+        run: npm run guard:reach
 
   checks:
     needs: [changes, repository-hygiene, package-tests, web]

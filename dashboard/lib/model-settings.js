@@ -8,8 +8,7 @@ import ROLES from '../config/roles.json' with { type: 'json' };
 export const ROLE_GROUPS = ROLES.groups;
 const EFFORT = { unlimited: 'max', large: 'xhigh', medium: 'high', small: 'medium' };
 
-// The model a Lead run uses before anyone saves a pick: what scripts/install-lead-model.mjs
-// writes into the Lead setting file on a fresh machine.
+// The model a card session uses before anyone saves a pick in mission control.
 export const LEAD_DEFAULT_MODEL = 'commandcode/deepseek/deepseek-v4.1-flash';
 
 export function settingsPaths(home = homedir()) {
@@ -143,7 +142,7 @@ export function saveSettings(choice, { models, paths = settingsPaths() }) {
           renameSync(item.temporary, item.file);
         }
       } catch (rollback) {
-        throw new AggregateError([error, rollback], 'Settings could not be saved or restored. Check both settings files before restarting Studio.');
+        throw new AggregateError([error, rollback], 'Settings could not be saved or restored. Check both settings files before restarting mission control.');
       }
     }
     throw error;

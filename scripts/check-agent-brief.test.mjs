@@ -23,18 +23,18 @@ Todd reads one short section at the end of a draft and knows what still stands b
 - A draft that breaks one rule names that rule on one line of the Checked section.
 - The Checked section sits at the end of the draft and a second run leaves it alone.
 - The command that checks a draft exits nonzero while any rule fails.
-- Every rule reads the draft through the card reader that \`machine/flow/task.mjs\` owns.
+- Every rule reads the draft through the card reader that \`dashboard/lib/card-session.mjs\` owns.
 
 ## Proof
 
 - \`node --test scripts/check-agent-brief.test.mjs\` prints one case per rule, and its output names every rule.
 - \`node scripts/check-agent-brief.mjs\` runs twice on a draft, and the saved section holds one heading on the second run.
 - The same command on a draft with one broken rule exits with status 1, and its printed section names that rule on one line.
-- \`machine/flow/task.mjs\` exports the heading table, and the test compares its part list with the list the checker prints.
+- \`dashboard/lib/card-session.mjs\` exports the heading table, and the test compares its part list with the list the checker prints.
 
 ## What we know
 
-- The checker reads headings through the card reader, and the reader's table lives in \`machine/flow/task.mjs\`.
+- The checker reads headings through the card reader, and the reader's table lives in \`dashboard/lib/card-session.mjs\`.
 - The five writing-for-agents rules already run on every draft, as records in \`scripts/check-agent-brief.mjs\`.
 - Todd judges wording at approval and the fresh review reads the same section, per \`docs/review.md\` and the [guide](https://example.com/guide).
 
@@ -49,7 +49,7 @@ const COPIED = 'The draft names each rule it breaks and leaves every passing rul
 const COPIED_DOC = `# Rules\n\nOne hard rule. ${COPIED}\n`;
 
 const NAMED = [
-  'machine/flow/task.mjs', 'scripts/check-agent-brief.test.mjs', 'scripts/check-agent-brief.mjs', 'docs/review.md',
+  'dashboard/lib/card-session.mjs', 'scripts/check-agent-brief.test.mjs', 'scripts/check-agent-brief.mjs', 'docs/review.md',
   'docs/plans/path-forward.md', 'scripts/linear-token.mjs', 'scripts/linear-cli.mjs',
   '.agents/skills/poteto-mode/playbooks/autonomous-run.md', '.agents/skills/poteto-mode/playbooks/hillclimb.md',
 ];
@@ -90,10 +90,10 @@ function edit(text, from, to) {
 const DONE_LINE_ONE = '- A draft that breaks one rule names that rule on one line of the Checked section.';
 const DONE_LINE_TWO = '- The Checked section sits at the end of the draft and a second run leaves it alone.';
 const DONE_LINE_THREE = '- The command that checks a draft exits nonzero while any rule fails.';
-const DONE_LINE_FOUR = '- Every rule reads the draft through the card reader that `machine/flow/task.mjs` owns.';
+const DONE_LINE_FOUR = '- Every rule reads the draft through the card reader that `dashboard/lib/card-session.mjs` owns.';
 const PROOF_LINE_ONE = '- `node --test scripts/check-agent-brief.test.mjs` prints one case per rule, and its output names every rule.';
 const PROOF_LINE_THREE = '- The same command on a draft with one broken rule exits with status 1, and its printed section names that rule on one line.';
-const PROOF_LINE_FOUR = '- `machine/flow/task.mjs` exports the heading table, and the test compares its part list with the list the checker prints.';
+const PROOF_LINE_FOUR = '- `dashboard/lib/card-session.mjs` exports the heading table, and the test compares its part list with the list the checker prints.';
 const KNOWN_LINE_TWO = "- The five writing-for-agents rules already run on every draft, as records in `scripts/check-agent-brief.mjs`.";
 
 test('the good card passes every check', async t => {
@@ -279,7 +279,7 @@ test('a source that names the part of the file passes, while plain prose still f
   const prose = await check(t, edit(
     GOOD,
     KNOWN_LINE_TWO,
-    '- The checker reads headings through the card reader in `machine/flow/task.mjs` and that file is the one it uses.',
+    '- The checker reads headings through the card reader in `dashboard/lib/card-session.mjs` and that file is the one it uses.',
   ));
   assert.deepEqual(statuses(prose.results), ['known-pointers']);
 });

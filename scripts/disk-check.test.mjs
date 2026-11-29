@@ -14,7 +14,7 @@ function cleanSnapshot(overrides = {}) {
     scratchEntries: [],
     scratchCards: [],
     builderArtifacts: [],
-    oldStudioEntries: [],
+    oldRunEntries: [],
     mastracodeEntries: [],
     homeExtras: [],
     ...overrides,

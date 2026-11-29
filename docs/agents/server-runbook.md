@@ -18,55 +18,15 @@ node scripts/julia-agents.mjs -- <command> [args...]
 
 The wrapper reads `/home/ubuntu/.config/julia-agents/service-account-token`, clears inherited 1Password authentication overrides, and invokes `op run --env-file=scripts/julia-agents.env`. It then runs the command through `scripts/linear-token.mjs`, which trades the "Julia controller" app's client pair for a Linear access token at the start of every run and passes it as `LINEAR_API_KEY` in the form `Bearer <token>`, so no long-lived Linear key sits on the machine. Never print credentials, OAuth links or codes, pairing material, or raw credential-bearing subprocess output.
 
-## Starting a card in Studio
+## Starting a card
 
-Studio's agent list includes **Lead**, the existing Flow build Agent. Its instructions are the complete repository poteto-mode skill, loaded when Studio creates the Agent. Open Lead's chat and type the task and its stop point. For a build that stops at the pull request, include "Stop when the pull request is open and up to date. Shipping runs separately."
+A card begins when Todd presses Start on it in mission control's Run view, and nowhere else. No script starts one. He types the card key (`JUL-<number>`) and picks the Lead model; `dashboard/app/api/start/route.js` reads the card from Linear and hands it to `dashboard/lib/card-session.mjs`, which launches one Mastra Code session for it.
 
-Lead reads its model from `~/.config/julia/lead-model`, independently of the coder's pstack role. Run `node scripts/install-lead-model.mjs` once to create the initial setting. It preserves an existing file. The setting holds one paid model id (`<provider>/<model>`) and uses Mastra Code's ChatGPT login. The Lead reads the file at each model call, so an edit reaches the next call with Studio left running. A missing setting prevents Lead from starting and names the installer command. See [the Lead build record](jul-339/build.md) for the dated model choice and acceptance checks.
+The session runs `machine/card-run.mjs` in a systemd user unit of its own (`systemd-run --user --unit=<card> --collect --slice=card.slice`), so restarting mission control does not end a card with it. Its instructions are the repository poteto-mode skill loaded at start, and its model is the Lead model picked in mission control, which `dashboard/lib/model-settings.js` keeps in `~/.config/julia/lead-model` and `~/.config/julia/lead-role-models.md`; the default is used until someone saves a pick. The session never decides what a card needs.
 
-Mastra prices a run from its own copy of models.dev. `julia-studio.service` turns the daily refresh on
-with a drop-in (`~/.config/systemd/user/julia-studio.service.d/pricing.conf` sets
-`MASTRA_AUTO_REFRESH_PRICING=true`); without it Mastra reads only the price table installed with the
-program. The run record and the model picker read the same refreshed copy, so a price corrected at
-models.dev reaches both at once.
+Start writes one record per run to `.artifacts/run-view/run.json` under the repository (`RUN_VIEW_SESSION_DIR` moves it). The record holds the card, its thread, its to-do list, tokens, the start time, a heartbeat every two seconds and the end time. A record with no end time and a heartbeat under 30 seconds old is a card that is running; that record is the only list of running cards on this machine, and both the Run view and the disk check read it. Read it by hand with `cat .artifacts/run-view/run.json`.
 
-The `card-path` workflow begins in Mastra Studio's run form. No script starts a card.
-
-```sh
-cd /home/ubuntu/julia-builder
-node scripts/julia-agents.mjs -- npx mastra dev
-```
-
-Run it from the repository root: the CLI looks for `src/mastra/index.ts` there. The server answers on
-`:4111` by default. `FLOW_DIR` is where the run's state (`state.db`) and trace (`trace.duckdb`) are
-written, and it defaults to `.artifacts/flow/studio` under the repository; set it to an absolute path
-to keep runs apart. The repository the machine itself runs from is `FLOW_REPO`, default the working
-directory. The target project checkout a card builds in is `FLOW_PROJECT_REPO`, and its GitHub
-`owner/name` slug is `FLOW_PROJECT_GITHUB_REPO`; both are required at start-up and must be set.
-
-In Studio, pick the `card-path` workflow and press run. The form asks for `card` and `kind`
-(`product` or `machine`) and nothing else; the workflow copies both into saved state and opens
-`<FLOW_DIR>/<card>/` for that card's artifacts, verdict queues and stop report.
-Because the saved state starts empty, a run started here needs no preparation.
-Each card slice starts under a built-in $4 spending limit (`COST_LIMIT_DOLLARS` in `machine/flow/agents.mjs`, overridable with `FLOW_CARD_LIMIT_DOLLARS`). Studio enforces no token cap and does not read `FLOW_DOLLAR_CAP` or `FLOW_TOKEN_CAP` from the environment.
-
-A card that waits for Todd is answered from the command line, which reads the card out of the run's
-saved snapshot:
-
-```sh
-node machine/flow/run.mjs status --dir .artifacts/flow/studio --run-id <run id>
-node machine/flow/run.mjs resume --dir .artifacts/flow/studio --run-id <run id> --answer yes
-node machine/flow/run.mjs cost --dir .artifacts/flow/studio
-```
-
-`docs/agents/machine-programs.md` names every program that starts a card or carries a stage, and
-`node scripts/machine-programs.mjs --check` fails a pull request that changes one without updating
-the list. Run `node scripts/machine-programs.mjs --write` and commit the list with the change.
-
-`npm run check:studio` boots its own Studio server on a spare port, reads the run form back from
-`/api/workflows`, and fails unless it asks for `card` and `kind` alone. It needs the project folder to
-itself, so stop any Studio server already running here first; it is not a CI check because it fetches
-the CLI and takes about a minute.
+`docs/agents/machine-programs.md` names every program that starts a card or carries a stage, and `node scripts/machine-programs.mjs --check` fails a pull request that changes one without updating the list. Run `node scripts/machine-programs.mjs --write` and commit the list with the change.
 
 ## The dashboard service
 
@@ -97,8 +57,8 @@ in which case the next timer run does the work.
 
 ## Scratch and daily maintenance
 
-Throwaway copies use `~/.local/state/julia-scratch` by default. Studio run state stays
-in `.artifacts/flow` so a run waiting for Todd can resume after any number of days. The user tmpfiles configuration `~/.config/user-tmpfiles.d/julia-scratch.conf`
+Throwaway copies use `~/.local/state/julia-scratch` by default. Each card run's record stays
+in `.artifacts/run-view` so a card can be read back after any number of days. The user tmpfiles configuration `~/.config/user-tmpfiles.d/julia-scratch.conf`
 cleans entries untouched for three days. The disk check also sweeps `/tmp`, removing entries untouched for
 24 hours except `/tmp/mc` and `systemd-private-*` folders, which belong to Mastra Code and to a live
 service respectively. The stock `systemd-tmpfiles-clean.timer` runs daily.
@@ -108,15 +68,15 @@ User lingering is enabled, so user timers continue without a login. Inspect them
 The disk check alerts Todd on JUL-276 only when the machine fails to recover alone (below 10 GB free disk, below 1024 MB available memory, or leftovers remain after cleanup) through the Julia controller account.
 Inspect its result with `journalctl --user -u julia-disk-check.service`.
 
-The check wakes Studio before it judges anything: if the Studio address refuses, it starts `card-machine-studio.service` and waits up to 30 seconds for an answer. Studio runs under `mastra dev`, which restarts on every change under the repository, so a check that ran while a card was being written would otherwise see a silent server. While Studio stays silent the check deletes nothing at all: every item is kept with the reason `Studio unreachable`, and the run reports FAIL so the silence is visible. Cleanup decisions need Studio's answer because that answer is what says which cards are running, waiting or resumable.
+The check answers that question from Start's session record, and nothing else. A record that cannot be read cannot say which card is running, so the check deletes nothing at all: every item is kept with the reason `Session record unreadable`, and the run reports FAIL so the silence is visible. A machine with no record at all has never had a card started on it, and nothing is running.
 
-Disk reclaim waits for a quiet server too: it runs only when Studio answers and no card is running, because a card's build is what fills the image list, the package caches and `/tmp`. It reports the wait as a problem and frees nothing rather than guess. The check asks Studio twice on that path, once before the cleanup and once more before it frees anything, so a card that starts while the cleanup runs stops both. `npm run check:server -- --clean` and the cleanup a card start performs each ask once only; they delete the same rows the check prints, and neither touches reclaim.
+Disk reclaim waits for a quiet machine too: it runs only when the session record is readable and no card is running, because a card's build is what fills the image list, the package caches and `/tmp`. It reports the wait as a problem and frees nothing rather than guess. The check reads the record twice on that path, once before the cleanup and once more before it frees anything, so a card that starts while the cleanup runs stops both. `npm run check:server -- --clean` and the cleanup a card start performs each ask once only; they delete the same rows the check prints, and neither touches reclaim.
 
-Each state file under `.artifacts/flow/studio` is kept, as are the checkouts and services the machine is built from. Files a live process holds open are kept too. A fixed list would go stale, so `scripts/server-in-use.mjs` asks: a user or system unit is in use when it is named in `IN_USE_SPEC`, a process is in use when it belongs to one of those units, to a terminal a person is using, or to a running card, and a folder is in use when a named current use points at it. While any card is running, no unit is stopped, whatever its state, because the card may have installed it and not started it yet. An enabled unit, or one an enabled timer wakes, whose `ExecStart` or `WorkingDirectory` points into the old setup is a leftover, unless its name is in `IN_USE_SPEC` — the unit that owns that address has to move it, not the nightly cleanup. One limit is known: the unit scan keeps one file per unit name, so when a user and a system unit share a name only the first folder walked is read. No such pair exists on this server; if one appears, split the names. The Studio folder itself is never pruned: `trace.duckdb` is what the Run view reads, so it stays even when no card is running.
+The checkouts and services the machine is built from are kept. Files a live process holds open are kept too. A fixed list would go stale, so `scripts/server-in-use.mjs` asks: a user or system unit is in use when it is named in `IN_USE_SPEC`, a process is in use when it belongs to one of those units, to a terminal a person is using, or to a running card, and a folder is in use when a named current use points at it. While any card is running, no unit is stopped, whatever its state, because the card may have installed it and not started it yet. An enabled unit, or one an enabled timer wakes, whose `ExecStart` or `WorkingDirectory` points into the old setup is a leftover, unless its name is in `IN_USE_SPEC` — the unit that owns that address has to move it, not the nightly cleanup. One limit is known: the unit scan keeps one file per unit name, so when a user and a system unit share a name only the first folder walked is read. No such pair exists on this server; if one appears, split the names. The old workflow's run state under `.artifacts/flow` is kept only while a card runs, because a card's files may sit under it; once no card runs, it is a leftover like any other.
 
 ### The Run view service
 
-`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314 with `FLOW_DIR` set to the Studio folder. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/card-machine-run-view.service` holds the copy to install, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
+`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/card-machine-run-view.service` holds the copy to install, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
 
 
 ### `/tmp/mc` belongs to Mastra Code and is never deleted
@@ -148,9 +108,7 @@ starts while another holds it gets no tracing at all, silently, for its whole li
 from it reads unknown. Run one traced session at a time; a session started while another is open is
 the one that loses its rows. `MASTRA_APP_DATA_DIR` moves the store with the rest of the data.
 
-Trace size is held by Mastra's storage retention (`retention.observability`), which `machine/flow/mastra.mjs` prunes at the end of every card.
-
-That retention does not hold Mastra Code's own store. Its stock install prunes rows on every session open (14 days, at most 50 000 rows a table), and DuckDB keeps the pages those rows used, so the file only grows: on 26 November it held 13.2 GB after eleven days, about 1.2 GB a day, and it was the measurement behind JUL-417's disk growth. Two facts follow. `scripts/disk-reclaim.mjs` deletes the store only when no process holds it open and it is over `MASTRACODE_TRACE_MAX_MB`, because deleting a file a session holds frees nothing until that session exits. And `observability.localTracing` in `~/.local/share/mastracode/settings.json` switches the store off entirely; it is `false` on this server, so a session started from now on records no local traces. The card-path trace in `.artifacts/flow/studio/trace.duckdb` is a different file and is untouched by either.
+Mastra Code's store prunes rows when a session opens (14 days, at most 50 000 rows a table), and DuckDB keeps the pages those rows used, so the file only grows: on 26 November it held 13.2 GB after eleven days, about 1.2 GB a day, and it was the measurement behind JUL-417's disk growth. Two facts follow. `scripts/disk-reclaim.mjs` deletes the store only when no process holds it open and it is over `MASTRACODE_TRACE_MAX_MB`, because deleting a file a session holds frees nothing until that session exits. And `observability.localTracing` in `~/.local/share/mastracode/settings.json` switches the store off entirely; it is `false` on this server, so a session started from now on records no local traces.
 
 Reading a trace file by hand needs a DuckDB client from somewhere that has one installed, because the
 repo root does not. The dashboard's dependencies carry one, and so does the installed program:

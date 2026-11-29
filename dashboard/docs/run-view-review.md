@@ -19,6 +19,6 @@ Ran as Impeccable's own dual-agent finish review (Assessment A design review + A
 
 ## Proof provenance
 
-- `npx e2e run tests/run-view.e2e.ts --trace on --output .e2e/proof/run-view` (run `01a208f5-0c67-7904-b8c5-04642f4ceb55`, 6/6 passed in 16.90s against `next start` with fixture logs written via `machine/flow/live.mjs`).
+- `npx e2e run tests/run-view.e2e.ts --trace on --output .e2e/proof/run-view` (run `01a208f5-0c67-7904-b8c5-04642f4ceb55`, 6/6 passed in 16.90s against `next start` with fixture logs written by the suite's own fixture).
 - `node dashboard/scripts/quota-live-check.mjs` (local check without OVH server credentials: all 3 providers failed/401 and reader returned `unknown`).
 - Real-run proof beside the trace record remains open by Todd's decision for the next real card.

@@ -1,87 +1,95 @@
-// Guards the machine workflow folder's place in the repo: it reaches no stage it replaced,
-// it imports only the packages the card allows, and every piece in it is reachable from its entry.
-// Run it with `npm run guard:flow`, which names the folder and the entry together.
+// Every code file in this repository must be reached from a live entry point: Start,
+// mission control, the server's services and timers, or CI. A file nothing reaches is
+// dead weight from an old workflow, and this rule names it so the pull request fails.
+//
+// The entries below are the files those live paths load first. A live path that names a
+// file by string instead of importing it (a runner spawned by path, a reporter handed to
+// a test runner) lists that file here too, marked as such.
+//
+// Planted guard fixtures and the vendored skills under .agents are not product code and
+// sit outside the rule. Tests count as entries because the test runner discovers them.
 
-const FLOW = '^machine/flow/';
-const ENTRY = '^machine/flow/run\\.mjs$';
-const JULIA = '^(?:app|lib)/';
-const MACHINE = '^(?:machine|src/mastra)/';
-
-const allowedPackages = [
-  '@mastra/core',
-  '@mastra/duckdb',
-  '@mastra/libsql',
-  '@mastra/mcp',
-  '@mastra/memory',
-  '@mastra/observability',
-  '@duckdb/node-api',
-  'zod',
+const START_AND_MISSION_CONTROL = [
+  '^dashboard/app/api/start/route\\.js$',
+  '^dashboard/app/api/run-view/route\\.js$',
+  '^dashboard/app/page\\.jsx$',
+  '^dashboard/app/run-view\\.jsx$',
+  '^dashboard/app/layout\\.jsx$',
+  '^dashboard/next\\.config\\.mjs$',
+  '^machine/card-run\\.mjs$',
 ];
 
-const anyPackage = `(?:${allowedPackages.join('|')})`;
-const subscriptionProviderPattern = '^(?:@mastra/code-sdk/providers/(?:openai-codex|claude-max))$|(?:^|/)node_modules/@mastra/code-sdk/dist/providers/(?:openai-codex|claude-max)\\.(?:js|cjs)$';
-const allowedPackagePattern = `^(?:${anyPackage})(?:$|/)|(?:^|/)node_modules/(?:${anyPackage})(?:$|/)|${subscriptionProviderPattern}`;
-const outsidePackagePattern = '^(?:@|[a-zA-Z])|/node_modules/';
+const SERVER_SERVICES_AND_TIMERS = [
+  '^scripts/julia-agents\\.mjs$',
+  '^scripts/disk-check\\.mjs$',
+  '^scripts/update-skills\\.mjs$',
+  '^scripts/update-report\\.mjs$',
+];
+
+const CI = [
+  '^scripts/check-skill-names\\.mjs$',
+  '^scripts/check-skill-versions\\.mjs$',
+  '^scripts/check-pstack-pin\\.mjs$',
+  '^scripts/check-agent-links\\.mjs$',
+  '^scripts/check-no-adr-folder\\.mjs$',
+  '^scripts/check-doc-models\\.mjs$',
+  '^scripts/check-role-models\\.mjs$',
+  '^scripts/check-graph-sources\\.mjs$',
+  '^scripts/machine-programs\\.mjs$',
+  '^scripts/check-no-julia-reach\\.mjs$',
+  '^scripts/check-branch-pr\\.mjs$',
+  '^scripts/test-owners\\.mjs$',
+  '^scripts/check-language-rule\\.ts$',
+  '^dashboard/playwright\\.config\\.mjs$',
+  '^e2e\\.config\\.ts$',
+  // The mutation audit workflow runs Stryker with this config.
+  '^stryker\\.config\\.mjs$',
+];
+
+const WORK_THAT_RUNS_ON_A_CHECKOUT = [
+  // Named by path rather than imported: the test runner is handed this reporter file, and
+  // julia-agents spawns the token trade as its own command.
+  '^scripts/test-owners-playwright\\.mjs$',
+  '^scripts/linear-token\\.mjs$',
+  // The checks an operator runs on this machine, named in package.json.
+  '^scripts/check-server-in-use\\.mjs$',
+  '^scripts/check-agent-brief\\.mjs$',
+  '^dashboard/scripts/quota-live-check\\.mjs$',
+  // Named by the browser suite's own webServer command rather than imported.
+  '^dashboard/tests/start-server\\.mjs$',
+  '^\\.dependency-cruiser\\.mjs$',
+];
+
+const TEST_FILES = [
+  '(?:^|/)[^/]+\\.test\\.(?:mjs|js|ts)$',
+  '^tests/[^/]+\\.e2e\\.ts$',
+  '^dashboard/tests/[^/]+\\.spec\\.mjs$',
+];
+
+export const liveEntries = [
+  ...START_AND_MISSION_CONTROL,
+  ...SERVER_SERVICES_AND_TIMERS,
+  ...CI,
+  ...WORK_THAT_RUNS_ON_A_CHECKOUT,
+  ...TEST_FILES,
+];
+
+const plantedFixtures = '^machine/guards/fixtures/';
 
 export default {
   forbidden: [
     {
-      name: 'flow-reaches-no-old-stage',
+      name: 'no-code-outside-a-live-entry-point',
       severity: 'error',
       comment:
-        'The workflow folder carries a card through every stage, so it may not import a stage folder it replaced.',
-      from: { path: FLOW },
-      to: { path: '^machine/(shipping|merge|remediation)/' },
-    },
-    {
-      name: 'flow-imports-only-allowed-packages',
-      severity: 'error',
-      comment: `The workflow folder imports only these packages: ${allowedPackages.join(', ')}.`,
-      from: { path: FLOW },
+        'Every code file is reached from Start, mission control, a server service or timer, or CI. A file nothing reaches belongs to a workflow that is gone.',
+      from: { path: liveEntries },
       to: {
-        dependencyTypesNot: ['core', 'local'],
-        path: outsidePackagePattern,
-        pathNot: allowedPackagePattern,
-      },
-    },
-    {
-      name: 'flow-denies-mastra-code-sdk',
-      severity: 'error',
-      comment: 'The workflow folder uses only Mastra Code subscription providers, not its coding agent.',
-      from: { path: FLOW },
-      to: {
-        dependencyTypesNot: ['core', 'local'],
-        path: '^(?:@mastra/code-sdk)(?:$|/)|(?:^|/)node_modules/@mastra/code-sdk(?:$|/)',
-        pathNot: subscriptionProviderPattern,
-      },
-    },
-    {
-      name: 'flow-piece-reachable-from-entry',
-      severity: 'error',
-      comment:
-        'Every file in the workflow folder is reachable from the entry, so no stage or rule sits outside the card path.',
-      from: { path: ENTRY },
-      to: {
-        path: FLOW,
-        pathNot: '\\.test\\.mjs$',
+        path: '\\.(?:mjs|js|jsx|ts|tsx)$',
+        // An entry point is the start of a live path, not a stop along one.
+        pathNot: [plantedFixtures, '^node_modules/', ...liveEntries],
         reachable: false,
       },
-    },
-    {
-      name: 'julia-imports-no-machine',
-      severity: 'error',
-      comment:
-        'Julia serves households and the machine builds cards, so Julia code may not import machine code.',
-      from: { path: JULIA },
-      to: { path: MACHINE },
-    },
-    {
-      name: 'machine-imports-no-julia',
-      severity: 'error',
-      comment:
-        'Julia serves households and the machine builds cards, so machine code may not import Julia code.',
-      from: { path: MACHINE },
-      to: { path: JULIA },
     },
     {
       name: 'no-non-package-json',
@@ -95,6 +103,17 @@ export default {
   ],
   options: {
     doNotFollow: { path: 'node_modules' },
+    exclude: {
+      path: [
+        '^\\.[^/]+/',
+        '\\.artifacts/',
+        '\\.next/',
+        '\\.e2e/',
+        '^graphify-out/',
+        '^\\.agents/',
+        plantedFixtures,
+      ],
+    },
     combinedDependencies: true,
   },
 };

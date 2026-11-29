@@ -166,23 +166,25 @@ test('one failed system-package install is retried and the run goes on', t => {
   assert.match(result.stderr, /try 1 of 3/);
 });
 
-test('when apt stays unreachable, Chromium alone is installed and the run goes on', t => {
+test('when the system packages never install, the run fails after every try', t => {
   const f = fixture(t);
   const calls = failingInstaller(f, 0, { depsOnly: true });
   const result = f.run('--install-browsers', 'local');
-  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.notEqual(result.status, 0);
   assert.deepEqual(calls(), [
     ['install', '--with-deps', 'chromium'], ['install', '--with-deps', 'chromium'], ['install', '--with-deps', 'chromium'],
-    ['install', 'chromium'],
   ]);
-  assert.match(result.stderr, /without system packages/);
+  assert.match(result.stderr, /try 3 of 3/);
+  assert.match(result.stderr, /Chromium install failed all 3 tries/);
 });
 
-test('a Chromium download that fails even without apt still fails the run', t => {
+test('a browser install that fails on every try fails the run without a browser test', t => {
   const f = fixture(t);
-  failingInstaller(f, 99);
+  const calls = failingInstaller(f, 99);
   const result = f.run('--install-browsers', 'local');
   assert.notEqual(result.status, 0);
+  assert.equal(calls().length, 3);
+  assert.doesNotMatch(result.stdout, /playwright test/);
 });
 
 test('failing Node tests emit one readable annotation each, without suite duplicates or passing tests', t => {

@@ -89,8 +89,7 @@ function installChromium(cwd) {
     try { return execute('npx', [...install, '--with-deps', 'chromium'], cwd, { timeout: INSTALL_TIMEOUT_MS }); }
     catch (error) { console.error(`::warning::Chromium install with system packages failed (try ${attempt} of ${INSTALL_ATTEMPTS}) in ${cwd}: ${error.message}`); }
   }
-  console.error(`::warning::Installing Chromium without system packages in ${cwd}; apt was unreachable`);
-  execute('npx', [...install, 'chromium'], cwd);
+  throw new Error(`Chromium install failed all ${INSTALL_ATTEMPTS} tries in ${cwd}; no browser test can start`);
 }
 
 export function runOwnedTests(environment, { root = process.cwd(), plan = testOwners(root) } = {}) {

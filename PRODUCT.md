@@ -19,7 +19,6 @@ One person steering paid AI agents across three subscriptions (CommandCode, Chat
 ## Operating Context
 - Runs on the server, reached over Tailscale.
 - Cards, and the warnings the machine sends, live in Linear.
-- Todd also uses Mastra Studio.
 
 ## Capabilities and Constraints
 - The Run view is mission control's first screen. The model picker is not part of it. (updated 21 Nov)

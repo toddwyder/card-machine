@@ -10,10 +10,8 @@ test('coding standards retain framework rules and the trial retains learning tes
   assert.match(standards, /official (framework )?docs/i);
   assert.match(standards, /framework map/i);
   assert.match(standards, /framework.*example/i);
-  assert.match(standards, /npm run lint:framework/);
-  assert.match(standards, /progress files/i);
-  assert.match(standards, /retry or wait loops/i);
-  assert.match(standards, /controller code over 400 lines/i);
+  assert.match(standards, /npm run guard:reach/);
+  assert.match(standards, /reached from a live entry point/);
   assert.match(standards, /built-in feature/i);
   assert.match(standards, /\.agents\/skills\/tdd\/SKILL\.md/);
 });
@@ -32,7 +30,6 @@ test('agent instructions use the trial rulebook and the runbook marks Factory re
   assert.doesNotMatch(runbook, /Tick as you go|Finish the card/);
   const trial = read('AGENTS.md');
   assert.match(trial, /poteto-mode skill/);
-  assert.match(trial, /A build run stops at Mastra's \$4 cost guard and the card's own dollar ledger/);
   assert.doesNotMatch(trial, /scripts\/scorecard\.mjs|stop-ping/);
   assert.doesNotMatch(trial, /15 minutes with no activity|pauses on a runaway/);
   assert.doesNotMatch(trial, /one \$10 total model budget|Spending is \$0|cost readback above \$0 stops/);

@@ -21,9 +21,9 @@ Process notes from Todd: Claude was leaning on rules too much (14:27); "lines" i
 ## Research behind it (Mastra 1.82.0 docs, spot-checked by Claude)
 - Live tokens: `onStepFinish` per step (`reference-agents-generate.md:512-524`); delegation result carries helper `usage` (`docs-subagents.md:172`).
 - Dollars are estimates from list prices (`reference-core-mastra-model-gateway.md:121`), not billing.
-- Studio: Metrics dashboard and Traces token/cost columns (`docs-studio-observability.md:91, 101-107`); need a metrics-capable store (DuckDB etc.; not LibSQL). Which store the server uses: not checked.
-- Studio shows a running workflow's active step live (`docs-studio-overview.md:82`); the headless build is not a workflow today.
-- Studio has no way to add custom pages; custom API routes only (`docs-server-custom-api-routes.md`).
+- Mastra's own observability has token and cost columns per trace, which need a metrics-capable store (DuckDB etc.; not LibSQL). Which store the server uses: not checked.
+- Mastra's own traces show a running workflow's active step live; a card session is not a workflow today.
+- Mastra's own UI has no way to add custom pages; custom API routes only.
 - No Mastra mechanism knows a subscription quota (grep confirmed). Each quota needs its own source. CommandCode credit is web-only (24 Oct). ChatGPT and Claude: not checked.
 - Mastra Code docs (code.mastra.ai) not reachable from the cloud session; how the headless builder reports tokens: not checked.
 

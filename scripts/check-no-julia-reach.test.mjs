@@ -16,10 +16,8 @@ test('planted reach into Julia repository fails and names the reach', t => {
   const dir = mkdtempSync(join(tmpdir(), 'no-julia-reach-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const rel of [
-    'machine/flow/planted.mjs',
-    'machine/merge/planted.mjs',
-    'machine/remediation/planted.mjs',
-    'machine/shipping/planted.mjs',
+    'machine/planted.mjs',
+    'dashboard/lib/planted.mjs',
     'scripts/planted.test.mjs',
   ]) {
     mkdirSync(join(dir, rel, '..'), { recursive: true });
@@ -27,10 +25,8 @@ test('planted reach into Julia repository fails and names the reach', t => {
   }
 
   const failures = checkNoJuliaReach(dir);
-  assert.match(failures.join('\n'), /machine\/flow\/planted\.mjs:1:/);
-  assert.match(failures.join('\n'), /machine\/merge\/planted\.mjs:1:/);
-  assert.match(failures.join('\n'), /machine\/remediation\/planted\.mjs:1:/);
-  assert.match(failures.join('\n'), /machine\/shipping\/planted\.mjs:1:/);
+  assert.match(failures.join('\n'), /machine\/planted\.mjs:1:/);
+  assert.match(failures.join('\n'), /dashboard\/lib\/planted\.mjs:1:/);
   assert.match(failures.join('\n'), /scripts\/planted\.test\.mjs:1:/);
   assert.match(failures.join('\n'), new RegExp(`${'julia'}-next`));
 });

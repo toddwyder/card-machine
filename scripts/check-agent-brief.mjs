@@ -81,7 +81,7 @@ const TODD_POSSESSIVE = /\b(?:Todd|the operator)['’]s (?:approval|sign-off|dec
 const RULE_MENTION = /\b(?:a|any|every|each)\s+(?:line|row|card|rule|check|bullet|entry)\b[^.]{0,80}\bfails?\b/i;
 const TODD_CONDITIONAL = /\b(?:when|once|after|until|if|before|by)\b[^.]{0,50}\b(?:Todd|the operator)\b|\bjudged by (?:Todd|the operator)\b/i;
 const APPEARANCE = /\b(?:looks?|looking|appears?|visually|visual|style|styling|design|pretty|polished|spacing|font|colour|color|layout)\b/i;
-// The source may name the part of the file it means: "`machine/flow/task.mjs` (`taskFromCard`)."
+// The source may name the part of the file it means: "`dashboard/lib/card-session.mjs` (`readCardSession`)."
 const POINTER = /(?:`[^`]+`|\[[^\]]+\]\([^)]+\))(?:\s*\(`[^`]+`\))?[\s.;:,]*$/;
 
 const normalizedName = text => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -554,8 +554,8 @@ export async function checkDraft(draft, ctx) {
 
 const sentence = text => (/[.!?]$/.test(text) ? text : `${text}.`);
 
-// The verdict line renderChecked ends on when nothing failed. approve-card reads
-// it, so the wording lives here once.
+// The verdict line renderChecked ends on when nothing failed. The wording lives
+// here once so every reader of a Checked section sees the same sentence.
 export const PASSED_VERDICT = /^All \d+ checks passed/;
 
 export function renderChecked(results) {
