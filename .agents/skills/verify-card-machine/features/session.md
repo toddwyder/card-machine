@@ -30,7 +30,7 @@ Open `/control/`, press Start on a Ready card, stay on the page. Live runs local
 ## Proof
 
 - Scripted: `prepare({ scene: 'running' })`, then `recordSteps('feature', [...])` and `recordSteps('opening-a-pr', ['in_progress'])` under the open page; the stage heading changes, the rail goes from 8 rows to 10, one marker stays current, and `startedAt` does not change. `recordSpend(120000)` shows `120 k tokens` without a reload.
-- Live: press Start in the browser, watch the stage and step change with screenshots, restart mission control, watch the same `startedAt` come back live, and read every call's model.
+- Live: press Start in the browser, watch the stage and step change as the session's to-do list moves (the watch fails if the page disagrees, and takes a screenshot only with `--shots` as proof a reviewer must see), restart mission control, watch the same `startedAt` come back live, and read every call's model.
 
 ## Charters
 
