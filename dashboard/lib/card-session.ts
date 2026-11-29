@@ -7,9 +7,10 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import type { Task } from './run-view.ts';
@@ -47,13 +48,78 @@ export type CardRecord = {
   heartbeatAt?: unknown;
 };
 
-export type RunFailure = { check: string };
+export type RunFailure = { check: string; detail?: string };
+
+// The check every launch that never comes up fails on: the unit was queued, then the process that
+// was meant to run the card was gone before it could write a record of its own.
+export const START_CHECK = 'Start the card session';
 
 export const isLive = (record: CardRecord, now: number = Date.now()): boolean => !record.endedAt && now - Number(record.heartbeatAt ?? 0) < LIVE_WITHIN_MS;
 
 export const recordPath = (dir: string = SESSION_DIR): string => join(dir, RECORD);
 const payloadPath = (dir: string = SESSION_DIR): string => join(dir, PAYLOAD);
 const statePath = (dir: string = SESSION_DIR): string => join(dir, STATE);
+
+// The transient unit Start launches for a card. It is derived rather than stored, so a record
+// left behind by a process that died can still be traced back to the unit that held it.
+export const unitName = (card: string, startedAt: number): string => `card-run-${card.toLowerCase()}-${startedAt}`;
+
+const execFileAsync = promisify(execFile);
+
+// Both `systemctl --user` and `journalctl --user` find the user's manager through the runtime
+// directory, which the mission control service does not inherit. A non-zero exit still speaks
+// (`is-active` exits 3 and prints `inactive`), so its stdout is kept; a command that could not be
+// run at all has nothing to say and is null, which callers must not read as an answer.
+async function userCommand(command: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(command, args, { env: launcherEnv(), maxBuffer: 1_048_576, timeout: 5_000 });
+    return stdout;
+  } catch (error) {
+    const stdout = (error as { stdout?: unknown }).stdout;
+    return typeof stdout === 'string' ? stdout : null;
+  }
+}
+
+/**
+ * Whether the transient unit that runs a card is still alive. When systemd cannot be asked at all,
+ * this says alive: a broken tool must not fail a Start that may be running fine. The heartbeat's
+ * 30 s rule still catches a run that really died.
+ */
+export async function unitIsActive(unit: string): Promise<boolean> {
+  const state = await userCommand('systemctl', ['--user', 'is-active', unit]);
+  if (state === null) return true;
+  return ['active', 'activating', 'reloading'].includes(state.trim());
+}
+
+const SPECIFIC_CAUSE = /cannot find|syntaxerror|error:|exception|not found/i;
+const GENERAL_CAUSE = /failed|exited with/i;
+
+/**
+ * The line in a dead unit's journal that says why it died, or null when the journal has none.
+ * The unit is collected after it exits, so this is the only place its reason survives.
+ */
+export async function unitCause(unit: string): Promise<string | null> {
+  const text = await userCommand('journalctl', ['--user', '-u', unit, '--no-pager', '-n', '60', '-o', 'cat']);
+  if (text === null) return null;
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  const line = lines.find(entry => SPECIFIC_CAUSE.test(entry))
+    ?? [...lines].reverse().find(entry => GENERAL_CAUSE.test(entry));
+  return line ? line.replace(/\s+/g, ' ').slice(0, 240) : null;
+}
+
+// A unit that is already gone keeps the same reason, so the Run view can ask on every poll
+// without spawning journalctl each time. Only the last few records can be on screen. A journal
+// with no cause yet is not remembered: journald can still be flushing the unit that just died.
+const causes = new Map<string, string>();
+async function causeOnce(unit: string): Promise<string | null> {
+  const known = causes.get(unit);
+  if (known) return known;
+  const cause = await unitCause(unit);
+  if (!cause) return null;
+  causes.set(unit, cause);
+  if (causes.size > 4) causes.delete(String(causes.keys().next().value));
+  return cause;
+}
 
 export async function readJson(file: string): Promise<unknown> {
   try {
@@ -103,13 +169,22 @@ export type CardSession = {
 };
 
 /** The last run Start began, with the session's to-do list read back. */
-export async function readCardSession({ dir = SESSION_DIR }: { dir?: string } = {}): Promise<CardSession | null> {
+export async function readCardSession({ dir = SESSION_DIR, cause = causeOnce }: {
+  dir?: string;
+  cause?: (unit: string) => Promise<string | null>;
+} = {}): Promise<CardSession | null> {
   const record = await readJson(recordPath(dir)) as CardRecord | null;
   if (!record || typeof record.card !== 'string') return null;
   const running = isLive(record);
-  // A record left behind by a process that is gone is a run that ended without a result.
+  // A record left behind by a process that is gone is a run that ended without a result. The
+  // reason is not in the record (the process died before writing it), so it is read back from the
+  // unit's journal instead of showing the operator only that something ended.
   const unread = !record.endedAt && !running;
   const shown: CardRecord = unread ? { ...record, status: 'unknown', endedAt: record.startedAt } : record;
+  const written = (shown.failure as RunFailure | null | undefined) ?? null;
+  const reason = unread && !written && typeof shown.card === 'string' && Number.isFinite(Number(shown.startedAt))
+    ? await cause(unitName(String(shown.card), Number(shown.startedAt)))
+    : null;
   return {
     card: String(shown.card),
     title: shown.title,
@@ -120,8 +195,9 @@ export async function readCardSession({ dir = SESSION_DIR }: { dir?: string } = 
     // from these rather than waiting for the session's first to-do item.
     playbook: typeof shown.playbook === 'string' ? shown.playbook : null,
     go: shown.go ?? null,
-    // The check the run stopped on, written by the card process when it ends.
-    failure: (shown.failure as RunFailure | null | undefined) ?? null,
+    // The check the run stopped on, written by the card process when it ends. A run whose process
+    // vanished before it could write one carries the journal's reason instead.
+    failure: written ?? (reason ? { check: START_CHECK, detail: reason } : null),
     worktree: typeof shown.worktree === 'string' ? shown.worktree : null,
     threadId: typeof shown.threadId === 'string' ? shown.threadId : null,
     tasks: await readThreadTasks(shown.threadId, dir) as Task[] | null,
@@ -189,6 +265,42 @@ export function launchDetached({ command, args, cwd }: { command: string; args: 
   });
 }
 
+// `systemd-run` succeeds once the unit is queued, which is not the same as the session coming up:
+// a launch target that does not exist kills the process on its first import and systemd still
+// reports a clean start. The command names the programs it runs, so Start checks they are there
+// before it promises a run.
+export function missingLaunchFiles({ args, cwd }: { args: string[]; cwd: string }): string[] {
+  return [...new Set(args.filter(arg => /\.(mjs|js|ts)$/.test(arg)).map(arg => resolve(cwd, arg)))]
+    .filter(file => !existsSync(file));
+}
+
+const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+
+/**
+ * Wait out the start of a launched unit and reject if it is already gone. A session that dies
+ * while it boots would otherwise leave Start's first record frozen, which the Run view can only
+ * read as "ended without a result" after the heartbeat goes quiet.
+ */
+export async function confirmLaunched(
+  unit: string,
+  { settleMs = 3_000, pollMs = 250, active = unitIsActive, cause = unitCause }: {
+    settleMs?: number;
+    pollMs?: number;
+    active?: (unit: string) => Promise<boolean>;
+    cause?: (unit: string) => Promise<string | null>;
+  } = {},
+): Promise<void> {
+  const until = Date.now() + settleMs;
+  for (;;) {
+    if (!(await active(unit))) {
+      const why = await cause(unit);
+      throw new Error(`The card session did not stay up.${why ? ` ${why}` : ''}`);
+    }
+    if (Date.now() >= until) return;
+    await sleep(pollMs);
+  }
+}
+
 export type StartableCard = { identifier: string; title: string; description?: string; url?: string };
 
 export type StartOptions = {
@@ -197,10 +309,11 @@ export type StartOptions = {
   dir?: string;
   repo?: string;
   launch?: (launch: { command: string; args: string[]; cwd: string }) => Promise<void>;
+  confirm?: (unit: string) => Promise<void>;
 };
 
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached }: StartOptions) {
+export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched }: StartOptions) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
   const startedAt = now;
   // The press is the operator's go, so the record carries it from the first frame. Stock
@@ -211,15 +324,38 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
     playbook: 'autopilot-full', go, worktree: null, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: startedAt,
   };
+  const unit = unitName(card.identifier, startedAt);
+  const command = detachedCommand({ unit, payload: payloadPath(dir), repo });
+  const missing = missingLaunchFiles(command);
+  if (missing.length) {
+    // The record still goes down, so the press that could not run has a reason on the Run view
+    // rather than leaving the previous run's result in place.
+    const detail = `Start could not find ${missing.join(', ')} to launch, so nothing ran.`;
+    await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
+    throw Object.assign(new Error(detail), { status: 500 });
+  }
   // The record is written before the launch, so a second press is refused while the session boots.
   await writeRecord(dir, record);
   const payload = payloadPath(dir);
   await writeFile(payload, `${JSON.stringify({ card, model, sessionDir: dir, repo, startedAt, go }, null, 2)}\n`);
 
   try {
-    await launch(detachedCommand({ unit: `card-run-${card.identifier.toLowerCase()}-${startedAt}`, payload }));
+    await launch(command);
+    await confirm(unit);
   } catch (error) {
-    await writeRecord(dir, { ...record, status: 'stopped', endedAt: Date.now() });
+    // A card process that died after writing its own end has a more precise reason than anything
+    // Start can see. Only Start's untouched record is replaced.
+    const latest = await readJson(recordPath(dir)) as CardRecord | null;
+    const stillStart = latest && latest.startedAt === startedAt && !latest.endedAt;
+    if (stillStart) {
+      const message = error instanceof Error ? error.message.replace(/\s+/g, ' ').trim() : String(error);
+      await writeRecord(dir, {
+        ...record,
+        status: 'stopped',
+        endedAt: Date.now(),
+        failure: { check: START_CHECK, detail: message.slice(0, 300) },
+      });
+    }
     throw error;
   }
   return { card: card.identifier, title: card.title, startedAt };

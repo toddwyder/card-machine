@@ -208,3 +208,43 @@ test('a launch is confirmed only while its unit stays up', async () => {
     cause: async () => null,
   });
 });
+
+test('a record its process left behind says why it died, read from its unit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stale-record-'));
+  const startedAt = 1795979709665;
+  await writeRecord(dir, {
+    card: 'JUL-426', title: 'A card', startedAt, endedAt: null, status: 'running',
+    playbook: 'autopilot-full', heartbeatAt: startedAt, lastActivityAt: startedAt,
+  });
+  let asked = '';
+  const record = (await readCardSession({
+    dir,
+    cause: async unit => { asked = unit; return "Error: Cannot find module '/home/ubuntu/card-machine/machine/card-run.mjs'"; },
+  }))!;
+
+  assert.equal(asked, `card-run-jul-426-${startedAt}`, 'the unit is derived from the record, so a dead run can still be traced');
+  assert.equal(record.status, 'unknown');
+  assert.equal(record.failure!.check, 'Start the card session');
+  assert.match(record.failure!.detail!, /Cannot find module/);
+});
+
+test('Start keeps the reason a card process wrote for itself', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'card-wrote-'));
+  const startedAt = 1795979709665;
+  await assert.rejects(
+    () => startCard({ identifier: 'JUL-426', title: 'A card' }, {
+      model: 'm', dir, now: startedAt,
+      launch: async () => {
+        await writeRecord(dir, {
+          card: 'JUL-426', title: 'A card', startedAt, endedAt: startedAt + 1_500, status: 'stopped',
+          failure: { check: 'Open a checkout of its own off main' },
+        });
+      },
+      confirm: async () => { throw new Error('The card session did not stay up.'); },
+    }),
+    /did not stay up/,
+  );
+  const record = (await readCardSession({ dir }))!;
+  assert.equal(record.failure!.check, 'Open a checkout of its own off main', 'the card process knows more than Start does, so its end stands');
+});
+
