@@ -34,11 +34,13 @@ Start writes one record per run to `.artifacts/run-view/run.json` under the repo
 
 ## The dashboard service
 
-There is no dashboard service anymore. `julia-dashboard.service`, its update, watchdog and sweep
-timers, and its environment file are gone: the dashboard folder under `/home/ubuntu/julia-dashboard`
-is kept together with JUL-410, which owns the address it used to answer on, and the Run view Todd
-opens is served by `card-machine-run-view.service` (see below). Nothing in the nightly cleanup
-removes the folder; the card that moves its address does.
+There is no dashboard service anymore. `julia-dashboard.service`, and its update, watchdog and
+sweep timers are gone: the dashboard folder under `/home/ubuntu/julia-dashboard` is kept together
+with JUL-410, which owns the address it used to answer on, and the Run view Todd opens is served by
+`card-machine-run-view.service` (see below). Two things of the old deploy are still there and
+still run: the system timer `julia-update-report.timer` and its service, which report from that
+folder every two minutes, and `/etc/julia-dashboard.env`, which only that report reads. Nothing in
+the nightly cleanup removes the folder; the card that moves its address does.
 
 ## Merging a mission control pull request
 
@@ -48,28 +50,35 @@ the pull request lands, because `delete_branch_on_merge` is on in this repositor
 hand afterwards, and nobody pulls, builds or restarts anything by hand.
 
 `card-machine-update.timer` runs `scripts/update-mission-control.ts` from the checkout every five
-minutes, and 90 seconds after boot. The update fetches `origin/main`, detaches
+minutes, and 90 seconds after boot. The timer is installed once, by the commands below; after that
+nothing on the server needs a hand. The update fetches `origin/main`, detaches
 `/home/ubuntu/card-machine` onto it, installs only where a lockfile changed, builds `dashboard/`,
 restarts `card-machine-run-view.service`, and only then records the commit it is serving in
-`.artifacts/mission-control-build.json` (`commit`, `previous`, `updatedAt`). Squash merges are not
+`.artifacts/mission-control-build.json` (`commit`, `previous`, `updatedAt`, `checkout`). Squash merges are not
 descendants of the branch that landed them, so the update detaches onto the ref rather than asking
 git to fast-forward.
 
 Four facts about that update:
 
-- It skips while a card is starting or running. Rebuilding `dashboard/.next` under the running
-  `next start` would serve mismatched chunks, and the run record is the only list of running cards,
-  so the next timer run does the work once the card ends.
+- It skips while a card is starting or running, reading liveness the way Start does: a record
+  whose heartbeat is 30 seconds old or more belongs to a card that is no longer there, so a killed
+  or rebooted card does not hold updates back for good. Rebuilding `dashboard/.next` under the
+  running `next start` would serve mismatched chunks, so the next timer run does the work once the
+  card ends.
 - It skips when the checkout holds a change outside `graphify-out/`, naming the paths in the
   journal. The knowledge graph is rebuilt by the installed git hooks after every commit and is
-  restored with the move; anything else there is someone's work in progress.
-- A run that fails names its phase in `journalctl --user -u card-machine-update.service` (`fetch`,
-  `move`, `install`, `build`, `restart`, `health`, `record`). A failed build or restart leaves the
-  old build serving, and no record is written, so the next timer run tries again.
+  restored with the move; anything else there is someone's work in progress. An untracked file
+  sitting where main adds one stops the move the same way, and names that file.
+- It installs dependencies with `npm ci --include=dev`. The unit runs with `NODE_ENV=production`
+  for the build, and npm reads that as "omit dev" — but the dashboard cannot build without
+  `typescript`, and a card run imports `@mastra/code-sdk`, both of which are dev dependencies.
+- A run that fails names its phase in `journalctl --user -u card-machine-update.service` (`read`,
+  `fetch`, `move`, `install`, `build`, `restart`, `health`, `record`). A failed build or restart
+  leaves the old build serving, and no record is written, so the next timer run tries again.
 - It answers "which commit is the Run view serving" with
   `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
-  `http://127.0.0.1:4314/control` once the service is back and calls the run failed if nothing
-  answers within 30 seconds.
+  `http://127.0.0.1:4314/control` once the service is back and calls the run failed unless it gets
+  an answer below 400 within 30 seconds.
 
 Both units are user units, installed beside the Run view's:
 
@@ -81,8 +90,8 @@ systemctl --user daemon-reload && systemctl --user enable --now card-machine-upd
 
 `scripts/server-in-use.ts` names both, so the nightly cleanup never stops them.
 
-`/home/ubuntu/julia-dashboard` is not the deploy checkout of anything: its dashboard service, update
-timer and environment file are gone, and the folder stays only with JUL-410.
+`/home/ubuntu/julia-dashboard` is not the deploy checkout of mission control: nothing there serves a
+page, and the folder stays only with JUL-410.
 
 ## Scratch and daily maintenance
 

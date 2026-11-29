@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { scratchDir } from './scratch-dir.mjs';
-import { RECORD, decideUpdate, runUpdate, stopEarly, type Runner } from './update-mission-control.ts';
+import { RECORD, decideUpdate, reachable, releaseLock, runUpdate, stopEarly, type Runner } from './update-mission-control.ts';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -131,7 +133,7 @@ test('leaves a checkout alone while its card is running', async t => {
   const repo = fixture(t);
   const { run } = stubbed();
   publish(repo, 'dashboard/app.txt', 'second\n', 'second');
-  write(repo.checkout, '.artifacts/run-view/run.json', JSON.stringify({ status: 'running' }));
+  write(repo.checkout, '.artifacts/run-view/run.json', JSON.stringify({ status: 'running', heartbeatAt: Date.now() }));
 
   const result = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
   assert.deepEqual(result, { action: 'skip', code: 'active-run', reason: 'running' });
@@ -162,6 +164,7 @@ test('installs dependencies only where the lockfile changed', async t => {
   assert.equal(result.commit, target);
   const installs = calls.filter(call => call.startsWith('npm ci'));
   assert.equal(installs.length, 1);
+  assert.match(installs[0], /--include=dev/);
   assert.ok(installs[0].endsWith('/dashboard)'));
 });
 
@@ -188,4 +191,54 @@ test('a service that does not answer after the restart fails the run', async t =
   const result = await runUpdate({ checkout: repo.checkout, run, reach: async () => false, log: quiet, healthMs: 20 });
   assert.equal(result.action, 'failed');
   assert.equal(result.phase, 'health');
+});
+
+test('a card whose heartbeat stopped no longer holds the update back', async t => {
+  const repo = fixture(t);
+  const { run } = stubbed();
+  // A killed or rebooted card leaves its record saying running with no heartbeat, so the status
+  // string alone would block every update for good.
+  write(repo.checkout, '.artifacts/run-view/run.json', JSON.stringify({ status: 'running', heartbeatAt: Date.now() - 60_000 }));
+  const target = publish(repo, 'dashboard/app.txt', 'second\n', 'second');
+
+  const result = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
+  assert.equal(result.action, 'updated');
+  assert.equal(git(repo.checkout, 'rev-parse', 'HEAD'), target);
+});
+
+test('a run takes over a stale lock, and a run that lost it deletes nothing', async t => {
+  const repo = fixture(t);
+  const lock = join(repo.checkout, '.artifacts/mission-control-update.lock');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, 'owner'), 'the-run-that-took-over');
+
+  // The run it replaced finishes late and must not remove the lock its successor now holds.
+  releaseLock(repo.checkout, 'the-run-it-replaced');
+  assert.equal(readFileSync(join(lock, 'owner'), 'utf8'), 'the-run-that-took-over');
+
+  releaseLock(repo.checkout, 'the-run-that-took-over');
+  assert.equal(existsSync(lock), false);
+});
+
+test('an untracked file where main has one stops the move and names it', async t => {
+  const repo = fixture(t);
+  const { run } = stubbed();
+  write(repo.checkout, 'dashboard/new.txt', 'mine\n');
+  publish(repo, 'dashboard/new.txt', 'theirs\n', 'add a file main has');
+
+  const result = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
+  assert.equal(result.action, 'skip');
+  assert.equal(result.code, 'dirty-untracked');
+  assert.match(result.reason ?? '', /new\.txt/);
+  assert.equal(readFileSync(join(repo.checkout, 'dashboard/new.txt'), 'utf8'), 'mine\n');
+});
+
+test('a server that answers 404 is not a served page', async t => {
+  // The route may be gone while the server is up, so only a real answer counts as served.
+  const server = createServer((_request, answer) => answer.writeHead(404).end('missing'));
+  t.after(() => server.close());
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+
+  assert.equal(await reachable(`http://127.0.0.1:${port}/control`), false);
 });

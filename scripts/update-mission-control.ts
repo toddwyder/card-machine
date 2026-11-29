@@ -8,8 +8,9 @@
 // main with a matching build record is left alone, and a failed phase leaves the old build serving.
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -80,15 +81,24 @@ export function decideUpdate(facts: Facts): Plan {
   return { action: 'update', target, move: head !== target };
 }
 
-/** The status in a run record, or null when there is no record. An unreadable one counts as live. */
-export function runStatus(file: string): string | null {
+// The same rule Start and the Run view use to call a card live (dashboard/lib/card-session.ts
+// isLive): no end time and a heartbeat inside the last 30 seconds. A record whose beat stopped
+// belongs to a process that is gone, so a card killed or lost to a reboot cannot hold the server
+// on an old build for good.
+const LIVE_WITHIN_MS = 30_000;
+
+/** The status of a card that is really up, or null when nothing is running. An unreadable record counts as live. */
+export function runStatus(file: string, now: number = Date.now()): string | null {
   if (!existsSync(file)) return null;
+  let record: { status?: unknown; endedAt?: unknown; heartbeatAt?: unknown };
   try {
-    const record = JSON.parse(readFileSync(file, 'utf8')) as { status?: unknown };
-    return typeof record.status === 'string' ? record.status : 'unreadable';
+    record = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     return 'unreadable';
   }
+  if (record.endedAt) return null;
+  if (!(now - Number(record.heartbeatAt ?? 0) < LIVE_WITHIN_MS)) return null;
+  return typeof record.status === 'string' ? record.status : 'unreadable';
 }
 
 export function buildCommit(checkout: string): string | null {
@@ -121,10 +131,11 @@ const spawn: Runner = async (command, args, cwd) => {
   return stdout;
 };
 
-const reachable = async (url: string): Promise<boolean> => {
+export const reachable = async (url: string): Promise<boolean> => {
   try {
     const answer = await fetch(url, { redirect: 'manual' });
-    return answer.status < 500;
+    // A route that is gone answers 404 while the server is up, so only a real answer counts.
+    return answer.status < 400;
   } catch {
     return false;
   }
@@ -145,13 +156,17 @@ const waitForService = async (
   return false;
 };
 
-const takeLock = (checkout: string, now: () => number, log: (line: string) => void): boolean => {
+// Each run writes a token of its own into the lock and removes the lock only while that token is
+// still there, so a run that took a stale lock over cannot have its lock deleted by the run it
+// replaced when that one finally exits.
+const takeLock = (checkout: string, now: () => number, log: (line: string) => void): string | null => {
   const lock = join(checkout, LOCK);
+  const token = `${process.pid}-${Math.random().toString(36).slice(2)}`;
   mkdirSync(join(checkout, '.artifacts'), { recursive: true });
   try {
     mkdirSync(lock);
-    writeFileSync(join(lock, 'pid'), String(process.pid));
-    return true;
+    writeFileSync(join(lock, 'owner'), token);
+    return token;
   } catch {
     let age = 0;
     try {
@@ -160,14 +175,24 @@ const takeLock = (checkout: string, now: () => number, log: (line: string) => vo
     // A killed update must not stop every later one, so an old lock is taken over.
     if (age < LOCK_STALE_MS) {
       log(`another update holds ${lock}`);
-      return false;
+      return null;
     }
     log(`taking over a lock ${Math.round(age / 60000)} minutes old`);
     rmSync(lock, { recursive: true, force: true });
     mkdirSync(lock);
-    writeFileSync(join(lock, 'pid'), String(process.pid));
-    return true;
+    writeFileSync(join(lock, 'owner'), token);
+    return token;
   }
+};
+
+export const releaseLock = (checkout: string, token: string): void => {
+  const lock = join(checkout, LOCK);
+  try {
+    if (readFileSync(join(lock, 'owner'), 'utf8') !== token) return;
+  } catch {
+    return;
+  }
+  rmSync(lock, { recursive: true, force: true });
 };
 
 export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
@@ -190,9 +215,10 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
     return { action: 'failed', phase, reason };
   };
 
-  if (!takeLock(checkout, now, log)) return { action: 'skip', code: 'locked' };
+  const token = takeLock(checkout, now, log);
+  if (!token) return { action: 'skip', code: 'locked' };
   try {
-    const live = runStatus(join(checkout, RUN_RECORD));
+    const live = runStatus(join(checkout, RUN_RECORD), now());
     let head: string | null = null;
     let dirty: string[] = [];
     try {
@@ -233,6 +259,11 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
         if (dirty.length) await line('checkout', '--', '.');
         await line('checkout', '--detach', plan.target);
       } catch (error) {
+        const message = (error as Error)?.message ?? String(error);
+        if (message.includes('untracked working tree files would be overwritten')) {
+          log('skipping: an untracked file sits where main has one');
+          return { action: 'skip', code: 'dirty-untracked', reason: message.split('\n').filter(row => row.startsWith('\t')).join(', ') };
+        }
         return fail('move', error);
       }
       log(`checkout moved to ${plan.target.slice(0, 7)}`);
@@ -250,7 +281,10 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       if (!changed) continue;
       try {
         log(`installing ${where || 'root'} dependencies`);
-        await run('npm', ['ci'], dir(where));
+        // The unit runs with NODE_ENV=production for the build, and npm reads that as "omit dev".
+        // The dashboard cannot build without typescript, and card-run imports @mastra/code-sdk,
+        // which is a devDependency, at run time. Both are dev dependencies here, so install them.
+        await run('npm', ['ci', '--include=dev'], dir(where));
       } catch (error) {
         return fail('install', error);
       }
@@ -281,11 +315,13 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
     log(`serving ${plan.target.slice(0, 7)}`);
     return { action: 'updated', commit: plan.target, previous: head, moved: plan.move };
   } finally {
-    rmSync(join(checkout, LOCK), { recursive: true, force: true });
+    releaseLock(checkout, token);
   }
 }
 
-if (process.argv[1]?.endsWith('update-mission-control.ts') || process.argv[1]?.endsWith('update-mission-control.js')) {
+// The guard names this file, not a suffix of its name, so a symlink to it runs it (a symlink's
+// argv keeps the link's path) and an import or a test never does.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const result = await runUpdate();
   process.exitCode = result.action === 'failed' ? 1 : 0;
 }
