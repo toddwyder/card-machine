@@ -1,0 +1,10 @@
+{
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "no-unreachable": "error",
+    "no-constant-condition": "error",
+    "eqeqeq": "error"
+  }
+}

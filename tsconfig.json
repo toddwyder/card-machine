@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": false,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": [
+    "e2e.config.ts",
+    "tests/session.e2e.ts",
+    "tests/smoke.e2e.ts",
+    "scripts/**/*.ts",
+    ".agents/skills/verify-card-machine/scripts/**/*.ts"
+  ]
+}

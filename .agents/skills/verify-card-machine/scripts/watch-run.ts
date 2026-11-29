@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+// Watches a Run view while a card runs and checks it against the session the run reads: on every
+// tick the stage, the step and the card on screen must equal the ones the session's own to-do list
+// names at that same moment. A disagreement fails the watch. It keeps watching through a mission
+// control restart, so the log shows whether the run survived.
+//
+// The expectation is this script's own reading of the session's list and the playbook files. It
+// never calls the code that draws the page, because a page whose stage logic is wrong would then
+// agree with itself and pass. To prove the failing path, break the page and watch this fail.
+//
+// Screenshots are opt-in and exist only as proof: `--shots` captures one frame per distinct
+// disagreement. With no flags the watch never launches a browser and lists zero shots.
+//
+// Usage: node .agents/skills/verify-card-machine/scripts/watch-run.ts
+//   [--base http://127.0.0.1:4314] [--session <session dir>] [--out .e2e/live]
+//   [--every 3000] [--for 15] [--shots]
+
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readCardSession } from '../../../../dashboard/lib/card-session.mjs';
+import { readPlaybooks } from '../../../../dashboard/lib/run-view.mjs';
+
+type Task = { id?: string; content?: string; status?: string };
+
+type Step = { text: string; index: number };
+
+type Playbook = { id: string; steps: Step[] };
+
+type Session = {
+  card: string;
+  title?: string;
+  startedAt: number;
+  endedAt: number | null;
+  status: string;
+  threadId: string;
+  tasks: Task[] | null;
+  tokens?: number;
+  lastActivityAt?: number;
+};
+
+type Steps = {
+  list: { short: string }[];
+  index: number;
+  total: number;
+  stage: string;
+  current?: { short: string };
+};
+
+type Run = {
+  card: string;
+  startedAt: number;
+  stage: string;
+  step?: string;
+  steps: Steps;
+  usage: { tokens: number };
+  status?: string;
+};
+
+type Snapshot = {
+  run: Run | null;
+  warnings?: { kind: string }[];
+  lastResult?: unknown;
+};
+
+const args = process.argv.slice(2);
+const option = (name: string, fallback: string): string => {
+  const index = args.indexOf(`--${name}`);
+  return index === -1 ? fallback : (args[index + 1] ?? fallback);
+};
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..', '..', '..', '..');
+const base = option('base', 'http://127.0.0.1:4314').replace(/\/$/, '');
+const sessionDir = option('session', join(root, '.artifacts', 'run-view'));
+const out = option('out', '.e2e/live');
+const every = Number(option('every', '3000'));
+const minutes = Number(option('for', '15'));
+const shots = args.includes('--shots');
+const deadline = Date.now() + minutes * 60_000;
+
+mkdirSync(out, { recursive: true });
+
+const { chromium } = shots
+  ? await import(join(root, 'dashboard', 'node_modules', 'playwright-core', 'index.mjs'))
+  : { chromium: null };
+
+const browser = chromium ? await chromium.launch() : null;
+const page = browser ? await browser.newPage({ viewport: { width: 1280, height: 900 } }) : null;
+if (page) await page.goto(`${base}/control/`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+
+const clock = (): string => new Date().toISOString().slice(11, 19);
+const slug = (text: unknown): string =>
+  String(text ?? 'none')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+const playbooks: Playbook[] = readPlaybooks() as Playbook[];
+
+const readSession = async (): Promise<Session | null> => {
+  try {
+    return (await readCardSession({ dir: sessionDir })) as unknown as Session | null;
+  } catch {
+    return null;
+  }
+};
+
+// The expectation below is this script's own reading of the session. It uses the to-do list the
+// session wrote and the playbook files, and never the code that draws the page. A page that names
+// the wrong stage must therefore disagree with it, instead of agreeing with itself.
+const NOISE = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'into',
+  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those',
+  'as', 'if', 'then', 'than', 'so', 'but', 'not', 'no', 'do', 'does', 'did', 'can', 'will', 'must',
+  'you', 'your', 'we', 'our', 'they', 'their', 'he', 'she', 'his', 'her', 'them', 'us', 'me', 'my',
+  'each', 'every', 'any', 'all', 'own', 'use', 'uses', 'via', 'per',
+]);
+
+const wordsOf = (text: unknown): Set<string> =>
+  new Set(
+    String(text ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((word) => word.length > 1 && !NOISE.has(word)),
+  );
+
+const indexed = playbooks.map((playbook) => ({
+  id: playbook.id,
+  steps: playbook.steps.map((step) => ({ step, words: wordsOf(step.text) })),
+}));
+
+const sharedWords = (left: Set<string>, right: Set<string>): number => {
+  let count = 0;
+  for (const word of left) if (right.has(word)) count += 1;
+  return count;
+};
+
+// How much of the shorter side two texts share, so a long to-do item still reads as a short step.
+const coverage = (item: Set<string>, step: Set<string>): number => {
+  const smaller = Math.min(item.size, step.size);
+  return smaller === 0 ? 0 : sharedWords(item, step) / smaller;
+};
+
+const STEP_MATCH = 0.5;
+
+// A stage name is the playbook's own name, however the page punctuates it.
+const flat = (text: unknown): string => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+type Match = { playbook: string; step: number; score: number };
+
+// Which playbooks one to-do item reads as, and the best step in each. A live session writes the
+// steps in its own words, so this matches by shared words rather than by text.
+const matchesOf = (content: unknown): Match[] => {
+  const words = wordsOf(content);
+  const found: Match[] = [];
+  for (const playbook of indexed) {
+    let best: Match | null = null;
+    for (const { step, words: stepWords } of playbook.steps) {
+      const score = coverage(words, stepWords);
+      if (score >= STEP_MATCH && (!best || score > best.score)) best = { playbook: playbook.id, step: step.index, score };
+    }
+    if (best) found.push(best);
+  }
+  return found;
+};
+
+type Expectation = { stage: string; index: number; total: number };
+
+// What the session's to-do list says the run should show at this moment. The step in hand names
+// the playbook it belongs to; when it names none, the list votes.
+const expectation = (session: Session): Expectation | null => {
+  const tasks = (session.tasks ?? []).filter((task) => typeof task.content === 'string' && task.content.trim());
+  if (tasks.length === 0) return null;
+  const named = tasks.map((task) => matchesOf(task.content));
+  const inHand = tasks.findIndex((task) => task.status === 'in_progress');
+  const next = tasks.findIndex((task) => task.status !== 'completed');
+  const position = inHand >= 0 ? inHand : next >= 0 ? next : tasks.length - 1;
+  const own = [...named[position]].sort((left, right) => right.score - left.score)[0];
+  const votes = new Map<string, number>();
+  for (const matches of named) for (const match of matches) votes.set(match.playbook, (votes.get(match.playbook) ?? 0) + 1);
+  const winner = own?.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
+  if (!winner) return null;
+  // The page lists the items that belong to the playbook in hand plus the ones naming no playbook.
+  const belongs = (at: number): boolean => named[at].length === 0 || named[at].some((match) => match.playbook === winner);
+  const kept = tasks.map((_, at) => at).filter(belongs);
+  const index = kept.indexOf(position) + 1;
+  return { stage: winner, index, total: kept.length };
+};
+
+// Two reads of the session folder with the same answer mean the list did not move underneath
+// the read of the Run view, so the comparison is of one instant rather than of two.
+const listKey = (session: Session): string => JSON.stringify(session.tasks ?? null);
+
+type Comparison = { disagreements: string[]; expected: Expectation | null };
+
+const compare = (run: Run, session: Session): Comparison => {
+  const expected = expectation(session);
+  const disagreements: string[] = [];
+  if (run.card !== session.card) disagreements.push(`card: view=${run.card} session=${session.card}`);
+  if (run.startedAt !== session.startedAt) {
+    disagreements.push(
+      `startedAt: view=${new Date(run.startedAt).toISOString()} session=${new Date(session.startedAt).toISOString()}`,
+    );
+  }
+  if (expected) {
+    // Compare flattened, so "Opening a PR" and opening-a-pr are the same name and only a
+    // different playbook disagrees.
+    if (flat(run.stage) !== flat(expected.stage)) {
+      disagreements.push(`stage: view=${run.stage || '(none)'} session=${expected.stage}`);
+    }
+    if (!run.steps || run.steps.index !== expected.index || run.steps.total !== expected.total) {
+      disagreements.push(
+        `step: view=${run.steps?.index ?? '?'}/${run.steps?.total ?? '?'} session=${expected.index}/${expected.total}`,
+      );
+    }
+  }
+  return { disagreements, expected };
+};
+
+const runs = new Set<string>();
+const stages = new Set<string>();
+const warnings = new Set<string>();
+const shotsTaken: string[] = [];
+const brokenViews = new Set<string>();
+let outages = 0;
+let survived: boolean | null = null;
+let last = '';
+let lastRun: Run | null = null;
+let shot = 0;
+let reads = 0;
+let comparisons = 0;
+let settledSkipped = 0;
+let agreeing = 0;
+let disagreeing = 0;
+let offline = false;
+let saidNoSession = false;
+let saidNoExpectation = false;
+
+while (Date.now() < deadline) {
+  let snapshot: Snapshot;
+  try {
+    const response = await fetch(`${base}/control/api/run-view`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    snapshot = (await response.json()) as Snapshot;
+  } catch (error) {
+    // A mission control restart is expected here; what matters is what comes back.
+    if (!offline) {
+      outages += 1;
+      console.log(clock(), 'UNREACHABLE', (error as Error).message);
+    }
+    offline = true;
+    await new Promise(resolve => setTimeout(resolve, every));
+    continue;
+  }
+
+  reads += 1;
+  const before = await readSession();
+  const after = await readSession();
+  const run = snapshot.run;
+  if (offline) {
+    // Back after an outage: say whether it is the same run, not a run that replaced it.
+    const same = run && lastRun && run.startedAt === lastRun.startedAt;
+    if (same) survived = true;
+    const which = !run ? 'no run' : !lastRun ? 'first run' : same ? 'same run' : 'different run';
+    console.log(
+      clock(),
+      'REACHABLE AGAIN',
+      run ? `${which}: ${run.card} started ${new Date(run.startedAt).toISOString()}` : which,
+    );
+    offline = false;
+  }
+  if (run) lastRun = run;
+  const kinds = (snapshot.warnings ?? []).map(warning => warning.kind);
+  for (const kind of kinds) warnings.add(kind);
+
+  const signature = run
+    ? `${run.card}|${run.startedAt}|${run.stage}|${run.steps.index}/${run.steps.total}|${run.usage.tokens}|${kinds.join(',')}`
+    : `idle|${kinds.join(',')}`;
+
+  if (signature !== last) {
+    last = signature;
+    if (run) {
+      runs.add(`${run.card} started ${new Date(run.startedAt).toISOString()}`);
+      if (run.stage) stages.add(run.stage);
+      console.log(
+        clock(),
+        `stage=${run.stage || '(none)'}`,
+        `step=${run.steps.index}/${run.steps.total}`,
+        `tokens=${run.usage.tokens}`,
+        `state=${run.status ?? '?'}`,
+        kinds.length ? `warnings=${kinds.join(',')}` : '',
+      );
+    } else {
+      console.log(
+        clock(),
+        'NOT RUNNING',
+        snapshot.lastResult ? `last=${JSON.stringify(snapshot.lastResult)}` : '',
+        kinds.length ? `warnings=${kinds.join(',')}` : '',
+      );
+    }
+  }
+
+  // Compare only when a run is on screen and the session folder held still across the read.
+  if (!run) {
+    await new Promise(resolve => setTimeout(resolve, every));
+    continue;
+  }
+
+  if (!before || !after || listKey(before) !== listKey(after) || after.endedAt !== null) {
+    // A session that is not live, or that moved between the two reads, cannot be compared to
+    // the frame that was already fetched; say so once rather than counting it as a mismatch.
+    if (!saidNoSession && (!before || !after || after.endedAt !== null)) {
+      saidNoSession = true;
+      console.log(clock(), 'NO SESSION', `no live session in ${sessionDir}, waiting for one`);
+    }
+    settledSkipped += 1;
+    await new Promise(resolve => setTimeout(resolve, every));
+    continue;
+  }
+
+  const { disagreements, expected } = compare(run, after);
+  if (!expected) {
+    // The list names no playbook step, so stage and step cannot be judged. Never a failure: a
+    // live session may be doing something the playbooks do not describe.
+    if (!saidNoExpectation) {
+      saidNoExpectation = true;
+      console.log(clock(), 'NO EXPECTATION', `the to-do list in ${sessionDir} names no playbook step`);
+    }
+  } else {
+    comparisons += 1;
+  }
+  if (disagreements.length === 0) {
+    agreeing += 1;
+  } else {
+    disagreeing += 1;
+    const key = disagreements.join('|');
+    if (!brokenViews.has(key)) {
+      brokenViews.add(key);
+      console.log(clock(), 'MISMATCH', disagreements.join('; '));
+      if (page) {
+        shot += 1;
+        const name = `${String(shot).padStart(3, '0')}-mismatch-${slug(run.stage || 'no-stage')}-vs-${slug(expected?.stage ?? 'not-compared')}-${run.steps.index}-of-${run.steps.total}.png`;
+        const path = join(out, name);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.waitForTimeout(500);
+          await page.screenshot({ path, fullPage: true });
+          shotsTaken.push(name);
+        } catch (error) {
+          console.log(clock(), 'NO SHOT', (error as Error).message);
+        }
+      }
+    }
+  }
+
+  await new Promise(resolve => setTimeout(resolve, every));
+}
+
+if (page) await page.close();
+if (browser) await browser.close();
+
+const verdict = disagreeing > 0 ? 'failed' : comparisons > 0 ? 'passed' : 'no comparison made';
+console.log('---');
+console.log(`session: ${sessionDir}`);
+console.log(`reads: ${reads}`);
+console.log(`outages: ${outages} (survived: ${survived === null ? 'not seen' : survived ? 'yes, same run' : 'no'})`);
+console.log(`runs: ${runs.size ? [...runs].join(' | ') : 'none'}`);
+console.log(`stages: ${stages.size ? [...stages].join(' -> ') : 'none'}`);
+console.log(`warnings: ${warnings.size ? [...warnings].join(', ') : 'none'}`);
+console.log(`comparisons: ${comparisons} (agree ${agreeing}, disagree ${disagreeing}, unsettled ${settledSkipped})`);
+console.log(`verdict: ${verdict}`);
+console.log(`shots: ${shotsTaken.length ? `${shotsTaken.length} in ${out}` : 'none'}`);
+process.exit(disagreeing > 0 ? 1 : comparisons > 0 ? 0 : 2);
