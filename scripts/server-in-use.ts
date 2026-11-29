@@ -5,6 +5,8 @@ import { fileIsHeld } from './disk-reclaim.mjs';
 export const IN_USE_SPEC = {
   userUnits: new Map([
     ['card-machine-run-view.service', 'The Run view Todd opens at /control over Tailscale, on :4314'],
+    ['card-machine-update.timer', 'Moves mission control onto main and serves the build of it'],
+    ['card-machine-update.service', 'Update run of the mission control checkout and its two builds'],
     ['memory-watch.service', 'Server memory and cgroup recorder that the run start reads'],
     ['datasette-viewer.service', 'Datasette read-only viewer on :8801 opened by Todd'],
     ['julia-disk-check.timer', 'Daily server resource check alerting Todd on JUL-276'],

@@ -24,36 +24,84 @@ A card begins when Todd presses Start on it in mission control's Run view, and n
 
 The session runs `machine/card-run.ts` in a systemd user unit of its own (`systemd-run --user --unit=<card> --collect --slice=card.slice`), so restarting mission control does not end a card with it. Its instructions are the repository poteto-mode skill loaded at start, and its model is the Lead model picked in mission control, which `dashboard/lib/model-settings.ts` keeps in `~/.config/julia/lead-model` and `~/.config/julia/lead-role-models.md`; the default is used until someone saves a pick. The session never decides what a card needs.
 
+The run works in a detached checkout of its own under the scratch folder, made from `origin/main`
+as GitHub has it at the press: `machine/card-run.ts` fetches `origin` before it adds the worktree,
+so a merge made on GitHub reaches the next run without anyone pulling on the server.
+
 Start writes one record per run to `.artifacts/run-view/run.json` under the repository (`RUN_VIEW_SESSION_DIR` moves it). The record holds the card, its thread, its to-do list, tokens, the start time, a heartbeat every two seconds and the end time. A record with no end time and a heartbeat under 30 seconds old is a card that is running; that record is the only list of running cards on this machine, and both the Run view and the disk check read it. Read it by hand with `cat .artifacts/run-view/run.json`.
 
 `docs/agents/machine-programs.md` names every program that starts a card or carries a stage, and `node scripts/machine-programs.ts --check` fails a pull request that changes one without updating the list. Run `node scripts/machine-programs.ts --write` and commit the list with the change.
 
 ## The dashboard service
 
-There is no dashboard service anymore. `julia-dashboard.service`, its update, watchdog and sweep
-timers, and its environment file are gone: the dashboard folder under `/home/ubuntu/julia-dashboard`
-is kept together with JUL-410, which owns the address it used to answer on, and the Run view Todd
-opens is served by `card-machine-run-view.service` (see below). Nothing in the nightly cleanup
-removes the folder; the card that moves its address does.
+There is no dashboard service anymore. `julia-dashboard.service`, and its update, watchdog and
+sweep timers are gone: the dashboard folder under `/home/ubuntu/julia-dashboard` is kept together
+with JUL-410, which owns the address it used to answer on, and the Run view Todd opens is served by
+`card-machine-run-view.service` (see below). Two things of the old deploy are still there and
+still run: the system timer `julia-update-report.timer` and its service, which report from that
+folder every two minutes, and `/etc/julia-dashboard.env`, which only that report reads. Nothing in
+the nightly cleanup removes the folder; the card that moves its address does.
 
-## Merging a dashboard pull request
+## Merging a mission control pull request
 
 Merging is the whole step: `gh pr merge <number> --squash`. GitHub deletes the branch itself when
 the pull request lands, because `delete_branch_on_merge` is on in this repository and in
 `julia-next`; that is what keeps `check-branch-pr` green on main. Nothing on the server needs a
-hand afterwards.
+hand afterwards, and nobody pulls, builds or restarts anything by hand.
 
-The unit follows `origin/main`, and the updater moves the deploy checkout onto `origin/main`
-itself before it installs, builds and restarts. That includes a squash merge, where the new
-`main` commit is not a descendant of the branch tip the checkout was serving: the updater detaches
-onto the ref instead of comparing ancestry, so there is no fast-forward to arrange and no ref to
-put back. A branch ref given to the installer is used for one sync run and is never written to
-`/etc/julia-dashboard.env`.
+`card-machine-update.timer` runs `scripts/update-mission-control.ts` from the checkout every five
+minutes, and 90 seconds after boot. The timer is installed once, by the commands below; after that
+nothing on the server needs a hand. The update fetches `origin/main`, detaches
+`/home/ubuntu/card-machine` onto it, installs each dependency tree whose lockfile it has not
+already installed, builds `dashboard/`, restarts `card-machine-run-view.service`, and only then
+records the commit it is serving in `.artifacts/mission-control-build.json` (`commit`, `previous`,
+`updatedAt`, `checkout`). Squash merges are not descendants of the branch that landed them, so the
+update detaches onto the ref rather than asking git to fast-forward.
 
-Within five minutes the update timer runs; `cat /var/lib/julia-dashboard/state/build.json` then
-names the merge commit and `/api/health` reports `ok`. The update service writes `code: idle` when
-it is free to update, and `code: active-run` with the run it waited for when a build is in flight,
-in which case the next timer run does the work.
+Five facts about that update:
+
+- It skips while a card is starting or running, reading liveness the way Start does: a record
+  whose heartbeat is 30 seconds old or more belongs to a card that is no longer there, so a killed
+  or rebooted card does not hold updates back for good. Rebuilding `dashboard/.next` under the
+  running `next start` would serve mismatched chunks, so the next timer run does the work once the
+  card ends.
+- It skips when the checkout holds a change outside `graphify-out/`, naming the paths in the
+  journal. The knowledge graph is rebuilt by the installed git hooks after every commit and is
+  restored with the move; anything else there is someone's work in progress. An untracked file
+  sitting where main adds one stops the move the same way, and names that file.
+- It installs dependencies with `npm ci --include=dev`. The unit runs with `NODE_ENV=production`
+  for the build, and npm reads that as "omit dev" — but the dashboard cannot build without
+  `typescript`, and a card run imports `@mastra/code-sdk`, both of which are dev dependencies.
+  `.artifacts/mission-control-work.json` keeps the fingerprint of the lockfile each tree was
+  installed from, so a tree already installed is skipped, including on a retry after a failed
+  build. It reads the run record again before building and restarting, so a card that starts
+  during the install still stops the update before the page is touched.
+- A run that fails names its phase in `journalctl --user -u card-machine-update.service` (`read`,
+  `fetch`, `move`, `install`, `build`, `restart`, `health`, `record`). `npm run build` writes into
+  the same `dashboard/.next` the service serves, so a failed build leaves the Run view down; the
+  updater writes that commit and phase into the work file and every later run skips that merge
+  instead of rebuilding a broken page every five minutes. A merge that fixes main clears it, and
+  the journal names the phase that failed until then. A health check that fails is the exception:
+  the restart already put the new build on screen, so the record names it, the run reports the
+  failed check and exits. Every later run has nothing to build, but each one still asks the page
+  for an answer, so a Run view that stopped serving is named on every tick instead of once.
+- It answers "which commit is the Run view serving" with
+  `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
+  `http://127.0.0.1:4314/control` once the service is back and calls the run failed unless it gets
+  an answer below 400 within 30 seconds.
+
+Both units are user units, installed beside the Run view's:
+
+```sh
+install -D -m 0644 scripts/server/card-machine-update.service ~/.config/systemd/user/card-machine-update.service
+install -D -m 0644 scripts/server/card-machine-update.timer ~/.config/systemd/user/card-machine-update.timer
+systemctl --user daemon-reload && systemctl --user enable --now card-machine-update.timer
+```
+
+`scripts/server-in-use.ts` names both, so the nightly cleanup never stops them.
+
+`/home/ubuntu/julia-dashboard` is not the deploy checkout of mission control: nothing there serves a
+page, and the folder stays only with JUL-410.
 
 ## Scratch and daily maintenance
 

@@ -1,0 +1,20 @@
+[Unit]
+Description=Move mission control onto main and serve the build of it
+Documentation=https://github.com/toddwyder/card-machine/blob/main/docs/agents/server-runbook.md
+# The update fetches from GitHub, so it waits for the network rather than failing its first phase
+# whenever it is the first thing after a boot.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/card-machine
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+# The updater installs with npm ci --include=dev, because this NODE_ENV would otherwise omit the
+# dashboard's build tooling and the code a card run imports.
+ExecStart=/usr/local/bin/node /home/ubuntu/card-machine/scripts/update-mission-control.ts
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=900
