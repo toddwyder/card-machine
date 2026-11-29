@@ -56,6 +56,7 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   // The checks an operator runs on this machine, named in package.json.
   '^scripts/check-server-in-use\\.ts$',
   '^scripts/check-agent-brief\\.ts$',
+  '^scripts/check-before-push\\.ts$',
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',

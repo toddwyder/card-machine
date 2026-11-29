@@ -11,6 +11,7 @@ Julia uses pstack (adopted 22 October 2026). pstack builds and proves. This file
 - A rule, agent-facing doc, or acceptance criterion names a kind of model, a free model or a paid model. A specific model lives in the pstack models file or settings (`dashboard/config/roles.json`), never in docs; `node scripts/check-agent-brief.ts` flags a criterion that names one.
 - A card begins when Todd presses Start on it in mission control's Run view, and nowhere else; no script starts one. [docs/agents/machine-programs.md](docs/agents/machine-programs.md) names every program that begins a card or carries a stage.
 - Commit and push as you go, and open the pull request in the same step: `check-branch-pr` fails any branch that is pushed without one. Publish with gh using the ordinary signed-in GitHub access.
+- Run `npm run check:before-push` before a branch's first push. It runs every CI check this machine can run without a network account, in CI's order.
 
 ## Graphify
 This repository has two knowledge graphs built with [Graphify](https://docs.graphify.com).
@@ -48,6 +49,7 @@ After a slice merges, run the retro skill on that slice's session and put its fi
 | The ADR folder stays retired; no document may be added to `docs/adr`. | `node scripts/check-no-adr-folder.mjs` runs in the `repository-hygiene` CI job. `scripts/check-no-adr-folder.test.mjs` plants a document in `docs/adr` and fails if the check stops catching it. |
 | Agent-facing docs name kinds of model only (free or paid), never specific models. | `node scripts/check-doc-models.mjs` runs in the `repository-hygiene` CI job. `scripts/check-doc-models.test.mjs` plants a specific model name in an agent-facing doc and fails if the check stops catching it. |
 | The committed knowledge graph answers only from paths the repository carries or installed packages. | `node scripts/check-graph-sources.mjs` runs in the `repository-hygiene` CI job. `scripts/check-graph-sources.test.mjs` plants an outside-repo source in the graph and fails if the check stops catching it. |
+| Every code file a pull request adds or changes is TypeScript. | `npm run check:language` runs in the `web` CI job and in `npm run check:before-push`. |
 | Every branch except `main` has an open pull request to `main`. | `node scripts/check-branch-pr.mjs` audits GitHub branches and open pull requests in CI. |
 | The machine program list names every program that begins a card or carries a stage, and stays current. | `node scripts/machine-programs.ts --check` fails when a listed program's file changed, when a listed program is gone, or when the machine folder holds a program the list never names. CI runs it in the hygiene job, and the failure names the program and the `--write` command. |
 | Every code file is reached from a live entry point: Start, mission control, a server service or timer, or CI. | `npm run guard:reach` runs dependency-cruiser over the whole repository and names any file no live entry point reaches. `machine/guards/guard.test.ts` plants an unreached file and fails if the rule stops catching it. |

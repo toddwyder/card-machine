@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "guard:reach": "depcruise --config .dependency-cruiser.ts .",
+    "check:before-push": "node scripts/check-before-push.ts",
     "check:types": "tsc --noEmit",
     "check:language": "node scripts/check-language-rule.ts",
     "test:mutation": "stryker run stryker.config.mjs",
