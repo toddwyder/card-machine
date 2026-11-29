@@ -35,6 +35,8 @@ type Context = {
   docs: Doc[] | null;
   basenames?: Set<string | undefined>;
 };
+type BugKind = 'Expected' | 'Observed' | 'Trigger' | 'Links';
+type Bug = { name: string; headingLine: number; fields: { kind: BugKind; text: string; line: number }[] };
 type Draft = {
   text: string;
   body: string;
@@ -48,6 +50,9 @@ type Draft = {
   doneMeans: Line[];
   proofs: Line[];
   known: (Line & { unverified: boolean })[];
+  kind: 'card' | 'report';
+  goal: string;
+  bugs: Bug[];
 };
 type Check = { id: string; title: string; run: (draft: Draft, ctx: Context) => Promise<Outcome> };
 
@@ -118,6 +123,11 @@ const TODD_CONDITIONAL = /\b(?:when|once|after|until|if|before|by)\b[^.]{0,50}\b
 const APPEARANCE = /\b(?:looks?|looking|appears?|visually|visual|style|styling|design|pretty|polished|spacing|font|colour|color|layout)\b/i;
 // The source may name the part of the file it means: "`dashboard/lib/card-session.ts` (`readCardSession`)."
 const POINTER = /(?:`[^`]+`|\[[^\]]+\]\([^)]+\))(?:\s*\(`[^`]+`\))?[\s.;:,]*$/;
+
+// A bug report names each bug under its own heading, and each bug carries these four lines.
+const BUG_HEADING = /^bugs?\b/;
+const BUG_FIELD = /^(expected|observed|trigger|links?)\b\s*[:\-–—]\s*(.*)$/i;
+const CLAIM_LABEL = /\b(?:measured|inferred)\b/i;
 
 const normalizedName = (text: string) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -202,6 +212,34 @@ function knownBullets(section: Section): (Line & { unverified: boolean })[] {
   return found;
 }
 
+function bugField(text: string): { kind: BugKind; text: string } | null {
+  const cleaned = text.replace(/[*_]/g, '').trim();
+  const match = BUG_FIELD.exec(cleaned);
+  if (!match) return null;
+  const word = match[1].toLowerCase();
+  const kind = (word === 'link' ? 'Links' : `${word[0].toUpperCase()}${word.slice(1)}`) as BugKind;
+  return { kind, text: match[2].trim() };
+}
+
+function bugSections(rows: Line[], headings: Heading[]): Bug[] {
+  const matches = headings.filter(heading => BUG_HEADING.test(heading.name));
+  if (!matches.length) return [];
+  const level = Math.min(...matches.map(heading => heading.level));
+  return matches
+    .filter(heading => heading.level === level)
+    .map(heading => {
+      const index = headings.indexOf(heading);
+      const next = headings.slice(index + 1).find(other => other.level <= heading.level);
+      const body = rows.filter(row => row.line > heading.line && (!next || row.line < next.line));
+      const fields = body.flatMap(row => {
+        const bullet = BULLET.exec(row.text);
+        const field = bugField(bullet ? bullet[1].trim() : row.text.trim());
+        return field ? [{ ...field, line: row.line }] : [];
+      });
+      return { name: heading.text, headingLine: heading.line, fields };
+    });
+}
+
 export function parseDraft(text: string): Draft {
   const body = withoutChecked(text);
   const lines = body.split(/\r?\n/);
@@ -217,7 +255,10 @@ export function parseDraft(text: string): Draft {
   const done = sectionOf('Done check');
   const proof = sectionOf('Proof');
   const known = sectionOf('What is already known');
+  const goal = sectionOf('Goal');
   const opener = rows.find(row => row.text.trim());
+  const bugs = bugSections(rows, headings);
+  const report = !done && bugs.some(bug => bug.fields.some(field => field.kind === 'Expected' || field.kind === 'Observed'));
   return {
     text: String(text ?? ''),
     body,
@@ -231,6 +272,9 @@ export function parseDraft(text: string): Draft {
     doneMeans: done ? bulletsOf(done, true) : [],
     proofs: proof ? bulletsOf(proof) : [],
     known: known ? knownBullets(known) : [],
+    kind: report ? 'report' : 'card',
+    goal: goal ? goal.rows.filter(row => !HEADING_LINE.test(row.text)).map(row => row.text).join('\n').trim() : '',
+    bugs,
   };
 }
 
@@ -578,9 +622,63 @@ export const CHECKS: Check[] = [
   },
 ];
 
+const REPORT_GOAL: Check = {
+  id: 'report-goal',
+  title: 'The report states its goal',
+  run: async draft => (draft.goal ? passed() : failed(['no Goal section with text; a bug report says what the goal is'])),
+};
+
+const REPORT_BUGS: Check = {
+  id: 'report-bugs',
+  title: 'Every bug states expected behaviour, observed behaviour, its trigger and its links',
+  run: async draft => {
+    if (!draft.bugs.length) return failed(['no bug sections; put each bug under its own heading']);
+    const findings: string[] = [];
+    for (const bug of draft.bugs) {
+      for (const kind of ['Expected', 'Observed', 'Trigger', 'Links'] as const) {
+        const fields = bug.fields.filter(field => field.kind === kind);
+        if (!fields.length) findings.push(`"${bug.name}" has no ${kind} line (heading on line ${bug.headingLine})`);
+        else if (fields.every(field => !field.text)) findings.push(`"${bug.name}" has an empty ${kind} line on line ${fields[0].line}`);
+      }
+    }
+    return findings.length ? failed(findings) : passed();
+  },
+};
+
+const REPORT_CLAIMS: Check = {
+  id: 'report-claims',
+  title: 'Every claim about a bug carries a measured or inferred label',
+  run: async draft => {
+    const findings = draft.bugs.flatMap(bug =>
+      bug.fields
+        .filter(field => field.kind !== 'Links' && !CLAIM_LABEL.test(field.text))
+        .map(field => `"${bug.name}" ${field.kind} line ${field.line} carries no measured or inferred label`),
+    );
+    return findings.length ? failed(findings) : passed();
+  },
+};
+
+const reportCheck = (id: string) => {
+  const check = CHECKS.find(candidate => candidate.id === id);
+  if (!check) throw new Error(`report mode needs the ${id} check`);
+  return check;
+};
+
+export const REPORT_CHECKS: Check[] = [
+  reportCheck('copied-text'),
+  REPORT_GOAL,
+  REPORT_BUGS,
+  REPORT_CLAIMS,
+  reportCheck('opener'),
+  reportCheck('references'),
+  reportCheck('stop-and-ask'),
+  reportCheck('todd-approval'),
+  reportCheck('model-names'),
+];
+
 export async function checkDraft(draft: Draft, ctx: Context): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
-  for (const check of CHECKS) {
+  for (const check of draft.kind === 'report' ? REPORT_CHECKS : CHECKS) {
     const outcome = await check.run(draft, ctx);
     results.push({ id: check.id, title: check.title, status: outcome.status, details: outcome.details ?? [] });
   }
