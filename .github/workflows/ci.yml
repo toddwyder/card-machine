@@ -97,10 +97,12 @@ jobs:
         run: node scripts/test-owners.ts --plan
       - name: Install each local owner's locked dependencies
         run: node scripts/test-owners.ts --install local
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Run local owners' tests
-        run: node scripts/test-owners.ts --run local
+      - name: Install Playwright Chromium from an unreachable host
+        env:
+          PLAYWRIGHT_DOWNLOAD_HOST: http://127.0.0.1:9
+        run: node scripts/test-owners.ts --install-browsers browser
+      - name: Run browser tests
+        run: node scripts/test-owners.ts --run browser
 
   web:
     needs: changes
