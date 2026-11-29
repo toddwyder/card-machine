@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
-import { detachedCommand, launcherEnv, readCardSession, startCard, writeRecord } from './card-session.ts';
+import { confirmLaunched, detachedCommand, launcherEnv, readCardSession, startCard, writeRecord } from './card-session.ts';
 import { sessionConfig, sessionSettings } from '../../machine/card-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -110,6 +110,7 @@ test('Start launches the session for the card it was given, and refuses a second
     now: Date.now(),
     dir,
     launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
+    confirm: async () => {},
   });
 
   assert.equal(launches.length, 1, 'Start has to launch the session that runs the card');
@@ -125,7 +126,7 @@ test('Start launches the session for the card it was given, and refuses a second
   assert.equal(record.endedAt, null);
 
   await assert.rejects(
-    () => startCard(card, { model: 'm', dir, launch: async () => {} }),
+    () => startCard(card, { model: 'm', dir, launch: async () => {}, confirm: async () => {} }),
     (error: unknown) => (error as { status?: number }).status === 409,
     'a second press while a card is running has to be refused, or two sessions run one card',
   );
@@ -150,4 +151,60 @@ test('the Run view reads the to-do list through Mastra\'s thread-state store', a
   const record = (await readCardSession({ dir }))!;
 
   assert.deepEqual(record.tasks, tasks, 'the list has to come back through the store the session writes it with, not a copy of its table');
+});
+
+test('Start refuses a launch target that is not there, and records why', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-missing-'));
+  const emptyRepo = mkdtempSync(join(tmpdir(), 'empty-repo-'));
+  const card = { identifier: 'JUL-426', title: 'A card' };
+  let launched = false;
+  await assert.rejects(
+    () => startCard(card, {
+      model: 'm', dir, repo: emptyRepo, now: 1795979709665,
+      launch: async () => { launched = true; },
+      confirm: async () => {},
+    }),
+    (error: unknown) => (error as { status?: number }).status === 500,
+    'Start has to refuse a command whose program is missing, rather than promise a run systemd will kill',
+  );
+  assert.equal(launched, false, 'a launch that cannot work is never queued');
+  const record = (await readCardSession({ dir }))!;
+  assert.equal(record.status, 'stopped');
+  assert.equal(record.failure!.check, 'Start the card session');
+  assert.match(record.failure!.detail!, /julia-agents\.mjs/);
+  assert.match(record.failure!.detail!, /card-run\.ts/);
+});
+
+test('Start records why a session died as it came up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-died-'));
+  const card = { identifier: 'JUL-426', title: 'A card' };
+  await assert.rejects(
+    () => startCard(card, {
+      model: 'm', dir,
+      launch: async () => {},
+      confirm: async () => { throw new Error('The card session did not stay up. Error: Cannot find module'); },
+    }),
+    /Cannot find module/,
+  );
+  const record = (await readCardSession({ dir }))!;
+  assert.equal(record.status, 'stopped');
+  assert.equal(record.endedAt !== null, true, 'a launch that died has an end, not a frozen heartbeat');
+  assert.equal(record.failure!.check, 'Start the card session');
+  assert.match(record.failure!.detail!, /Cannot find module/);
+});
+
+test('a launch is confirmed only while its unit stays up', async () => {
+  await assert.rejects(
+    () => confirmLaunched('card-run-jul-426-1', {
+      settleMs: 50, pollMs: 10,
+      active: async () => false,
+      cause: async () => 'Error: Cannot find module',
+    }),
+    /Cannot find module/,
+  );
+  await confirmLaunched('card-run-jul-426-1', {
+    settleMs: 50, pollMs: 10,
+    active: async () => true,
+    cause: async () => null,
+  });
 });

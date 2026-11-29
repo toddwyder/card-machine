@@ -178,7 +178,31 @@ test('a session that has gone quiet is stuck, and a stopped one says where it st
     failure: { check: 'Swarm-verify: the verifiers re-ran the gates' },
   }).warnings.find(x => x.kind === 'stopped')!.text;
   assert.equal(failed, 'The run stopped at “Swarm-verify: the verifiers re-ran the gates”.');
+  const explained = fold({
+    status: 'stopped',
+    endedAt: now - 1000,
+    failure: { check: 'Start the card session', detail: 'Error: Cannot find module' },
+  }).warnings.find(x => x.kind === 'stopped')!.text;
+  assert.equal(explained, 'The run stopped at “Start the card session”. Error: Cannot find module');
   assert.deepEqual(fold({ status: 'unknown', endedAt: now }).warnings.map(x => x.kind), ['ended_unknown']);
+});
+
+test('a run that ended without a record says the reason read from its journal', () => {
+  const warned = fold({
+    status: 'unknown',
+    endedAt: now,
+    failure: { check: 'Start the card session', detail: 'Error: Cannot find module \'/home/ubuntu/card-machine/machine/card-run.mjs\'' },
+  }).warnings.find(x => x.kind === 'ended_unknown')!;
+  assert.equal(
+    warned.text,
+    'The run ended without saying whether it finished or stopped. Error: Cannot find module \'/home/ubuntu/card-machine/machine/card-run.mjs\'',
+    'the reason a process died has to reach the screen, not only a note that something ended',
+  );
+  // Without a reason the warning keeps its plain wording, rather than trailing a space.
+  assert.equal(
+    fold({ status: 'unknown', endedAt: now }).warnings.find(x => x.kind === 'ended_unknown')!.text,
+    'The run ended without saying whether it finished or stopped.',
+  );
 });
 
 test('a run that spends faster than the limit is a burning warning, naming the rate', () => {
