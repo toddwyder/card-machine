@@ -78,13 +78,16 @@ function order(card: Card): string {
 }
 
 // The run works in a checkout of its own, so mission control's checkout stays on main and clean
-// while the root and its owners work. It is a detached checkout of main, which is the trunk every
-// owner branches from; the run never commits to it on main's behalf.
+// while the root and its owners work. It is a detached checkout of main as GitHub has it at the
+// press, which is the trunk every owner branches from; the run never commits to it on main's
+// behalf. The fetch is the point: a local `main` nothing keeps current would start the card on an
+// older trunk than the one Todd is looking at, and a merge made on GitHub would not reach the run.
 export function makeWorktree({ repo, card, startedAt }: { repo: string; card: Card; startedAt: number }): { path: string; base: string } {
   const path = join(scratchDir, `card-${card.identifier.toLowerCase()}-${startedAt}`);
   const git = (...args: string[]): string => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const base = git('rev-parse', 'main');
-  git('worktree', 'add', '--detach', path, 'main');
+  git('fetch', '--prune', 'origin', 'main');
+  const base = git('rev-parse', 'origin/main');
+  git('worktree', 'add', '--detach', path, base);
   return { path, base };
 }
 

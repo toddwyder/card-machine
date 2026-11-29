@@ -26,6 +26,8 @@ const SERVER_SERVICES_AND_TIMERS = [
   '^scripts/disk-check\\.ts$',
   '^scripts/update-skills\\.mjs$',
   '^scripts/update-report\\.mjs$',
+  // `card-machine-update.timer` runs this from the checkout every five minutes.
+  '^scripts/update-mission-control\\.ts$',
 ];
 
 const CI = [

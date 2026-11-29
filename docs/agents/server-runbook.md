@@ -24,6 +24,10 @@ A card begins when Todd presses Start on it in mission control's Run view, and n
 
 The session runs `machine/card-run.ts` in a systemd user unit of its own (`systemd-run --user --unit=<card> --collect --slice=card.slice`), so restarting mission control does not end a card with it. Its instructions are the repository poteto-mode skill loaded at start, and its model is the Lead model picked in mission control, which `dashboard/lib/model-settings.ts` keeps in `~/.config/julia/lead-model` and `~/.config/julia/lead-role-models.md`; the default is used until someone saves a pick. The session never decides what a card needs.
 
+The run works in a detached checkout of its own under the scratch folder, made from `origin/main`
+as GitHub has it at the press: `machine/card-run.ts` fetches `origin` before it adds the worktree,
+so a merge made on GitHub reaches the next run without anyone pulling on the server.
+
 Start writes one record per run to `.artifacts/run-view/run.json` under the repository (`RUN_VIEW_SESSION_DIR` moves it). The record holds the card, its thread, its to-do list, tokens, the start time, a heartbeat every two seconds and the end time. A record with no end time and a heartbeat under 30 seconds old is a card that is running; that record is the only list of running cards on this machine, and both the Run view and the disk check read it. Read it by hand with `cat .artifacts/run-view/run.json`.
 
 `docs/agents/machine-programs.md` names every program that starts a card or carries a stage, and `node scripts/machine-programs.ts --check` fails a pull request that changes one without updating the list. Run `node scripts/machine-programs.ts --write` and commit the list with the change.
@@ -36,24 +40,49 @@ is kept together with JUL-410, which owns the address it used to answer on, and 
 opens is served by `card-machine-run-view.service` (see below). Nothing in the nightly cleanup
 removes the folder; the card that moves its address does.
 
-## Merging a dashboard pull request
+## Merging a mission control pull request
 
 Merging is the whole step: `gh pr merge <number> --squash`. GitHub deletes the branch itself when
 the pull request lands, because `delete_branch_on_merge` is on in this repository and in
 `julia-next`; that is what keeps `check-branch-pr` green on main. Nothing on the server needs a
-hand afterwards.
+hand afterwards, and nobody pulls, builds or restarts anything by hand.
 
-The unit follows `origin/main`, and the updater moves the deploy checkout onto `origin/main`
-itself before it installs, builds and restarts. That includes a squash merge, where the new
-`main` commit is not a descendant of the branch tip the checkout was serving: the updater detaches
-onto the ref instead of comparing ancestry, so there is no fast-forward to arrange and no ref to
-put back. A branch ref given to the installer is used for one sync run and is never written to
-`/etc/julia-dashboard.env`.
+`card-machine-update.timer` runs `scripts/update-mission-control.ts` from the checkout every five
+minutes, and 90 seconds after boot. The update fetches `origin/main`, detaches
+`/home/ubuntu/card-machine` onto it, installs only where a lockfile changed, builds `dashboard/`,
+restarts `card-machine-run-view.service`, and only then records the commit it is serving in
+`.artifacts/mission-control-build.json` (`commit`, `previous`, `updatedAt`). Squash merges are not
+descendants of the branch that landed them, so the update detaches onto the ref rather than asking
+git to fast-forward.
 
-Within five minutes the update timer runs; `cat /var/lib/julia-dashboard/state/build.json` then
-names the merge commit and `/api/health` reports `ok`. The update service writes `code: idle` when
-it is free to update, and `code: active-run` with the run it waited for when a build is in flight,
-in which case the next timer run does the work.
+Four facts about that update:
+
+- It skips while a card is starting or running. Rebuilding `dashboard/.next` under the running
+  `next start` would serve mismatched chunks, and the run record is the only list of running cards,
+  so the next timer run does the work once the card ends.
+- It skips when the checkout holds a change outside `graphify-out/`, naming the paths in the
+  journal. The knowledge graph is rebuilt by the installed git hooks after every commit and is
+  restored with the move; anything else there is someone's work in progress.
+- A run that fails names its phase in `journalctl --user -u card-machine-update.service` (`fetch`,
+  `move`, `install`, `build`, `restart`, `health`, `record`). A failed build or restart leaves the
+  old build serving, and no record is written, so the next timer run tries again.
+- It answers "which commit is the Run view serving" with
+  `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
+  `http://127.0.0.1:4314/control` once the service is back and calls the run failed if nothing
+  answers within 30 seconds.
+
+Both units are user units, installed beside the Run view's:
+
+```sh
+install -D -m 0644 scripts/server/card-machine-update.service ~/.config/systemd/user/card-machine-update.service
+install -D -m 0644 scripts/server/card-machine-update.timer ~/.config/systemd/user/card-machine-update.timer
+systemctl --user daemon-reload && systemctl --user enable --now card-machine-update.timer
+```
+
+`scripts/server-in-use.ts` names both, so the nightly cleanup never stops them.
+
+`/home/ubuntu/julia-dashboard` is not the deploy checkout of anything: its dashboard service, update
+timer and environment file are gone, and the folder stays only with JUL-410.
 
 ## Scratch and daily maintenance
 
