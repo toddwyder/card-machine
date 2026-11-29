@@ -75,8 +75,10 @@ async function userCommand(command: string, args: string[]): Promise<string | nu
     const { stdout } = await execFileAsync(command, args, { env: launcherEnv(), maxBuffer: 1_048_576, timeout: 5_000 });
     return stdout;
   } catch (error) {
+    // execFile fills stdout with an empty string even when the command never ran (ENOENT), so an
+    // empty answer is no answer: the caller must not read it as `inactive` and fail a live Start.
     const stdout = (error as { stdout?: unknown }).stdout;
-    return typeof stdout === 'string' ? stdout : null;
+    return typeof stdout === 'string' && stdout.trim() ? stdout : null;
   }
 }
 

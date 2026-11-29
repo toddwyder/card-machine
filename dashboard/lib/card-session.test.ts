@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
-import { confirmLaunched, detachedCommand, launcherEnv, readCardSession, startCard, writeRecord } from './card-session.ts';
+import { confirmLaunched, detachedCommand, launcherEnv, readCardSession, startCard, unitIsActive, writeRecord } from './card-session.ts';
 import { sessionConfig, sessionSettings } from '../../machine/card-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -207,6 +207,22 @@ test('a launch is confirmed only while its unit stays up', async () => {
     active: async () => true,
     cause: async () => null,
   });
+});
+
+test('a systemd that cannot answer does not fail a healthy Start', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-systemctl-'));
+  const fake = join(dir, 'systemctl');
+  const saved = process.env.PATH;
+  try {
+    writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    process.env.PATH = dir;
+    assert.equal(await unitIsActive('card-run-jul-426-1'), true, 'an empty answer is not a dead session');
+
+    writeFileSync(fake, '#!/bin/sh\necho inactive\nexit 3\n', { mode: 0o755 });
+    assert.equal(await unitIsActive('card-run-jul-426-1'), false, 'systemd saying inactive is an answer');
+  } finally {
+    process.env.PATH = saved;
+  }
 });
 
 test('a record its process left behind says why it died, read from its unit', async () => {
