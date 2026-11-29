@@ -84,7 +84,10 @@ function order(card: Card): string {
 // older trunk than the one Todd is looking at, and a merge made on GitHub would not reach the run.
 export function makeWorktree({ repo, card, startedAt }: { repo: string; card: Card; startedAt: number }): { path: string; base: string } {
   const path = join(scratchDir, `card-${card.identifier.toLowerCase()}-${startedAt}`);
-  const git = (...args: string[]): string => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // The fetch waits no longer than a minute: a reachable GitHub answers in seconds, and a card
+  // that cannot reach it stops naming this check rather than hanging on a socket.
+  const git = (...args: string[]): string =>
+    execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }).trim();
   git('fetch', '--prune', 'origin', 'main');
   const base = git('rev-parse', 'origin/main');
   git('worktree', 'add', '--detach', path, base);
