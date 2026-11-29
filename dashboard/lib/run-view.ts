@@ -2,12 +2,14 @@
 // Everything here is pure except reading the playbooks once at import. No clock, no network, so a
 // test can pin every state and every warning without a browser or a run.
 //
-// The stage is the playbook the session is following, and the steps are the session's own to-do
-// list. Start records the playbook it began, and that name holds for the whole run. Otherwise the
-// stage is read from the words of the items: pstack writes the steps in its own words, so the id
-// it gives them says nothing reliable. Each item votes for the playbook whose step it matches
-// best; the step in hand decides, and failing that the last step written, which is how a
-// session's list reads when it appends the next playbook instead of rewriting.
+// The stage is the playbook the session is following, and the steps are that playbook's own steps.
+// A to-do item is a report about a step, not a step of its own: the screen shows the step the item
+// lands on, in the playbook's words, and an item that lands on no step of the playbook in play is
+// not a step on screen at all. Start records the playbook it began, and that name holds for the
+// whole run. Otherwise the stage is read from the words of the items: pstack writes the steps in
+// its own words, so the id it gives them says nothing reliable. Each item votes for the playbook
+// whose step it matches best; the step in hand decides, and failing that the last step written,
+// which is how a session's list reads when it appends the next playbook instead of rewriting.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -258,7 +260,7 @@ const MATCH_SCORE = 1;
 const MATCH_WORDS = 2;
 const EPSILON = 1e-9;
 
-type Match = { playbook: string; score: number };
+type Match = { playbook: string; score: number; step: PlaybookStep | null };
 
 const sharedWords = (a: Set<string>, b: Set<string>): number => {
   let shared = 0;
@@ -305,18 +307,20 @@ function bestSteps(itemWords: Set<string>, playbooks: Playbook[]): Match[] {
       if (!best || score > best.score) best = { step, score };
     }
     if (!best) continue;
-    matches.push({ playbook: playbook.id, score: best.score });
+    matches.push({ playbook: playbook.id, score: best.score, step: best.step });
     bestScore = Math.max(bestScore, best.score);
   }
   return matches.filter(match => match.score >= MATCH_SCORE && match.score >= bestScore - EPSILON);
 }
 
 // A one-word item ("Do it less.") is matched only by a word no other playbook writes.
-function thinMatches(itemWords: Set<string>, _playbooks: Playbook[], owners: Map<string, Set<string>>): Match[] {
+function thinMatches(itemWords: Set<string>, playbooks: Playbook[], owners: Map<string, Set<string>>): Match[] {
   const word = [...itemWords][0];
   const owned = word ? owners.get(word) : undefined;
   if (!word || !owned || owned.size !== 1) return [];
-  return [{ playbook: [...owned][0] as string, score: 1 }];
+  const id = [...owned][0] as string;
+  const step = playbooks.find(playbook => playbook.id === id)?.steps.find(entry => entry.words.has(word)) ?? null;
+  return [{ playbook: id, score: 1, step }];
 }
 
 // A pill holds the first sentence of the step, cut at a word boundary when that is still long.
@@ -328,49 +332,86 @@ function pillText(text: string): string {
 }
 
 /**
- * The run's steps: the current playbook's steps from the session's own to-do list, in playbook
- * order, with the step the run is on. This is the only place a step becomes a number, a word or
- * a pill, so the stage's name, the step's name and "step N of M" can never disagree.
- *
- * Each to-do item votes for the playbook whose step it matches best; the winner is the stage. The
- * list is the winning playbook's items in the winning playbook's order, so an item the session
- * appended (rather than replaced) cannot drag its old playbook's steps back onto the screen.
+ * What one to-do item reports: the playbook step its words land on, and the state it says that
+ * step is in. An item whose words land on no step of any playbook reports nothing, which is how a
+ * session's own work item stays out of the run's steps.
  */
-type Item = {
-  position: number;
-  title: string;
-  status: StepStatus;
-  itemWords: Set<string>;
-  playbooks?: Set<string>;
-};
+export type Report = { title: string; status: StepStatus; playbook: string; stepIndex: number; position: number };
+
+export type Reports = { reports: Report[]; loose: string[] };
+
+// A report is a session's word about a step, so the item has to be made of that step's words, not
+// merely share some with it: "Walk the dog and verify on the same surface" lands on a step that
+// says verify and the same surface, and it is not a report about that step. Nearly every word of
+// the shorter side has to be in the other, which is true of a step copied in the playbook's own
+// words, and of that text with a note added, but not of a sentence that only borrows a phrase.
+const NAMED_SHARE = 0.8;
+
+function names(itemWords: Set<string>, step: PlaybookStep): boolean {
+  const shorter = Math.min(itemWords.size, step.words.size);
+  if (shorter === 0) return false;
+  return sharedWords(itemWords, step.words) / shorter >= NAMED_SHARE;
+}
+
+export function reportsIn(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS): Reports {
+  const owners = wordOwners(playbooks);
+  const reports: Report[] = [];
+  const loose: string[] = [];
+  (tasks ?? []).forEach((task, position) => {
+    const title = String(task.content ?? '').trim();
+    const itemWords = words(title);
+    if (!title || itemWords.size === 0) return;
+    const matches = itemWords.size < MATCH_WORDS
+      ? thinMatches(itemWords, playbooks, owners)
+      : bestSteps(itemWords, playbooks);
+    const landed = matches.filter(match => match.step && names(itemWords, match.step));
+    if (landed.length === 0) {
+      loose.push(title);
+      return;
+    }
+    const status = STEP_STATUS[String(task.status)] ?? 'pending';
+    for (const match of landed) {
+      reports.push({ title, status, playbook: match.playbook, stepIndex: (match.step as PlaybookStep).index, position });
+    }
+  });
+  return { reports, loose };
+}
+
+/**
+ * The to-do items that report no step of `playbook`, in the words the session wrote them. A session
+ * following one playbook reports that playbook's steps; anything else it writes is its own work
+ * item, which the Run view must never draw as a step and the session is refused when it writes.
+ */
+export function stepsOutsideThePlaybook(tasks: Task[] | null | undefined, playbook: string, playbooks: Playbook[] = PLAYBOOKS): string[] {
+  const { reports } = reportsIn(tasks, playbooks);
+  const inside = new Set(reports.filter(report => report.playbook === playbook).map(report => report.position));
+  return (tasks ?? [])
+    .map((task, position) => ({ position, title: String(task.content ?? '').trim() }))
+    .filter(item => item.title && !inside.has(item.position))
+    .map(item => item.title);
+}
 
 type Vote = { playbook: string; count: number; lastPosition: number };
 
+/**
+ * The run's steps: the playbook the session is following, its own steps in pstack's words, and the
+ * step the run is on. This is the only place a step becomes a number, a word or a pill, so the
+ * stage's name, the step's name and "step N of M" can never disagree.
+ *
+ * Each to-do item is a report about the step its words land on, and each report votes for that
+ * step's playbook; the winner is the stage. The list is that playbook's own steps, so an item the
+ * session wrote in its own words is never drawn as one, and the step in hand keeps the playbook's
+ * name rather than the session's sentence about it.
+ */
 export function runSteps(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS, declared: string | null = null): Steps {
-  const owners = wordOwners(playbooks);
-  const items: Item[] = (tasks ?? []).map((task, position) => {
-    const title = String(task.content ?? '').trim();
-    return {
-      position,
-      title,
-      status: STEP_STATUS[String(task.status)] ?? 'pending',
-      itemWords: words(title),
-    };
-  }).filter(item => item.title && item.itemWords.size > 0);
+  const { reports } = reportsIn(tasks, playbooks);
 
   const votes = new Map<string, Vote>();
-  for (const item of items) {
-    const matches = item.itemWords.size < MATCH_WORDS
-      ? thinMatches(item.itemWords, playbooks, owners)
-      : bestSteps(item.itemWords, playbooks);
-    if (matches.length === 0) continue;
-    item.playbooks = new Set(matches.map(match => match.playbook));
-    for (const match of matches) {
-      const vote = votes.get(match.playbook) ?? { playbook: match.playbook, count: 0, lastPosition: -1 };
-      vote.count += 1;
-      vote.lastPosition = Math.max(vote.lastPosition, item.position);
-      votes.set(match.playbook, vote);
-    }
+  for (const report of reports) {
+    const vote = votes.get(report.playbook) ?? { playbook: report.playbook, count: 0, lastPosition: -1 };
+    vote.count += 1;
+    vote.lastPosition = Math.max(vote.lastPosition, report.position);
+    votes.set(report.playbook, vote);
   }
 
   const mostVotes = (a: Vote, b: Vote): number => {
@@ -381,52 +422,36 @@ export function runSteps(tasks: Task[] | null | undefined, playbooks: Playbook[]
   // The step in hand says which playbook the run is in. With nothing in hand, the last step the
   // session wrote does, because a session appends the next playbook to its list rather than
   // rewriting it. Only when neither is written does the count of votes decide.
-  const inHand = items.findLast(item => item.status === 'in_progress' && item.playbooks?.size);
-  const written = items.findLast(item => item.playbooks?.size);
-  const focus = inHand ?? written;
+  const inHand = reports.findLast(report => report.status === 'in_progress');
+  const focus = inHand ?? reports.at(-1);
   const wrote: Vote | undefined = focus
-    ? ([...focus.playbooks ?? []].map(id => votes.get(id)).filter((vote): vote is Vote => Boolean(vote)).toSorted(mostVotes)[0])
+    ? [...new Set(reports.filter(report => report.position === focus.position).map(report => report.playbook))]
+      .map(id => votes.get(id))
+      .filter((vote): vote is Vote => Boolean(vote))
+      .toSorted(mostVotes)[0]
     : [...votes.values()].toSorted(mostVotes)[0];
   // Start records the playbook its press began, and stock Autopilot-full runs the whole card as
   // that queue. A declared playbook is the stage until the run ends, even before the session has
-  // written any step, so the screen never shows a blank stage or another playbook's name.
-  const declaredPlaybook = declared && playbooks.some(playbook => playbook.id === declared) ? declared : null;
-  const winner = declaredPlaybook ? { playbook: declaredPlaybook } : wrote;
+  // written a step, so the screen never shows a blank stage or another playbook's name.
+  const declaredPlaybook = declared && playbooks.some(entry => entry.id === declared) ? declared : null;
+  const winner = declaredPlaybook ?? wrote?.playbook ?? null;
+  const playbook = winner ? playbooks.find(entry => entry.id === winner) : undefined;
 
-  // The list is the session's own order, which is the order it wrote the steps in. A step it wrote
-  // in words no playbook uses still belongs to the run, so it stays; a step that points at another
-  // playbook is one it has moved on from, so it goes. A run with a declared playbook is one queue,
-  // so every step the session writes stays and the stage keeps its declared name.
-  let list: Step[] = winner
-    ? items
-      .filter(item => declaredPlaybook || !item.playbooks || item.playbooks.has(winner.playbook))
-      .map(item => ({
-        id: String((tasks ?? [])[item.position]?.id ?? ''),
-        title: item.title,
-        short: pillText(item.title),
-        status: item.status,
-        playbook: winner.playbook,
-      }))
-    : [];
-  // A run whose session has not written a step yet still shows the playbook it is on: its own
-  // steps, all pending, in pstack's own words.
-  if (winner && list.length === 0) {
-    const playbook = playbooks.find(entry => entry.id === winner.playbook);
-    list = (playbook?.steps ?? []).map((step, position) => ({
-      id: `${winner.playbook}-${position + 1}`,
-      title: step.text,
-      short: pillText(step.text),
-      status: 'pending',
-      playbook: winner.playbook,
-    }));
-  }
+  const saidAbout = (index: number): StepStatus[] => reports
+    .filter(report => report.playbook === winner && report.stepIndex === index)
+    .map(report => report.status);
+  const list: Step[] = (playbook?.steps ?? []).map((entry, position) => {
+    const said = saidAbout(entry.index);
+    const status: StepStatus = said.includes('in_progress') ? 'in_progress' : said.includes('completed') ? 'completed' : 'pending';
+    return { id: `${playbook!.id}-${position + 1}`, title: entry.text, short: pillText(entry.text), status, playbook: playbook!.id };
+  });
   const runningIndex = list.findIndex(step => step.status === 'in_progress');
   const passed = list.filter(step => step.status === 'completed').length;
   // With nothing in hand, the run is on the next step it has not passed, so a fresh run reads
   // "step 1 of 8" and a finished one reads its last step rather than none.
   const index = list.length === 0 ? null : runningIndex >= 0 ? runningIndex + 1 : Math.min(list.length, passed + 1);
   const current: Step | null = index === null ? null : list[index - 1] ?? null;
-  const stage = playbookName(declaredPlaybook ?? current?.playbook ?? '');
+  const stage = playbookName(winner ?? '');
   return { list, index, total: list.length, current, stage };
 }
 

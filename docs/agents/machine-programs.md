@@ -11,4 +11,5 @@ of any size, not only a change to the sentence beside it.
 | --- | --- | --- |
 | `scripts/julia-agents.mjs` | Runs a machine command with the Julia keys it needs. | `b0e522f94f3c02926ddc6542e60b16f8e117dcac5509a84148b141c39dc985f6` |
 | `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `6fae1a1b845db40c676e824d2bce84c6255b8bc445f1582a144e7355ac4d8cb4` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `030556c249b70af1e083baca68bf00ffc560869adbb85b1cbbe6210a3514b4f6` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `6530d0e9ff8680a4a8483ca4c53cb1b5ceae88ba55b15b43eac058aa3171a142` |
+| `machine/refuse-a-step-outside-the-playbook.ts` | The card run's to-do list: refuses an item that names no step of the playbook the run follows, at the moment the session writes it. | `ab510e409545bad4944cab2ad682856fed747920660988921780a4d826cb9e83` |

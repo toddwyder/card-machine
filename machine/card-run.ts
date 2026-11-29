@@ -119,6 +119,10 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
  * runs on `model`, the model the run itself runs on, so a delegated step cannot drift onto a
  * different account's model than the run it serves.
  */
+// Start begins every card on Autopilot-full. The Run view names it on the card's screen, and the
+// PreToolUse hook in `.mastracode/hooks.json` holds the session's to-do list to its steps.
+export const PLAYBOOK = 'autopilot-full';
+
 export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT, dir }: SessionOptions): MastraCodeConfig {
   return {
     cwd: repo,
@@ -141,6 +145,8 @@ export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT
 async function bootSession(dir: string, model: string, repo: string) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
+  // The hook refuses a to-do item that names no step of the playbook the run follows.
+  process.env.RUN_PLAYBOOK = PLAYBOOK;
   process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
   const { bootLocalAgentController, builtinSubagents, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
   const booted = await bootLocalAgentController(sessionConfig({
@@ -181,7 +187,7 @@ export async function main() {
     const failure: Failure = { check: 'Open a checkout of its own off main' };
     await writeRecord(dir, {
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: 'autopilot-full', go: go ?? null, worktree: null, failure,
+      playbook: PLAYBOOK, go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -193,7 +199,7 @@ export async function main() {
   // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
   let record: RunRecord = {
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: 'autopilot-full', go: go ?? null, worktree: worktree.path, failure: null,
+    playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
   };
   const beat = setInterval(() => {
@@ -266,7 +272,7 @@ export async function main() {
     const failure: Failure | null = status === 'stopped' ? { check: await failedCheck(dir, currentThreadId()) } : null;
     record = {
       ...current, card: card.identifier, title: card.title, startedAt, endedAt, status,
-      playbook: 'autopilot-full', go: go ?? null, worktree: worktree.path, failure,
+      playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure,
       threadId: currentThreadId(), tokens: record.tokens,
       lastActivityAt: endedAt, heartbeatAt: endedAt,
     };

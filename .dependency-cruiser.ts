@@ -60,6 +60,9 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
+  // Named by `.mastracode/hooks.json`, which Mastra runs as a command before a card session's
+  // to-do list is written.
+  '^machine/refuse-a-step-outside-the-playbook\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
 ];
 

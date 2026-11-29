@@ -182,46 +182,56 @@ const matchesOf = (content: unknown): Match[] => {
   return found;
 };
 
-type Expectation = { stage: string; index: number; total: number };
+type Expectation = { stage: string; index: number; total: number; outside: string[] };
 
-// What the session's to-do list says the run should show at this moment. The step in hand names
-// the playbook it belongs to; when it names none, the list votes. A run with a declared playbook
-// is one queue begun by Start: the stage keeps that playbook's name, and the list is every step
-// the session wrote, whatever playbook those steps came from.
+// What the session's to-do list says the run should show at this moment. A to-do item is a report
+// about a step, not a step of its own, so this reads the list the same way the page must: the stage
+// is the playbook the run follows, the steps are that playbook's own steps, and an item that names
+// no step of it is a disagreement rather than something to count. A run with a declared playbook is
+// one queue begun by Start: the stage keeps that playbook's name until the run ends.
 const expectation = (session: Session): Expectation | null => {
   const tasks = (session.tasks ?? []).filter((task) => wordsOf(task.content).size > 0);
   const declared = indexed.find((playbook) => playbook.id === session.playbook) ?? null;
+  const stepsOf = (playbook: string): number[][] =>
+    tasks.map((task) => matchesOf(task.content).filter((match) => match.playbook === playbook).map((match) => match.step + 1));
+  const outsideOf = (steps: number[][]): string[] =>
+    tasks.map((task, at) => (steps[at].length === 0 ? String(task.content ?? '') : '')).filter(Boolean);
+  // The step the run is on: the last one in hand, else the first never passed, else the last of the
+  // ones it passed. Mirrors what the page must show, from the playbook's own numbered steps.
+  const stepAt = (steps: number[][], total: number): number => {
+    const reported = tasks.map((_, at) => at).filter((at) => steps[at].length > 0);
+    if (reported.length === 0) return 1;
+    const inHand = reported.filter((at) => tasks[at].status === 'in_progress').at(-1);
+    const next = reported.find((at) => tasks[at].status !== 'completed');
+    const passed = new Set(reported.filter((at) => tasks[at].status === 'completed').flatMap((at) => steps[at]));
+    if (inHand !== undefined) return Math.min(...steps[inHand]);
+    if (next !== undefined) return Math.min(...steps[next]);
+    return Math.min(total, passed.size + 1);
+  };
+
   if (declared) {
-    if (tasks.length === 0) return { stage: declared.id, index: 1, total: declared.steps.length };
-    const inHand = tasks.findLastIndex((task) => task.status === 'in_progress');
-    const next = tasks.findIndex((task) => task.status !== 'completed');
-    const at = inHand >= 0 ? inHand : next >= 0 ? next : tasks.length - 1;
-    return { stage: declared.id, index: at + 1, total: tasks.length };
+    const steps = stepsOf(declared.id);
+    return { stage: declared.id, index: stepAt(steps, declared.steps.length), total: declared.steps.length, outside: outsideOf(steps) };
   }
+
   if (tasks.length === 0) return null;
   const named = tasks.map((task) => matchesOf(task.content));
+  const outside = tasks.map((task, at) => (named[at].length === 0 ? String(task.content ?? '') : '')).filter(Boolean);
+  const reported = tasks.map((_, at) => at).filter((at) => named[at].length > 0);
+  if (reported.length === 0) return null;
   // A session that appends the next playbook's steps can leave two items in progress; the one it
-  // started last is the one the run is on, and the page names that one.
-  const inHand = tasks.findLastIndex((task) => task.status === 'in_progress');
-  const next = tasks.findIndex((task) => task.status !== 'completed');
-  const position = inHand >= 0 ? inHand : next >= 0 ? next : tasks.length - 1;
-  const own = [...named[position]].sort((left, right) => (nearer(right, left) ? 1 : nearer(left, right) ? -1 : 0))[0];
+  // started last is the one the run is on.
+  const position = reported.filter((at) => tasks[at].status === 'in_progress').at(-1) ?? reported.at(-1)!;
   const votes = new Map<string, number>();
   for (const matches of named) for (const match of matches) votes.set(match.playbook, (votes.get(match.playbook) ?? 0) + 1);
-  const winner = own?.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
-  if (!winner) return null;
-  // The page lists the items that belong to the playbook in hand plus the ones naming no playbook,
-  // and an item belongs to the playbook it reads as most of all: a step of another playbook that
-  // merely repeats some of its words does not put it in that playbook's list.
-  const belongs = (at: number): boolean => {
-    if (named[at].length === 0) return true;
-    const top = named[at][0];
-    const best = named[at].reduce((left, right) => (nearer(right, left) ? right : left), top);
-    return named[at].some(match => match.playbook === winner && !nearer(best, match));
-  };
-  const kept = tasks.map((_, at) => at).filter(belongs);
-  const index = kept.indexOf(position) + 1;
-  return { stage: winner, index, total: kept.length };
+  const own = [...named[position]]
+    .map((match) => ({ match, votes: votes.get(match.playbook) ?? 0 }))
+    .sort((left, right) => right.votes - left.votes || (nearer(right.match, left.match) ? 1 : nearer(left.match, right.match) ? -1 : 0))[0];
+  const winner = own?.match.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
+  const book = indexed.find((playbook) => playbook.id === winner);
+  if (!book) return null;
+  const steps = stepsOf(book.id);
+  return { stage: book.id, index: stepAt(steps, book.steps.length), total: book.steps.length, outside };
 };
 
 // Two reads of the session folder with the same answer mean the list did not move underneath
@@ -250,6 +260,11 @@ const compare = (run: Run, session: Session): Comparison => {
       disagreements.push(
         `step: view=${run.steps?.index ?? '?'}/${run.steps?.total ?? '?'} session=${expected.index}/${expected.total}`,
       );
+    }
+    // An item that names no step of the playbook in play is the failure this watch exists to catch:
+    // the page must not draw it, and a session that wrote it is a run reporting something else.
+    if (expected.outside.length > 0) {
+      disagreements.push(`steps outside ${expected.stage}: ${expected.outside.map((item) => `"${item}"`).join(', ')}`);
     }
   }
   return { disagreements, expected };
