@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { scratchDir } from './scratch-dir.mjs';
-import { RECORD, decideUpdate, reachable, releaseLock, runUpdate, stopEarly, type Runner } from './update-mission-control.ts';
+import { RECORD, WORK, decideUpdate, reachable, releaseLock, runUpdate, stopEarly, type Runner } from './update-mission-control.ts';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -282,4 +282,45 @@ test('a symlinked entry point still runs, and importing it runs nothing', async 
 
   // Imported from this test above, so the same module ran without updating anything.
   assert.equal(existsSync(join(root, 'nowhere', '.artifacts/mission-control-build.json')), false);
+});
+
+test('a failed build keeps the install it already did', async t => {
+  const repo = fixture(t);
+  publish(repo, 'package-lock.json', '{ "lockfileVersion": 3, "changed": "root" }\n', 'root lockfile');
+  publish(repo, 'dashboard/package-lock.json', '{ "lockfileVersion": 3, "changed": "dashboard" }\n', 'dashboard lockfile');
+  const broken: Runner = async (command, args) => {
+    if (command === 'npm' && args[0] === 'run') throw new Error('next build exited 1');
+    return '';
+  };
+  assert.equal((await runUpdate({ checkout: repo.checkout, run: broken, reach: alive, log: quiet })).action, 'failed');
+
+  const work = JSON.parse(readFileSync(join(repo.checkout, WORK), 'utf8'));
+  assert.deepEqual(Object.keys(work.installed).sort(), ['.', 'dashboard']);
+  assert.equal(work.failed.phase, 'build');
+
+  // Main moves on and the build works: the trees installed above are not installed again.
+  const first = stubbed();
+  publish(repo, 'dashboard/app.txt', 'third\n', 'third');
+  const fixed = await runUpdate({ checkout: repo.checkout, run: first.run, reach: alive, log: quiet });
+  assert.equal(fixed.action, 'updated');
+  assert.deepEqual(first.calls.filter(call => call.startsWith('npm ci')), []);
+});
+
+test('a health check that fails still records the build it put on screen', async t => {
+  const repo = fixture(t);
+  const { run } = stubbed();
+  const target = publish(repo, 'dashboard/app.txt', 'second\n', 'second');
+
+  const result = await runUpdate({ checkout: repo.checkout, run, reach: async () => false, log: quiet, healthMs: 20 });
+  assert.deepEqual(result, { action: 'failed', phase: 'health', reason: 'http://127.0.0.1:4314/control did not answer' });
+  // The service is already restarted on the new build, so the record names it and the Run view's
+  // question ("which commit is being served") has an answer that matches the screen.
+  const record = JSON.parse(readFileSync(join(repo.checkout, RECORD), 'utf8'));
+  assert.equal(record.commit, target);
+  const work = JSON.parse(readFileSync(join(repo.checkout, WORK), 'utf8'));
+  assert.equal(work.failed, null);
+
+  // A later run is not held back by the failed check.
+  const again = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
+  assert.deepEqual(again, { action: 'up-to-date', commit: target });
 });

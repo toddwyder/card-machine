@@ -172,7 +172,7 @@ export const reachable = async (url: string): Promise<boolean> => {
     // A route that is gone answers 404 while the server is up, so only a real answer counts.
     // A redirect or an error page means something answered but not this page, so only the served
     // page itself counts.
-    return answer.status >= 200 && answer.status < 400;
+    return answer.status >= 200 && answer.status < 300;
   } catch {
     return false;
   }
@@ -253,20 +253,25 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
 
   const line = (...args: string[]) => git('git', args, checkout);
   const work = workState(checkout);
-  const saveWork = (next: Work): void => {
+  const saveWork = (): void => {
     try {
       mkdirSync(join(checkout, '.artifacts'), { recursive: true });
-      writeFileSync(join(checkout, WORK), `${JSON.stringify(next, null, 2)}\n`);
+      writeFileSync(join(checkout, WORK), `${JSON.stringify(work, null, 2)}\n`);
     } catch (error) {
       log(`could not write ${WORK}: ${(error as Error)?.message ?? String(error)}`);
     }
   };
   // A failure after the checkout moved is a fact about that merge, so it is written down and the
-  // next runs stop naming it rather than rebuilding a broken page every five minutes.
+  // next runs stop naming it rather than rebuilding a broken page every five minutes. A health
+  // check that fails is not such a fact: the service was restarted on the new build, so the next
+  // run must be able to find that build already served rather than skip it for good.
   const fail = (phase: string, error: unknown, commit?: string | null): UpdateResult => {
     const reason = (error as Error)?.message ?? String(error);
     log(`${phase} failed: ${reason}`);
-    if (commit) saveWork({ ...work, failed: { commit, phase } });
+    if (commit) {
+      work.failed = { commit, phase };
+      saveWork();
+    }
     return { action: 'failed', phase, reason };
   };
 
@@ -308,6 +313,18 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       return plan;
     }
 
+    // A Press can land between the first read and here, and the move and the installs below change
+    // the files a card's session starts from, so the record is read again before them.
+    const starting = (): string | null => {
+      const status = runStatus(join(checkout, RUN_RECORD), now());
+      return status && !TERMINAL.has(status) ? status : null;
+    };
+    const started = starting();
+    if (started) {
+      log(`skipping: active-run (${started}) started during the update`);
+      return { action: 'skip', code: 'active-run', reason: started };
+    }
+
     // Regenerated files would block the move and hold nothing worth keeping, so they go first.
     if (plan.move) {
       try {
@@ -324,7 +341,6 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       log(`checkout moved to ${plan.target.slice(0, 7)}`);
     }
 
-    const installed = { ...work.installed };
     for (const where of ['', 'dashboard']) {
       const lockfile = join(checkout, where, 'package-lock.json');
       if (!existsSync(lockfile)) continue;
@@ -332,7 +348,12 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       // run that died mid-install leave the tree behind. A tree already installed from this lockfile
       // is skipped, so a retry after a failed build does not reinstall two dependency trees.
       const hash = lockHash(lockfile);
-      if (installed[where || '.'] === hash) continue;
+      if (work.installed[where || '.'] === hash) continue;
+      const pressed = starting();
+      if (pressed) {
+        log(`skipping: active-run (${pressed}) started during the update`);
+        return { action: 'skip', code: 'active-run', reason: pressed };
+      }
       try {
         log(`installing ${where || 'root'} dependencies`);
         // The unit runs with NODE_ENV=production for the build, and npm reads that as "omit dev".
@@ -342,16 +363,15 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       } catch (error) {
         return fail('install', error);
       }
-      installed[where || '.'] = hash;
-      saveWork({ ...work, installed });
+      work.installed[where || '.'] = hash;
+      saveWork();
     }
 
-    // A card can start while the install runs, and the build and restart below are the parts that
-    // disturb a served page, so the run record is read again before them.
-    const starting = runStatus(join(checkout, RUN_RECORD), now());
-    if (starting && !TERMINAL.has(starting)) {
-      log(`skipping: active-run (${starting}) started during the update`);
-      return { action: 'skip', code: 'active-run', reason: starting };
+    // The build and the restart are what disturb the served page, so the record is read once more.
+    const arrived = starting();
+    if (arrived) {
+      log(`skipping: active-run (${arrived}) started during the update`);
+      return { action: 'skip', code: 'active-run', reason: arrived };
     }
 
     try {
@@ -368,15 +388,21 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       return fail('restart', error, plan.target);
     }
 
-    if (!(await waitForService(url, reach, log, healthMs))) return fail('health', `${url} did not answer`, plan.target);
-
+    // The restart is what puts the new build on screen, so the record names it from here on. A
+    // health check that then fails is reported, but the next run finds the build already served
+    // instead of trying to deploy the same merge again.
     const record = { commit: plan.target, previous: head, updatedAt: now(), checkout };
     try {
       writeFileSync(join(checkout, RECORD), `${JSON.stringify(record, null, 2)}\n`);
     } catch (error) {
       return fail('record', error);
     }
-    saveWork({ installed, failed: null });
+    work.failed = null;
+    saveWork();
+
+    if (!(await waitForService(url, reach, log, healthMs))) {
+      return { action: 'failed', phase: 'health', reason: `${url} did not answer` };
+    }
     log(`serving ${plan.target.slice(0, 7)}`);
     return { action: 'updated', commit: plan.target, previous: head, moved: plan.move };
   } finally {

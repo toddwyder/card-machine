@@ -81,7 +81,9 @@ Five facts about that update:
   the same `dashboard/.next` the service serves, so a failed build leaves the Run view down; the
   updater writes that commit and phase into the work file and every later run skips that merge
   instead of rebuilding a broken page every five minutes. A merge that fixes main clears it, and
-  the journal names the phase that failed until then.
+  the journal names the phase that failed until then. A health check that fails is the exception:
+  the restart already put the new build on screen, so the record names it, the run reports the
+  failed check and exits, and the next run finds the build already served.
 - It answers "which commit is the Run view serving" with
   `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
   `http://127.0.0.1:4314/control` once the service is back and calls the run failed unless it gets
