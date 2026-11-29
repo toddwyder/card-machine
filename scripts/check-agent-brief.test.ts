@@ -4,10 +4,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 
 import {
   CHECKS, checkCriterion, checkDraft, contextFor, findCopiedText, parseDraft, renderChecked, writeChecked,
-} from './check-agent-brief.mjs';
+} from './check-agent-brief.ts';
+import type { CheckResult, FetchLink } from './check-agent-brief.ts';
+
+type Options = { agents?: string; fetchLink?: FetchLink };
+type Plant = { id: string; card: () => string; options?: Options };
 
 // The draft the machine checks: line 1 is the Linear title, the rest is the card.
 const GOOD = `# The draft checker names each fault in plain words
@@ -27,15 +32,15 @@ Todd reads one short section at the end of a draft and knows what still stands b
 
 ## Proof
 
-- \`node --test scripts/check-agent-brief.test.mjs\` prints one case per rule, and its output names every rule.
-- \`node scripts/check-agent-brief.mjs\` runs twice on a draft, and the saved section holds one heading on the second run.
+- \`node --test scripts/check-agent-brief.test.ts\` prints one case per rule, and its output names every rule.
+- \`node scripts/check-agent-brief.ts\` runs twice on a draft, and the saved section holds one heading on the second run.
 - The same command on a draft with one broken rule exits with status 1, and its printed section names that rule on one line.
 - \`dashboard/lib/card-session.mjs\` exports the heading table, and the test compares its part list with the list the checker prints.
 
 ## What we know
 
 - The checker reads headings through the card reader, and the reader's table lives in \`dashboard/lib/card-session.mjs\`.
-- The five writing-for-agents rules already run on every draft, as records in \`scripts/check-agent-brief.mjs\`.
+- The five writing-for-agents rules already run on every draft, as records in \`scripts/check-agent-brief.ts\`.
 - Todd judges wording at approval and the fresh review reads the same section, per \`docs/review.md\` and the [guide](https://example.com/guide).
 
 ## Constraints
@@ -49,12 +54,12 @@ const COPIED = 'The draft names each rule it breaks and leaves every passing rul
 const COPIED_DOC = `# Rules\n\nOne hard rule. ${COPIED}\n`;
 
 const NAMED = [
-  'dashboard/lib/card-session.mjs', 'scripts/check-agent-brief.test.mjs', 'scripts/check-agent-brief.mjs', 'docs/review.md',
+  'dashboard/lib/card-session.mjs', 'scripts/check-agent-brief.test.ts', 'scripts/check-agent-brief.ts', 'docs/review.md',
   'docs/plans/path-forward.md', 'scripts/linear-token.mjs', 'scripts/linear-cli.mjs',
   '.agents/skills/poteto-mode/playbooks/autonomous-run.md', '.agents/skills/poteto-mode/playbooks/hillclimb.md',
 ];
 
-function project(t, { agents = '# Rules\n\nWrite the observed behavior.\n' } = {}) {
+function project(t: TestContext, { agents = '# Rules\n\nWrite the observed behavior.\n' }: { agents?: string } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'card-'));
   t.after(() => rmSync(directory, { force: true, recursive: true }));
   for (const path of NAMED) {
@@ -65,24 +70,24 @@ function project(t, { agents = '# Rules\n\nWrite the observed behavior.\n' } = {
   return directory;
 }
 
-const okLink = async () => ({ status: 'ok' });
+const okLink: FetchLink = async () => ({ status: 'ok' });
 
-function context(root, fetchLink = okLink) {
+function context(root: string, fetchLink: FetchLink = okLink) {
   return contextFor({ root, fetchLink });
 }
 
-const statuses = results => results.filter(result => result.status === 'failed').map(result => result.id);
+const statuses = (results: CheckResult[]) => results.filter(result => result.status === 'failed').map(result => result.id);
 
-async function check(t, text, options = {}) {
+async function check(t: TestContext, text: string, options: Options = {}) {
   const root = project(t, options);
   return { root, results: await checkDraft(parseDraft(text), context(root, options.fetchLink)) };
 }
 
-function offline(text) {
+function offline(text: string) {
   return edit(text, ' per `docs/review.md` and the [guide](https://example.com/guide).', `. ${NO_LINK}`);
 }
 
-function edit(text, from, to) {
+function edit(text: string, from: string, to: string) {
   assert.ok(text.includes(from), `the good card holds "${from}"`);
   return text.replace(from, to);
 }
@@ -91,10 +96,10 @@ const DONE_LINE_ONE = '- A draft that breaks one rule names that rule on one lin
 const DONE_LINE_TWO = '- The Checked section sits at the end of the draft and a second run leaves it alone.';
 const DONE_LINE_THREE = '- The command that checks a draft exits nonzero while any rule fails.';
 const DONE_LINE_FOUR = '- Every rule reads the draft through the card reader that `dashboard/lib/card-session.mjs` owns.';
-const PROOF_LINE_ONE = '- `node --test scripts/check-agent-brief.test.mjs` prints one case per rule, and its output names every rule.';
+const PROOF_LINE_ONE = '- `node --test scripts/check-agent-brief.test.ts` prints one case per rule, and its output names every rule.';
 const PROOF_LINE_THREE = '- The same command on a draft with one broken rule exits with status 1, and its printed section names that rule on one line.';
 const PROOF_LINE_FOUR = '- `dashboard/lib/card-session.mjs` exports the heading table, and the test compares its part list with the list the checker prints.';
-const KNOWN_LINE_TWO = "- The five writing-for-agents rules already run on every draft, as records in `scripts/check-agent-brief.mjs`.";
+const KNOWN_LINE_TWO = "- The five writing-for-agents rules already run on every draft, as records in `scripts/check-agent-brief.ts`.";
 
 test('the good card passes every check', async t => {
   const { results } = await check(t, GOOD);
@@ -112,7 +117,7 @@ test('the good card under the other done-means heading gives the same results', 
 });
 
 // One planted mistake per check, on the good card, fails that check and no other.
-const PLANTS = [
+const PLANTS: Plant[] = [
   {
     id: 'copied-text',
     card: () => edit(GOOD, DONE_LINE_ONE, `- ${COPIED}`),
@@ -139,7 +144,7 @@ const PLANTS = [
     card: () => edit(
       edit(GOOD, DONE_LINE_FOUR, `${DONE_LINE_FOUR}\n- Each passing rule takes one line of the section.\n- A run on a draft with every rule clear exits with status 0.`),
       PROOF_LINE_FOUR,
-      `${PROOF_LINE_FOUR}\n- \`node --test scripts/check-agent-brief.test.mjs\` covers the passing-rule line, and its output shows that case.\n- \`node scripts/check-agent-brief.mjs\` on the good draft exits 0 and prints one line per rule.`,
+      `${PROOF_LINE_FOUR}\n- \`node --test scripts/check-agent-brief.test.ts\` covers the passing-rule line, and its output shows that case.\n- \`node scripts/check-agent-brief.ts\` on the good draft exits 0 and prints one line per rule.`,
     ),
   },
   {
@@ -156,7 +161,7 @@ const PLANTS = [
   },
   {
     id: 'references',
-    card: () => edit(GOOD, '`node scripts/check-agent-brief.mjs` runs twice', '`node scripts/gone.mjs` runs twice'),
+    card: () => edit(GOOD, '`node scripts/check-agent-brief.ts` runs twice', '`node scripts/gone.mjs` runs twice'),
   },
   {
     id: 'headings',
@@ -239,7 +244,7 @@ const REAL_HARNESS_LINE = '- The Claude Code personal skills folder could not be
 const REAL_PLAYBOOK_LINE = "- A line that tells the agent to stop and ask fails, because the machine's `AGENTS.md` and `docs/plans/path-forward.md` hold the stop rules and pstack's playbooks (`autonomous-run.md`, `hillclimb.md`) cover being stuck. A rule about the order of events in product code needs a formal verification line in its proof.";
 const REAL_POINTER_LINE = "- The machine signs in to Linear with write permission by default and changes a card's status through Linear's update request: card-machine `scripts/linear-token.mjs` and `scripts/linear-cli.mjs` (`setIssueState`).";
 
-function withLine(text, line) {
+function withLine(text: string, line: string) {
   return edit(text, '- No model call sits anywhere in the check.', `- No model call sits anywhere in the check.\n${line}`);
 }
 
@@ -291,7 +296,7 @@ test('a made-up link fails and an unreachable one is not checked', async t => {
   const unreachable = await check(t, GOOD, { fetchLink: async () => ({ status: 'unreachable', reason: 'no answer in 5 seconds' }) });
   assert.deepEqual(statuses(unreachable.results), []);
   const row = unreachable.results.find(result => result.id === 'references');
-  assert.equal(row.status, 'not checked');
+  assert.equal(row!.status, 'not checked');
   assert.match(renderChecked(unreachable.results), /Not checked: Every file, script, skill and link the card names resolves\./);
   assert.match(renderChecked(unreachable.results), /All 15 checks passed and 1 could not be checked/);
 });
@@ -301,7 +306,7 @@ test('a second run leaves exactly one Checked section and the same wording', asy
   const once = writeChecked(GOOD, results);
   const twice = writeChecked(once, await checkDraft(parseDraft(once), context(project(t))));
   assert.equal(twice, once);
-  assert.equal(once.match(/^## Checked$/gm).length, 1);
+  assert.equal(once.match(/^## Checked$/gm)!.length, 1);
   assert.match(once, /All 16 checks passed\./);
   assert.ok(once.trimEnd().endsWith('All 16 checks passed.'));
 });
@@ -382,7 +387,7 @@ test('the command rewrites the draft, prints the section and exits nonzero on a 
   const root = project(t);
   const file = join(root, 'draft.md');
   writeFileSync(file, edit(offline(GOOD), DONE_LINE_ONE, '- Add one line per broken rule to the Checked section.'));
-  const command = [join(import.meta.dirname, 'check-agent-brief.mjs'), file, '--root', root];
+  const command = [join(import.meta.dirname, 'check-agent-brief.ts'), file, '--root', root];
 
   const first = spawnSync(process.execPath, command, { encoding: 'utf8' });
   assert.equal(first.status, 1);
@@ -391,7 +396,7 @@ test('the command rewrites the draft, prints the section and exits nonzero on a 
 
   const second = spawnSync(process.execPath, command, { encoding: 'utf8' });
   assert.equal(second.status, 1);
-  assert.equal(readFileSync(file, 'utf8').match(/^## Checked$/gm).length, 1);
+  assert.equal(readFileSync(file, 'utf8').match(/^## Checked$/gm)?.length, 1);
   assert.equal(second.stdout, first.stdout);
 });
 
@@ -399,8 +404,8 @@ test('the command exits zero and leaves one section when every check passes', t 
   const root = project(t);
   const file = join(root, 'draft.md');
   writeFileSync(file, offline(GOOD));
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'check-agent-brief.mjs'), file, '--root', root], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'check-agent-brief.ts'), file, '--root', root], { encoding: 'utf8' });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /All 16 checks passed\./);
-  assert.equal(readFileSync(file, 'utf8').match(/^## Checked$/gm).length, 1);
+  assert.equal(readFileSync(file, 'utf8').match(/^## Checked$/gm)?.length, 1);
 });

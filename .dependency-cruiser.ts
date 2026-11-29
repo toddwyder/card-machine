@@ -9,8 +9,10 @@
 // Planted guard fixtures and the vendored skills under .agents are not product code and
 // sit outside the rule. Tests count as entries because the test runner discovers them.
 
+import type { IConfiguration } from 'dependency-cruiser';
+
 const START_AND_MISSION_CONTROL = [
-  '^dashboard/app/api/start/route\\.js$',
+  '^dashboard/app/api/start/route\\.ts$',
   '^dashboard/app/api/run-view/route\\.js$',
   '^dashboard/app/page\\.jsx$',
   '^dashboard/app/run-view\\.jsx$',
@@ -21,7 +23,7 @@ const START_AND_MISSION_CONTROL = [
 
 const SERVER_SERVICES_AND_TIMERS = [
   '^scripts/julia-agents\\.mjs$',
-  '^scripts/disk-check\\.mjs$',
+  '^scripts/disk-check\\.ts$',
   '^scripts/update-skills\\.mjs$',
   '^scripts/update-report\\.mjs$',
 ];
@@ -33,12 +35,12 @@ const CI = [
   '^scripts/check-agent-links\\.mjs$',
   '^scripts/check-no-adr-folder\\.mjs$',
   '^scripts/check-doc-models\\.mjs$',
-  '^scripts/check-role-models\\.mjs$',
+  '^scripts/check-role-models\\.ts$',
   '^scripts/check-graph-sources\\.mjs$',
-  '^scripts/machine-programs\\.mjs$',
-  '^scripts/check-no-julia-reach\\.mjs$',
+  '^scripts/machine-programs\\.ts$',
+  '^scripts/check-no-julia-reach\\.ts$',
   '^scripts/check-branch-pr\\.mjs$',
-  '^scripts/test-owners\\.mjs$',
+  '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
   '^dashboard/playwright\\.config\\.mjs$',
   '^e2e\\.config\\.ts$',
@@ -49,15 +51,15 @@ const CI = [
 const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   // Named by path rather than imported: the test runner is handed this reporter file, and
   // julia-agents spawns the token trade as its own command.
-  '^scripts/test-owners-playwright\\.mjs$',
+  '^scripts/test-owners-playwright\\.ts$',
   '^scripts/linear-token\\.mjs$',
   // The checks an operator runs on this machine, named in package.json.
-  '^scripts/check-server-in-use\\.mjs$',
-  '^scripts/check-agent-brief\\.mjs$',
+  '^scripts/check-server-in-use\\.ts$',
+  '^scripts/check-agent-brief\\.ts$',
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.mjs$',
-  '^\\.dependency-cruiser\\.mjs$',
+  '^\\.dependency-cruiser\\.ts$',
 ];
 
 const TEST_FILES = [
@@ -116,4 +118,4 @@ export default {
     },
     combinedDependencies: true,
   },
-};
+} satisfies IConfiguration;

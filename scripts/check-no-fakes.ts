@@ -13,9 +13,9 @@ import { fileURLToPath } from 'node:url';
 
 const TEST_FILE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|(?:test|tests|__tests__|fixtures|support)\/[^/]+\.[cm]?[jt]sx?)$/;
 const SKIPPED = new Set([
-  'scripts/check-no-fakes.mjs',
-  'scripts/check-no-fakes.test.mjs',
-  'scripts/no-fakes-repository.test.mjs',
+  'scripts/check-no-fakes.ts',
+  'scripts/check-no-fakes.test.ts',
+  'scripts/no-fakes-repository.test.ts',
 ]);
 const SERVICE_NAMES = 'linear|github|google|firebase|firestore|gmail|vercel|axiom|sentry|openai|anthropic|claude|chatgpt|deepseek|commandcode|tailscale|rclone|supabase|powersync|dropbox|stripe|slack|workos|oauth|provider|llm|reviewer';
 const SERVICE = new RegExp(`\\b(?:${SERVICE_NAMES})\\b`, 'i');
@@ -25,25 +25,25 @@ const MOCK_LIBRARY = /\b(?:nock|msw|sinon|proxyquire|fetch-mock|MockAgent|setupS
 const GLOBAL_FETCH = /\b(?:globalThis|global|window)\.fetch\s*=/;
 const LOCAL_SERVER = /\b(?:createServer|createSecureServer)\s*\(|\.listen\s*\(/;
 
-export function isTestFile(path) {
+export function isTestFile(path: string): boolean {
   const file = String(path).replaceAll('\\', '/');
   return TEST_FILE.test(file) && !SKIPPED.has(file);
 }
 
-function lineNumber(lines, index) {
+function lineNumber(lines: string[], index: number): number {
   return index + 1;
 }
 
-function finding(file, line, message) {
+function finding(file: string, line: number, message: string): string {
   return `${file}:${line}: ${message}`;
 }
 
-function isNoNetworkGuard(lines, index) {
+function isNoNetworkGuard(lines: string[], index: number): boolean {
   const window = lines.slice(index, index + 8).join('\n');
   return /\bthrow\b/.test(window) && !/\bResponse\b|\bjson\s*\(/.test(window);
 }
 
-function nearbyService(lines, index) {
+function nearbyService(lines: string[], index: number): number | null {
   const from = Math.max(0, index - 4);
   const to = Math.min(lines.length - 1, index + 4);
   for (let cursor = from; cursor <= to; cursor += 1) {
@@ -52,12 +52,12 @@ function nearbyService(lines, index) {
   return null;
 }
 
-export function findFakeOutsideServices({ file, text }) {
+export function findFakeOutsideServices({ file, text }: { file: string; text?: string }): string[] {
   if (!isTestFile(file)) return [];
   const lines = String(text ?? '').split(/\r?\n/);
-  const found = new Set();
-  const localServerFor = new Set();
-  const globalFetchFor = new Set();
+  const found = new Set<string>();
+  const localServerFor = new Set<number>();
+  const globalFetchFor = new Set<number>();
   const serviceLine = lines.findIndex(line => SERVICE.test(line));
   if (serviceLine === -1) return [];
 
@@ -89,18 +89,18 @@ export function findFakeOutsideServices({ file, text }) {
   return [...found];
 }
 
-function trackedTestFiles(root) {
+function trackedTestFiles(root: string): string[] {
   return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
     .split('\0').filter(path => path && isTestFile(path));
 }
 
-function changedTestFiles(root, base) {
+function changedTestFiles(root: string, base: string): string[] {
   const diff = execFileSync('git', ['diff', '--name-only', '--diff-filter=ACMR', base, 'HEAD'], { cwd: root, encoding: 'utf8' });
   const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' });
   return [...new Set([...diff.split('\n'), ...untracked.split('\0')])].filter(path => path && isTestFile(path));
 }
 
-function baseFromGit(root) {
+function baseFromGit(root: string): string | null {
   try {
     execFileSync('git', ['rev-parse', '--verify', 'HEAD^'], { cwd: root, stdio: 'ignore' });
     return 'HEAD^';
@@ -109,12 +109,12 @@ function baseFromGit(root) {
   }
 }
 
-export function checkNoFakes({ root = process.cwd(), base = null, all = false } = {}) {
+export function checkNoFakes({ root = process.cwd(), base = null, all = false }: { root?: string; base?: string | null; all?: boolean } = {}): string[] {
   const compared = base || baseFromGit(root);
   if (!all && !compared) return [];
-  const files = all ? trackedTestFiles(root) : changedTestFiles(root, compared);
+  const files = all ? trackedTestFiles(root) : changedTestFiles(root, compared!);
   if (!files) return [];
-  const findings = [];
+  const findings: string[] = [];
   for (const file of files) {
     const path = resolve(root, file);
     if (!existsSync(path)) continue;
@@ -123,7 +123,7 @@ export function checkNoFakes({ root = process.cwd(), base = null, all = false } 
   return findings;
 }
 
-function main(args) {
+function main(args: string[]): void {
   const root = resolve(args.includes('--root') ? args[args.indexOf('--root') + 1] : '.');
   const baseIndex = args.indexOf('--base');
   const base = baseIndex > -1 ? args[baseIndex + 1] : process.env.NO_FAKES_BASE || null;

@@ -3,24 +3,26 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
-const cli = join(import.meta.dirname, 'test-owners.mjs');
-function fixture(t) {
+const cli = join(import.meta.dirname, 'test-owners.ts');
+
+type Fixture = ReturnType<typeof fixture>;
+function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'test-owners-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { ...process.env }; delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.NODE_TEST_CONTEXT;
   execFileSync('git', ['init', '-q', root], { env });
-  function write(path, content) {
+  function write(path: string, content: string) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   }
-  function owner(path) {
+  function owner(path: string) {
     write(`${path}/package.json`, '{"type":"module"}');
     write(`${path}/package-lock.json`, '{"lockfileVersion":3,"packages":{}}');
   }
   owner('.');
-  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env });
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env });
   return { root, write, owner, run };
 }
 
@@ -48,7 +50,7 @@ test('a vendored pstack skill owns neither a dependency install nor a test run',
   f.write('.agents/skills/statechart/scripts/test/chart.test.ts', '');
   const result = f.run('--plan');
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).owners.map(owner => owner.directory), ['.']);
+  assert.deepEqual(JSON.parse(result.stdout).owners.map((owner: { directory: string }) => owner.directory), ['.']);
 });
 
 test('new tests execute with their owner dependencies and isolated Git process state', t => {
@@ -66,7 +68,7 @@ test('newly introduced test executes', () => {
   assert.equal(process.env.GIT_DIR, undefined);
   writeFileSync('new-test-ran', '42');
 });`);
-  const env = { ...process.env, GIT_DIR: join(f.root, '.git') }; delete env.NODE_TEST_CONTEXT;
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_DIR: join(f.root, '.git') }; delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, [cli, '--run', 'local'], { cwd: f.root, encoding: 'utf8', env });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(readFileSync(join(f.root, 'new-test-ran'), 'utf8'), '42');
@@ -102,7 +104,7 @@ fs.writeFileSync('browser-result.json', JSON.stringify({ config, args: process.a
   const result = f.run('--run', 'browser');
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'packages/browser-owner/browser-result.json'), 'utf8')), {
-    config: 'nested owner configuration', args: ['test', `--reporter=line,${join(import.meta.dirname, 'test-owners-playwright.mjs')}`, 'test/new.spec.mjs'],
+    config: 'nested owner configuration', args: ['test', `--reporter=line,${join(import.meta.dirname, 'test-owners-playwright.ts')}`, 'test/new.spec.mjs'],
   });
   assert.equal(existsSync(join(f.root, 'browser-result.json')), false);
   const install = f.run('--install-browsers');
@@ -140,7 +142,7 @@ require('node:fs').writeFileSync('runtime-installed.json',JSON.stringify(process
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'packages/node-browser/runtime-installed.json'), 'utf8')), ['install', '--with-deps', 'chromium']);
 });
 
-function failingInstaller(f, failsUntilCall, { depsOnly = false } = {}) {
+function failingInstaller(f: Fixture, failsUntilCall: number, { depsOnly = false }: { depsOnly?: boolean } = {}) {
   f.owner('packages/node-browser');
   f.write('.gitignore', 'node_modules/\n');
   f.write('packages/node-browser/package.json', JSON.stringify({ name: 'node-browser', type: 'module', devDependencies: { playwright: '1.63.0' } }));
@@ -213,7 +215,7 @@ describe('containing suite', () => {
   test('failed <test> & "name"', () => { throw new Error('first error line\\nsecond error line'); });
   test('second failed test', () => { throw new Error('another error'); });
 });`);
-  const env = { ...process.env, GITHUB_ACTIONS: 'true' }; delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.NODE_TEST_CONTEXT;
+  const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_ACTIONS: 'true' }; delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, [cli, '--run', 'local'], { cwd: f.root, encoding: 'utf8', env });
   assert.equal(result.status, 1);
   assert.deepEqual((result.stdout + result.stderr).split('\n').filter(line => line.startsWith('::error ')), [

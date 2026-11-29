@@ -2,7 +2,7 @@
 // The card checker. One table of checks runs over a draft card before Todd approves it, and the
 // result is written at the end of the draft in plain words. No model is part of the check.
 //
-//   node scripts/check-agent-brief.mjs <draft.md> [--root <project dir>]
+//   node scripts/check-agent-brief.ts <draft.md> [--root <project dir>]
 //
 // The draft's first line is the Linear title and the rest is the card's description. Headings, the
 // done-means lines and the Checked section all come from the table below, so this script keeps no
@@ -15,6 +15,41 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+type Line = { text: string; line: number };
+type Heading = { level: number; text: string; name: string; line: number };
+type Section = { part: string; heading: string; level: number; headingLine: number; rows: Line[] };
+type Doc = { file: string; text: string };
+type Status = 'passed' | 'failed' | 'not checked';
+type Outcome = { status: Status; details: string[] };
+export type CheckResult = { id: string; title: string; status: Status; details: string[] };
+type Criterion = { id: string; text: string };
+type FetchAnswer = { status: 'ok' } | { status: 'missing' } | { status: 'unreachable'; reason: string };
+export type FetchLink = (url: string) => Promise<FetchAnswer>;
+type Reference = { kind: 'url'; url: string } | { kind: 'file'; path: string } | { kind: 'missing'; path: string };
+type Context = {
+  root: string;
+  machineRoot: string;
+  fetchLink: FetchLink;
+  file: string | null | undefined;
+  docs: Doc[] | null;
+  basenames?: Set<string | undefined>;
+};
+type Draft = {
+  text: string;
+  body: string;
+  title: string;
+  description: string;
+  rows: Line[];
+  headings: Heading[];
+  sections: Section[];
+  opener: Line | null;
+  doneHeading: string;
+  doneMeans: Line[];
+  proofs: Line[];
+  known: (Line & { unverified: boolean })[];
+};
+type Check = { id: string; title: string; run: (draft: Draft, ctx: Context) => Promise<Outcome> };
 
 const HEADING_LINE = /^(#{1,6})[ \t]+(.+?)[ \t]*$/;
 const TITLE_LINE = /^#[ \t]+(.+?)[ \t]*$/;
@@ -52,12 +87,12 @@ const MODEL = new RegExp(
 // card may name it. The models that harness runs still fail below.
 const HARNESS_NAME = /\bclaude\s+code\b/gi;
 
-function modelName(text) {
+function modelName(text: string) {
   return MODEL.exec(String(text ?? '').replace(HARNESS_NAME, ' '));
 }
 
 // A proof resting on one of these shows nothing on the real surface.
-const WEAK_EVIDENCE = [
+const WEAK_EVIDENCE: [RegExp, string][] = [
   [/\b(?:status|pipeline|build|ci)\b[^.]{0,20}\b(?:green|passing|passes|passed|succeeds)\b/i, 'a passing status'],
   [/\bflag\b[^.]{0,20}\b(?:set|on|true|enabled)\b/i, 'a set flag'],
   [/\blog(?:s|ged)?\b[^.]{0,30}\b(?:line|lines|says|shows|prints)\b/i, 'a log line'],
@@ -84,23 +119,23 @@ const APPEARANCE = /\b(?:looks?|looking|appears?|visually|visual|style|styling|d
 // The source may name the part of the file it means: "`dashboard/lib/card-session.mjs` (`readCardSession`)."
 const POINTER = /(?:`[^`]+`|\[[^\]]+\]\([^)]+\))(?:\s*\(`[^`]+`\))?[\s.;:,]*$/;
 
-const normalizedName = text => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const normalizedName = (text: string) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 // A card's headings, and the names each one answers to. A card may use any of them.
 export const CHECKED_HEADING = 'Checked';
-const CARD_PARTS = [
+const CARD_PARTS: [string, string[]][] = ([
   ['Goal', ['goal', 'outcome']],
   ['Done check', ['acceptance criteria', 'criteria', 'done means', 'done check']],
   ['Proof', ['proof', 'uat steps']],
   ['What is already known', ['what we know', 'what this is', 'context', 'read first', 'before this card starts']],
   ['Constraints', ['constraints', 'out of scope']],
-].map(([label, names]) => [label, [normalizedName(label), ...names]]);
+] satisfies [string, string[]][]).map(([label, names]): [string, string[]] => [label, [normalizedName(label), ...names]]);
 
 const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*$/gm;
 
 // The Checked section and everything after it, with the blank lines before it. Text without one
 // comes back character for character.
-export function withoutChecked(text) {
+export function withoutChecked(text: string) {
   const source = String(text ?? '');
   const heading = [...source.matchAll(HEADING)].find(match => normalizedName(match[2]) === CHECKED_NAME);
   if (!heading) return source;
@@ -108,11 +143,11 @@ export function withoutChecked(text) {
 }
 
 // The heading names come from the table above; this script only maps a name to its part.
-const PART_OF_NAME = new Map(CARD_PARTS.flatMap(([label, names]) => [label, ...names].map(name => [normalizedName(name), label])));
+const PART_OF_NAME = new Map<string, string>(CARD_PARTS.flatMap(([label, names]) => [label, ...names].map((name): [string, string] => [normalizedName(name), label])));
 const KEPT_LABELS = CARD_PARTS.map(([label]) => label).join(', ');
 const CHECKED_NAME = normalizedName(CHECKED_HEADING);
 
-function textOf(line) {
+function textOf(line: string) {
   return line
     .replace(/<[^>]+>/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -121,15 +156,15 @@ function textOf(line) {
     .trim();
 }
 
-function normalize(text) {
+function normalize(text: string) {
   return textOf(String(text ?? '')).toLowerCase();
 }
 
-function words(text) {
+function words(text: string) {
   return normalize(text).split(' ').filter(Boolean);
 }
 
-function scanSections(rows, headings) {
+function scanSections(rows: Line[], headings: Heading[]): Section[] {
   return headings.flatMap((heading, index) => {
     const part = PART_OF_NAME.get(heading.name);
     if (!part) return [];
@@ -139,7 +174,7 @@ function scanSections(rows, headings) {
   });
 }
 
-function bulletsOf(section, stopAtSubheading = false) {
+function bulletsOf(section: Section, stopAtSubheading = false) {
   const cut = stopAtSubheading ? section.rows.findIndex(row => HEADING_LINE.test(row.text)) : -1;
   const rows = cut >= 0 ? section.rows.slice(0, cut) : section.rows;
   return rows.flatMap(row => {
@@ -148,9 +183,9 @@ function bulletsOf(section, stopAtSubheading = false) {
   });
 }
 
-function knownBullets(section) {
-  const found = [];
-  let unverifiedLevel = null;
+function knownBullets(section: Section): (Line & { unverified: boolean })[] {
+  const found: (Line & { unverified: boolean })[] = [];
+  let unverifiedLevel: number | null = null;
   for (const row of section.rows) {
     const heading = HEADING_LINE.exec(row.text);
     if (heading) {
@@ -167,7 +202,7 @@ function knownBullets(section) {
   return found;
 }
 
-export function parseDraft(text) {
+export function parseDraft(text: string): Draft {
   const body = withoutChecked(text);
   const lines = body.split(/\r?\n/);
   const titleMatch = TITLE_LINE.exec(lines[0] ?? '');
@@ -178,7 +213,7 @@ export function parseDraft(text) {
     return match ? [{ level: match[1].length, text: match[2].trim(), name: normalizedName(match[2]), line: row.line }] : [];
   });
   const sections = scanSections(rows, headings);
-  const sectionOf = part => sections.find(section => section.part === part);
+  const sectionOf = (part: string) => sections.find(section => section.part === part);
   const done = sectionOf('Done check');
   const proof = sectionOf('Proof');
   const known = sectionOf('What is already known');
@@ -200,19 +235,19 @@ export function parseDraft(text) {
 }
 
 // Every card opens with this line (AGENTS.md), so the copied-text check leaves it out.
-function shingles(wordsList, size) {
-  const values = new Set();
+function shingles(wordsList: string[], size: number) {
+  const values = new Set<string>();
   for (let index = 0; index + size <= wordsList.length; index += 1) {
     values.add(wordsList.slice(index, index + size).join(' '));
   }
   return values;
 }
 
-export function findCopiedText({ text, docs }) {
+export function findCopiedText({ text, docs }: { text: string; docs: Doc[] }) {
   const brief = String(text ?? '').replace(REQUIRED_OPENER, '');
   const briefWords = words(brief);
   const briefShingles = shingles(briefWords, SHINGLE);
-  const findings = [];
+  const findings: string[] = [];
   if (!briefShingles.size) return findings;
   for (const doc of docs) {
     const docShingles = shingles(words(doc.text), SHINGLE);
@@ -226,14 +261,14 @@ export function findCopiedText({ text, docs }) {
   return findings;
 }
 
-function markdownFiles(root, except) {
+function markdownFiles(root: string, except?: string | null) {
   if (!existsSync(root)) return [];
-  let files;
+  let files: string[];
   try {
     files = execFileSync('git', ['ls-files', '*.md'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
   } catch {
     files = [];
-    const visit = directory => {
+    const visit = (directory: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (entry.name === 'node_modules' || entry.name === '.git') continue;
         const path = join(directory, entry.name);
@@ -246,7 +281,7 @@ function markdownFiles(root, except) {
   return files.map(file => resolve(root, file)).filter(file => file !== except && existsSync(file));
 }
 
-function docsOf(ctx) {
+function docsOf(ctx: Context) {
   if (!ctx.docs) {
     ctx.docs = markdownFiles(ctx.root, ctx.file).map(path => ({ file: relative(ctx.root, path), text: readFileSync(path, 'utf8') }));
   }
@@ -255,7 +290,7 @@ function docsOf(ctx) {
 
 const PATH_LIKE = /^(?:\.{0,2}\/)?[\w.@+-]+(?:\/[\w.@+-]*)+\/?$|^[\w.@+-]+\.(?:mjs|cjs|js|mts|ts|tsx|jsx|md|json|ya?ml|sh|toml|txt|ini)$/i;
 
-function pathInSpan(span) {
+function pathInSpan(span: string) {
   for (const token of span.split(/\s+/).filter(Boolean)) {
     const cleaned = token.replace(/^[(`'"<]+/, '').replace(/[)`'"<>,.;:]+$/, '');
     if (!cleaned || cleaned.startsWith('-')) continue;
@@ -264,7 +299,7 @@ function pathInSpan(span) {
   return null;
 }
 
-function resolveReference(target, ctx) {
+function resolveReference(target: string, ctx: Context): Reference | null {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return { kind: 'url', url: target };
   const path = target.replace(/[#?].*$/, '').replace(/:\d+$/, '').replace(/^\.\//, '');
   if (!path) return null;
@@ -282,19 +317,19 @@ function resolveReference(target, ctx) {
 }
 
 // The names of the files the project and the machine hold, read once and kept on the context.
-function basenames(ctx) {
+function basenames(ctx: Context) {
   if (!ctx.basenames) ctx.basenames = new Set([...basenamesIn(ctx.root), ...basenamesIn(ctx.machineRoot)]);
   return ctx.basenames;
 }
 
-function basenamesIn(base) {
+function basenamesIn(base: string | null | undefined): (string | undefined)[] {
   if (!base || !existsSync(base)) return [];
-  let files;
+  let files: string[];
   try {
     files = execFileSync('git', ['ls-files'], { cwd: base, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
   } catch {
     files = [];
-    const visit = directory => {
+    const visit = (directory: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (entry.name === 'node_modules' || entry.name === '.git') continue;
         const path = join(directory, entry.name);
@@ -307,46 +342,46 @@ function basenamesIn(base) {
   return files.map(file => file.split('/').pop());
 }
 
-function directoryExists(path, ctx) {
+function directoryExists(path: string, ctx: Context) {
   const head = path.split('/')[0];
   return [ctx.root, ctx.machineRoot].some(base => base && existsSync(resolve(base, head)));
 }
 
-const passed = (details = []) => ({ status: 'passed', details });
-const failed = (details = []) => ({ status: 'failed', details });
-const unchecked = (details = []) => ({ status: 'not checked', details });
+const passed = (details: string[] = []): Outcome => ({ status: 'passed', details });
+const failed = (details: string[] = []): Outcome => ({ status: 'failed', details });
+const unchecked = (details: string[] = []): Outcome => ({ status: 'not checked', details });
 
-function proceduralFinding(criterion) {
+function proceduralFinding(criterion: Criterion) {
   const first = normalize(textOf(criterion.text)).split(' ')[0];
   return IMPERATIVE.has(first) ? `${criterion.id} is procedural ("${first} ..."); write the observed outcome instead` : null;
 }
 
-function implementationFinding(criterion) {
+function implementationFinding(criterion: Criterion) {
   const implementation = IMPLEMENTATION.exec(textOf(criterion.text));
   return implementation ? `${criterion.id} uses the implementation word "${implementation[0]}"; describe what Todd sees instead` : null;
 }
 
-function negationFinding(criterion) {
+function negationFinding(criterion: Criterion) {
   const negation = NEGATION.exec(textOf(criterion.text));
   return negation ? `${criterion.id} uses the negation "${negation[0]}"; state the positive behavior instead` : null;
 }
 
-function modelFinding(criterion) {
+function modelFinding(criterion: Criterion) {
   // Matched against the raw text, because plain drops the slash from a provider address such as commandcode/reflection/beam.
   const model = modelName(criterion.text);
   return model ? `${criterion.id} names the model "${model[0]}"; name a kind of model, such as a free model, and leave the specific one in the pstack models file` : null;
 }
 
-export function checkCriterion(criterion) {
+export function checkCriterion(criterion: Criterion) {
   return [proceduralFinding, implementationFinding, negationFinding, modelFinding]
     .map(apply => apply(criterion))
-    .filter(Boolean);
+    .filter((finding): finding is string => Boolean(finding));
 }
 
 
 // One row per check, in the order Todd reads them. A row that cannot judge says so instead of
 // failing, and the last line of the section says whether the card is ready.
-export const CHECKS = [
+export const CHECKS: Check[] = [
   {
     id: 'copied-text',
     title: 'No text is copied from the repository docs',
@@ -369,7 +404,7 @@ export const CHECKS = [
     id: 'outcome-form',
     title: 'Done-means lines describe an outcome, not a step',
     run: async draft => {
-      const findings = draft.doneMeans.map(line => proceduralFinding({ id: `line ${line.line}`, text: line.text })).filter(Boolean);
+      const findings = draft.doneMeans.map(line => proceduralFinding({ id: `line ${line.line}`, text: line.text })).filter((finding): finding is string => Boolean(finding));
       return findings.length ? failed(findings) : passed();
     },
   },
@@ -377,7 +412,7 @@ export const CHECKS = [
     id: 'implementation-words',
     title: 'Done-means lines name no implementation detail',
     run: async draft => {
-      const findings = draft.doneMeans.map(line => implementationFinding({ id: `line ${line.line}`, text: line.text })).filter(Boolean);
+      const findings = draft.doneMeans.map(line => implementationFinding({ id: `line ${line.line}`, text: line.text })).filter((finding): finding is string => Boolean(finding));
       return findings.length ? failed(findings) : passed();
     },
   },
@@ -385,7 +420,7 @@ export const CHECKS = [
     id: 'negations',
     title: 'Done-means lines carry no negation',
     run: async draft => {
-      const findings = draft.doneMeans.map(line => negationFinding({ id: `line ${line.line}`, text: line.text })).filter(Boolean);
+      const findings = draft.doneMeans.map(line => negationFinding({ id: `line ${line.line}`, text: line.text })).filter((finding): finding is string => Boolean(finding));
       return findings.length ? failed(findings) : passed();
     },
   },
@@ -404,7 +439,7 @@ export const CHECKS = [
       if (draft.doneMeans.length === draft.proofs.length) return passed();
       const bare = draft.doneMeans.slice(draft.proofs.length);
       const extra = draft.proofs.slice(draft.doneMeans.length);
-      const details = [`${draft.doneMeans.length} done-means lines but ${draft.proofs.length} proofs`];
+      const details: string[] = [`${draft.doneMeans.length} done-means lines but ${draft.proofs.length} proofs`];
       if (bare.length) details.push(`line ${bare[0].line} has no proof`);
       if (extra.length) details.push(`the proof on line ${extra[0].line} answers no done-means line`);
       return failed(details);
@@ -414,7 +449,7 @@ export const CHECKS = [
     id: 'proof-evidence',
     title: 'Each proof says what runs, and rests on more than a status, flag, log, mock or setting',
     run: async draft => {
-      const findings = [];
+      const findings: string[] = [];
       for (const proof of draft.proofs) {
         const weak = WEAK_EVIDENCE.find(([pattern]) => pattern.test(proof.text));
         if (weak && !RUNS_SOMETHING.test(proof.text)) {
@@ -438,12 +473,12 @@ export const CHECKS = [
     id: 'references',
     title: 'Every file, script, skill and link the card names resolves',
     run: async (draft, ctx) => {
-      const findings = [];
-      const pending = [];
+      const findings: string[] = [];
+      const pending: string[] = [];
       for (const row of draft.rows) {
         const targets = [
           ...[...row.text.matchAll(LINK)].map(match => match[2]),
-          ...[...row.text.matchAll(CODE)].map(match => pathInSpan(match[1])).filter(Boolean),
+          ...[...row.text.matchAll(CODE)].map(match => pathInSpan(match[1])).filter((path): path is string => Boolean(path)),
         ];
         for (const target of targets) {
           const reference = resolveReference(target, ctx);
@@ -466,8 +501,8 @@ export const CHECKS = [
     id: 'headings',
     title: 'Every heading is one the card reader keeps',
     run: async draft => {
-      const findings = [];
-      let openLevel = null;
+      const findings: string[] = [];
+      let openLevel: number | null = null;
       for (const heading of draft.headings) {
         if (openLevel !== null && heading.level <= openLevel) openLevel = null;
         if (PART_OF_NAME.has(heading.name)) {
@@ -484,7 +519,7 @@ export const CHECKS = [
     id: 'stop-and-ask',
     title: 'No line tells the agent to stop and ask, and an event-order line names formal verification',
     run: async draft => {
-      const findings = [];
+      const findings: string[] = [];
       for (const row of draft.rows) {
         if (STOP_INSTRUCTION.test(row.text) && !RULE_HOME.test(row.text)) {
           findings.push(`line ${row.line} tells the agent when to stop and ask; stop rules live in AGENTS.md, docs/plans/path-forward.md and the pstack autonomous-run and hillclimb playbooks`);
@@ -543,8 +578,8 @@ export const CHECKS = [
   },
 ];
 
-export async function checkDraft(draft, ctx) {
-  const results = [];
+export async function checkDraft(draft: Draft, ctx: Context): Promise<CheckResult[]> {
+  const results: CheckResult[] = [];
   for (const check of CHECKS) {
     const outcome = await check.run(draft, ctx);
     results.push({ id: check.id, title: check.title, status: outcome.status, details: outcome.details ?? [] });
@@ -552,13 +587,13 @@ export async function checkDraft(draft, ctx) {
   return results;
 }
 
-const sentence = text => (/[.!?]$/.test(text) ? text : `${text}.`);
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 // The verdict line renderChecked ends on when nothing failed. The wording lives
 // here once so every reader of a Checked section sees the same sentence.
 export const PASSED_VERDICT = /^All \d+ checks passed/;
 
-export function renderChecked(results) {
+export function renderChecked(results: CheckResult[]) {
   const failures = results.filter(result => result.status === 'failed').length;
   const pending = results.filter(result => result.status === 'not checked').length;
   const lines = results.map(({ title, status, details }) => {
@@ -574,13 +609,13 @@ export function renderChecked(results) {
   return [`## ${CHECKED_HEADING}`, '', ...lines, '', verdict].join('\n');
 }
 
-export function writeChecked(text, results) {
+export function writeChecked(text: string, results: CheckResult[]) {
   return `${withoutChecked(text).trimEnd()}\n\n${renderChecked(results)}\n`;
 }
 
 export const MACHINE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function defaultFetchLink(url) {
+export async function defaultFetchLink(url: string): Promise<FetchAnswer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
@@ -595,12 +630,14 @@ export async function defaultFetchLink(url) {
   }
 }
 
-export function contextFor({ root = process.cwd(), machineRoot = MACHINE_ROOT, fetchLink = defaultFetchLink, file } = {}) {
+type ContextInput = { root?: string; machineRoot?: string; fetchLink?: FetchLink; file?: string | null };
+
+export function contextFor({ root = process.cwd(), machineRoot = MACHINE_ROOT, fetchLink = defaultFetchLink, file }: ContextInput = {}): Context {
   return { root: resolve(root), machineRoot, fetchLink, file, docs: null };
 }
 
-function parseArgs(args) {
-  const options = { root: '.', file: null, text: null };
+function parseArgs(args: string[]) {
+  const options: { root: string; file: string | null; text: string | null } = { root: '.', file: null, text: null };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--root') options.root = args[(index += 1)];
@@ -610,14 +647,14 @@ function parseArgs(args) {
   return options;
 }
 
-async function main(args) {
+async function main(args: string[]) {
   const options = parseArgs(args);
   if (!options.file && options.text === null) {
-    console.error('usage: node scripts/check-agent-brief.mjs <draft.md> [--root <dir>]');
+    console.error('usage: node scripts/check-agent-brief.ts <draft.md> [--root <dir>]');
     return 2;
   }
   const file = options.file ? resolve(options.file) : null;
-  const text = options.text ?? readFileSync(file, 'utf8');
+  const text = options.text ?? readFileSync(file!, 'utf8');
   const results = await checkDraft(parseDraft(text), contextFor({ root: options.root, file }));
   if (file) writeFileSync(file, writeChecked(text, results));
   console.log(renderChecked(results));

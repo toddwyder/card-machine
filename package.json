@@ -4,15 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "guard:reach": "depcruise --config .dependency-cruiser.mjs .",
+    "guard:reach": "depcruise --config .dependency-cruiser.ts .",
     "check:types": "tsc --noEmit",
     "check:language": "node scripts/check-language-rule.ts",
     "test:mutation": "stryker run stryker.config.mjs",
-    "check:programs": "node scripts/machine-programs.mjs --check",
-    "check:server": "node scripts/check-server-in-use.mjs",
-    "check:card-brief": "node scripts/check-agent-brief.mjs",
+    "check:programs": "node scripts/machine-programs.ts --check",
+    "check:server": "node scripts/check-server-in-use.ts",
+    "check:card-brief": "node scripts/check-agent-brief.ts",
     "check:quota-live": "node dashboard/scripts/quota-live-check.mjs",
-    "check:julia-reach": "node scripts/check-no-julia-reach.mjs",
+    "check:julia-reach": "node scripts/check-no-julia-reach.ts",
     "test:e2e": "e2e run"
   },
   "dependencies": {

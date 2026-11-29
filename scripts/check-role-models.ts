@@ -7,7 +7,7 @@ export const REQUIRED_MODEL = 'commandcode/deepseek/deepseek-v4.1-flash';
 /**
  * Fails when any role in dashboard/config/roles.json, any model in
  * dashboard/config/defaults.json, or LEAD_DEFAULT_MODEL in
- * dashboard/lib/model-settings.js names a model other than REQUIRED_MODEL.
+ * dashboard/lib/model-settings.ts names a model other than REQUIRED_MODEL.
  */
 export function checkRoleModels(root = process.cwd()) {
   const failures = [];
@@ -37,13 +37,13 @@ export function checkRoleModels(root = process.cwd()) {
     }
   }
 
-  const modelSettingsPath = join(root, 'dashboard', 'lib', 'model-settings.js');
+  const modelSettingsPath = join(root, 'dashboard', 'lib', 'model-settings.ts');
   const modelSettingsSource = readFileSync(modelSettingsPath, 'utf8');
   const leadMatch = modelSettingsSource.match(/export const LEAD_DEFAULT_MODEL\s*=\s*(['"`])([^'"`]+)\1/);
   if (!leadMatch) {
-    failures.push('dashboard/lib/model-settings.js: LEAD_DEFAULT_MODEL constant not found.');
+    failures.push('dashboard/lib/model-settings.ts: LEAD_DEFAULT_MODEL constant not found.');
   } else if (leadMatch[2] !== REQUIRED_MODEL) {
-    failures.push(`dashboard/lib/model-settings.js: LEAD_DEFAULT_MODEL names "${leadMatch[2]}", expected "${REQUIRED_MODEL}".`);
+    failures.push(`dashboard/lib/model-settings.ts: LEAD_DEFAULT_MODEL names "${leadMatch[2]}", expected "${REQUIRED_MODEL}".`);
   }
 
   return failures;

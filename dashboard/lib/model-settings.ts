@@ -5,23 +5,38 @@ import { randomUUID } from 'node:crypto';
 import { initialChoice, picksEqual, roleModelIds, sharedModel } from './roles.js';
 import ROLES from '../config/roles.json' with { type: 'json' };
 
-export const ROLE_GROUPS = ROLES.groups;
-const EFFORT = { unlimited: 'max', large: 'xhigh', medium: 'high', small: 'medium' };
+type Role = { id: string; name: string; default: string | string[] };
+type RoleGroup = { id: string; name: string; panel?: boolean; machine?: boolean; roles: Role[] };
+type GroupChoice = { model?: string; models?: string[]; roles: Record<string, string | string[]> };
+export type Choice = {
+  version: number;
+  card: string;
+  updatedAt: string;
+  effort: string;
+  groups: Record<string, GroupChoice>;
+  lead: string;
+  shipping: string;
+};
+export type Model = { id: string; provider: string };
+export type SettingsPaths = { pstack: string; lead: string };
+
+export const ROLE_GROUPS: RoleGroup[] = ROLES.groups;
+const EFFORT: Record<string, string> = { unlimited: 'max', large: 'xhigh', medium: 'high', small: 'medium' };
 
 // The model a card session uses before anyone saves a pick in mission control.
 export const LEAD_DEFAULT_MODEL = 'commandcode/deepseek/deepseek-v4.1-flash';
 
-export function settingsPaths(home = homedir()) {
+export function settingsPaths(home = homedir()): SettingsPaths {
   return {
     pstack: join(home, '.config', 'julia', 'lead-role-models.md'),
     lead: join(home, '.config', 'julia', 'lead-model'),
   };
 }
 
-function readSetting(file) {
+function readSetting(file: string): string | null {
   try { return readFileSync(file, 'utf8'); }
   catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
 }
@@ -37,9 +52,11 @@ export function parsePstack(text = '') {
   return { budget, roles };
 }
 
-export function readSettings({ paths = settingsPaths(), modelIds = [] } = {}) {
+export function readSettings(
+  { paths = settingsPaths(), modelIds = [] }: { paths?: SettingsPaths; modelIds?: string[] } = {},
+): Choice {
   const parsed = parsePstack(readSetting(paths.pstack) ?? '');
-  const choice = initialChoice({ groups: ROLE_GROUPS, modelIds, effort: parsed.budget });
+  const choice = initialChoice({ groups: ROLE_GROUPS, modelIds, effort: parsed.budget }) as Choice;
   for (const group of ROLE_GROUPS) {
     const target = choice.groups[group.id];
     for (const role of group.roles) {
@@ -54,7 +71,8 @@ export function readSettings({ paths = settingsPaths(), modelIds = [] } = {}) {
   choice.lead = readSetting(paths.lead)?.trim() || LEAD_DEFAULT_MODEL;
   // The Shipping stage's pick is the same saved line the picker shows. The machine reads
   // stageModels() instead, which requires the line and never falls back to this default.
-  choice.shipping = choice.groups.machine?.roles?.shipping ?? '';
+  // Shipping is a single-model role, not a panel, so the saved value is one string.
+  choice.shipping = (choice.groups.machine?.roles?.shipping as string | undefined) ?? '';
   return choice;
 }
 
@@ -63,10 +81,10 @@ const ACCOUNT_MODEL = /^[a-z][a-z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9/._:-]*$/;
 // The machine's stage models come from the same saved file as the picker rows. A stage with
 // no saved line stops here and names itself, so no built-in model can answer for it. A program
 // passes the stage ids it runs, so a missing pick for another stage cannot stop it or be named.
-export function stageModels(file = settingsPaths().pstack, only = null) {
+export function stageModels(file = settingsPaths().pstack, only: string[] | null = null): Record<string, string> {
   let text = '';
   try { text = readFileSync(file, 'utf8'); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const saved = parsePstack(text).roles;
   const stages = ROLE_GROUPS.filter(group => group.machine).flatMap(group => group.roles)
     .filter(role => !only || only.includes(role.id));
@@ -79,14 +97,14 @@ export function stageModels(file = settingsPaths().pstack, only = null) {
   }));
 }
 
-export function leadModels(models) {
+export function leadModels(models: Model[]): Model[] {
   return models.filter(model => ['openai', 'anthropic', 'commandcode'].includes(model.provider));
 }
 
-export function formatSettings(choice, models) {
+export function formatSettings(choice: Choice, models: Model[]): { pstack: string; lead: string } {
   const offered = new Set(models.map(model => model.id));
   const known = new Map(ROLE_GROUPS.map(group => [group.id, group]));
-  const check = (id, role) => {
+  const check = (id: string | string[] | undefined, role: string): string => {
     if (typeof id !== 'string' || !offered.has(id) || /[\r\n,]/.test(id)) {
       throw new Error(`Choose an available account model for ${role}.`);
     }
@@ -118,10 +136,13 @@ export function formatSettings(choice, models) {
   return { pstack: `${lines.join('\n')}\n`, lead: `${choice.lead}\n` };
 }
 
-export function saveSettings(choice, { models, paths = settingsPaths() }) {
+export function saveSettings(
+  choice: Choice,
+  { models, paths = settingsPaths() }: { models: Model[]; paths?: SettingsPaths },
+) {
   const contents = formatSettings(choice, models);
   const files = Object.entries(paths).map(([key, file]) => ({
-    file, text: contents[key], before: readSetting(file), temporary: `${file}.${randomUUID()}.tmp`,
+    file, text: contents[key as keyof typeof contents], before: readSetting(file), temporary: `${file}.${randomUUID()}.tmp`,
   }));
   const replaced = [];
   try {
@@ -155,7 +176,10 @@ export function saveSettings(choice, { models, paths = settingsPaths() }) {
 // A Save is the whole screen every time: it writes both files, reads them back, and fails
 // unless the read-back is the choice it was given. Nothing is skipped for looking unchanged,
 // because a Save that writes nothing leaves the operator with no record of the press.
-export function saveSettingsChoice(choice, { models, paths = settingsPaths(), read = readSettings }) {
+export function saveSettingsChoice(
+  choice: Choice,
+  { models, paths = settingsPaths(), read = readSettings }: { models: Model[]; paths?: SettingsPaths; read?: typeof readSettings },
+) {
   const modelIds = models.map(model => model.id);
   const { updatedAt } = saveSettings(choice, { models, paths });
   const saved = read({ paths, modelIds });

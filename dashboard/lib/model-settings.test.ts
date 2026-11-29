@@ -2,27 +2,28 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { test } from 'node:test';
-import { LEAD_DEFAULT_MODEL, ROLE_GROUPS, formatSettings, leadModels, readSettings, saveSettings, saveSettingsChoice, settingsPaths } from './model-settings.js';
+import { test, type TestContext } from 'node:test';
+import { LEAD_DEFAULT_MODEL, ROLE_GROUPS, formatSettings, leadModels, readSettings, saveSettings, saveSettingsChoice, settingsPaths } from './model-settings.ts';
+import type { Choice, Model, SettingsPaths } from './model-settings.ts';
 import { initialChoice } from './roles.js';
 
-const models = [
+const models: Model[] = [
   { id: 'openai/gpt-6.1-sol', provider: 'openai' },
   { id: 'openai/gpt-6-astra', provider: 'openai' },
   { id: 'commandcode/deepseek/deepseek-v4.1-flash', provider: 'commandcode' },
   { id: 'commandcode/moonshotai/Kimi-K3.1-Pro', provider: 'commandcode' },
 ];
-const fresh = () => ({
-  ...initialChoice({ groups: ROLE_GROUPS, modelIds: models.map(model => model.id) }),
+const fresh = (): Choice => ({
+  ...(initialChoice({ groups: ROLE_GROUPS, modelIds: models.map(model => model.id) }) as Choice),
   lead: models[0].id,
 });
-function profile(t) {
+function profile(t: TestContext): SettingsPaths {
   const home = mkdtempSync(join(tmpdir(), 'model-settings-test-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   return settingsPaths(home);
 }
-const modelIds = models.map(model => model.id);
-const snapshot = paths => Object.values(paths).map(file => [readFileSync(file, 'utf8'), statSync(file).mtimeMs]);
+const snapshot = (paths: SettingsPaths): [string, number][] =>
+  Object.values(paths).map((file): [string, number] => [readFileSync(file, 'utf8'), statSync(file).mtimeMs]);
 
 test('Save writes Lead-only role settings and leaves Codex role settings unchanged', t => {
   const paths = profile(t);
@@ -76,9 +77,9 @@ test('missing, unknown and injected role models are rejected without changing ei
   const paths = profile(t);
   saveSettings(fresh(), { paths, models });
   const before = Object.values(paths).map(file => readFileSync(file, 'utf8'));
-  for (const invalid of [undefined, '', 'retired-model', 'openai/gpt-6.1-sol\nrole: injected']) {
+  for (const invalid of [undefined, '', 'retired-model', 'openai/gpt-6.1-sol\nrole: injected'] as (string | undefined)[]) {
     const choice = fresh();
-    choice.groups.building.roles['bug-fix'] = invalid;
+    choice.groups.building.roles['bug-fix'] = invalid as string;
     assert.throws(() => saveSettings(choice, { paths, models }), /bug-fix/);
     assert.deepEqual(Object.values(paths).map(file => readFileSync(file, 'utf8')), before);
   }

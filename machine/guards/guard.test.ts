@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const FIXTURES = join(REPO_ROOT, 'machine/guards/fixtures/reach');
 const DEPCRUISE = join(REPO_ROOT, 'node_modules/dependency-cruiser/bin/dependency-cruiser.mjs');
-const CRUISE_CONFIG = join(REPO_ROOT, '.dependency-cruiser.mjs');
+const CRUISE_CONFIG = join(REPO_ROOT, '.dependency-cruiser.ts');
 
 const PLANT_PACKAGE = JSON.stringify({ name: 'plant', private: true, type: 'module' });
 
@@ -51,7 +51,7 @@ test('a code file nothing reaches fails the guard and is named', () => {
   assert.notEqual(result.status, 0);
   const hits = result.report.match(/no-code-outside-a-live-entry-point/g) ?? [];
   assert.equal(hits.length, 1, 'the plant fails once');
-  assert.match(result.report, /scripts\/orphan\.mjs/);
+  assert.match(result.report, /scripts\/orphan\.ts/);
 });
 
 test('a file an entry point imports passes the guard', () => {

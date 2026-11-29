@@ -1,3 +1,3 @@
-import './session.mjs';
+import './session.ts';
 
 export const start = true;

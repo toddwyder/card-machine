@@ -4,9 +4,47 @@ import { readFileSync, statfsSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.js';
-import { cleanLeftovers, collectSnapshot } from './check-server-in-use.mjs';
+import { cleanLeftovers, collectSnapshot } from './check-server-in-use.ts';
 import { DEFAULT_TARGET_GB, reclaimDisk } from './disk-reclaim.mjs';
-import { evaluateServerState } from './server-in-use.mjs';
+import { evaluateServerState, type Evaluation, type ServerSnapshot } from './server-in-use.ts';
+
+type Folder = { bytes: number; path: string };
+
+type Statfs = {
+  bavail: number;
+  bfree: number;
+  blocks: number;
+  bsize: number;
+};
+
+type ReclaimStep = { id: string; ran: boolean; freedMb: number };
+
+type ReclaimResult = { freeBeforeBytes: number; freeAfterBytes: number; steps: ReclaimStep[] };
+
+type ServerEvaluation = Evaluation & { cleanupError?: string };
+
+type ResourceCheckResult = {
+  alert: boolean;
+  freeBytes: number;
+  thresholdGb: number;
+  targetGb: number;
+  reclaimedMb: number;
+  availableMemoryMb: number;
+  minMemoryMb: number;
+  problems?: string[];
+  comment?: string | null;
+};
+
+type ResourceCheckOptions = {
+  env?: NodeJS.ProcessEnv;
+  collect?: () => ServerSnapshot;
+  clean?: (evaluation: Evaluation) => unknown;
+  reclaim?: (options: { targetGb: number; statfs: () => Statfs }) => ReclaimResult;
+  statfs?: () => Statfs;
+  readMemoryMb?: () => number;
+  readLargestFolders?: () => Folder[];
+  sendAlert?: (body: string) => Promise<{ comment?: string | null }>;
+};
 
 export const DEFAULT_MIN_FREE_MEMORY_MB = 1024;
 
@@ -22,8 +60,8 @@ export function readAvailableMemoryMb() {
   return Math.round(freemem() / (1024 * 1024));
 }
 
-function largestFolders() {
-  let folders;
+function largestFolders(): Folder[] {
+  let folders: string;
   try {
     folders = execFileSync('du', ['-x', '-B1', '--max-depth=2', '/'], {
       encoding: 'utf8',
@@ -31,18 +69,19 @@ function largestFolders() {
       maxBuffer: 16 * 1024 * 1024,
     });
   } catch (error) {
-    if (error.status !== 1 || !error.stdout) throw error;
-    folders = error.stdout;
+    const failure = error as { status?: number; stdout?: string };
+    if (failure.status !== 1 || !failure.stdout) throw error;
+    folders = failure.stdout;
   }
   return folders
     .trim()
     .split('\n')
-    .map(line => {
+    .map((line: string) => {
       const match = line.match(/^(\d+)\s+(.+)$/);
       return match && { bytes: Number(match[1]), path: match[2] };
     })
-    .filter(folder => folder && folder.path !== '/')
-    .sort((a, b) => b.bytes - a.bytes)
+    .filter((folder): folder is Folder => folder !== null && folder.path !== '/')
+    .sort((a: Folder, b: Folder) => b.bytes - a.bytes)
     .slice(0, 10);
 }
 
@@ -50,12 +89,15 @@ export async function runDailyResourceCheck({
   env = process.env,
   collect = () => collectSnapshot({ local: true }),
   clean = evaluation => cleanLeftovers(evaluation, { local: true }),
-  reclaim = options => reclaimDisk(options),
+  reclaim = options => reclaimDisk(options as unknown as Parameters<typeof reclaimDisk>[0]),
   statfs = () => statfsSync('/'),
   readMemoryMb = () => readAvailableMemoryMb(),
   readLargestFolders = largestFolders,
-  sendAlert = body => sendCardAlert({ body, card: DASHBOARD_CARD }),
-} = {}) {
+  sendAlert = body => {
+    const notice = { body, card: DASHBOARD_CARD };
+    return sendCardAlert(notice);
+  },
+}: ResourceCheckOptions = {}): Promise<ResourceCheckResult> {
   const thresholdGb = Number(env.JULIA_DISK_THRESHOLD_GB ?? 10);
   if (!Number.isFinite(thresholdGb) || thresholdGb <= 0) {
     throw new Error('JULIA_DISK_THRESHOLD_GB must be a positive number');
@@ -70,23 +112,24 @@ export async function runDailyResourceCheck({
   }
 
   // A failed measurement is a problem to report, not a reason to end the run without an alert.
-  const safeCollect = () => {
+  const safeCollect = (): ServerSnapshot => {
     try {
       return collect();
     } catch (error) {
+      const detail = (error as { message?: string }).message ?? error;
       return {
         sessionKnown: false,
-        sessionError: `the server check could not read the machine (${error.message ?? error})`,
+        sessionError: `the server check could not read the machine (${detail})`,
         activeCards: [],
         runs: [],
       };
     }
   };
 
-  let before = evaluateServerState(safeCollect());
+  let before: ServerEvaluation = evaluateServerState(safeCollect());
   if (before.leftovers.length > 0 && before.sessionKnown) {
     // Ask the session record again the moment before deleting: a card may have started since the first read.
-    const again = evaluateServerState(safeCollect());
+    const again: ServerEvaluation = evaluateServerState(safeCollect());
     const cardStarted = again.activeCards.some(card => !before.activeCards.includes(card));
     // An unreadable record, or a card starting, makes the second answer the one to trust.
     if (cardStarted || again.sessionKnown === false) before = again;
@@ -95,12 +138,12 @@ export async function runDailyResourceCheck({
     try {
       clean(before);
     } catch (error) {
-      before = { ...before, cleanupError: error.message ?? String(error) };
+      before = { ...before, cleanupError: (error as { message?: string }).message ?? String(error) };
     }
   }
   // Reclaim is the step that removes caches, images and scratch space, so it acts on an answer taken
   // after the cleanup rather than one taken before it.
-  const after = before.sessionKnown === false ? before : evaluateServerState(safeCollect());
+  const after: ServerEvaluation = before.sessionKnown === false ? before : evaluateServerState(safeCollect());
 
   // A running card's build is using the caches, images and scratch space, and an unreadable session
   // record cannot say whether one is running, so reclaim waits for a quiet, readable server.
@@ -114,8 +157,8 @@ export async function runDailyResourceCheck({
   const availableMemoryMb = readMemoryMb();
   const memoryShort = availableMemoryMb < minMemoryMb;
 
-  const problems = [];
-  const gb = bytes => (bytes / 1_000_000_000).toFixed(1);
+  const problems: string[] = [];
+  const gb = (bytes: number) => (bytes / 1_000_000_000).toFixed(1);
   if (diskShort) {
     const usedPercent = Math.round(
       (100 * (Number(disk.blocks) - Number(disk.bfree))) / (Number(disk.blocks) - Number(disk.bfree) + Number(disk.bavail)),

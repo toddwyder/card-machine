@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
-import { evaluateServerState, formatDryRun, formatReport, IN_USE_SPEC } from './server-in-use.mjs';
-
-const execFileAsync = promisify(execFile);
+import { evaluateServerState, formatDryRun, formatReport, IN_USE_SPEC, type ServerSnapshot } from './server-in-use.ts';
 
 const COLLECT_SCRIPT = `python3 - << 'PY'
 import json, os, re, subprocess, time
@@ -245,7 +242,36 @@ print(json.dumps({
 }))
 PY`;
 
-function runTarget(script, { local, sshHost, sessionDir }) {
+type TargetOptions = { local: boolean; sshHost: string; sessionDir?: string | null };
+
+type CollectOptions = {
+  local?: boolean;
+  sshHost?: string;
+  sessionDir?: string | null;
+  extraActiveCards?: string[];
+};
+
+type CleanOptions = { local?: boolean; sshHost?: string };
+
+// A cleanup script reads only these fields; an evaluation passed whole is accepted as it is.
+type CleanupLeftover = {
+  kind: string;
+  name: string;
+  pid?: number;
+  file?: string;
+  scope?: 'user' | 'system';
+  rssMb?: number;
+  diskMb?: number;
+  reason?: string;
+};
+
+type CleanupTarget = {
+  sessionKnown?: boolean;
+  leftovers: CleanupLeftover[];
+  [extra: string]: unknown;
+};
+
+function runTarget(script: string, { local, sshHost, sessionDir }: TargetOptions): string {
   const env = sessionDir ? { ...process.env, RUN_VIEW_SESSION_DIR: sessionDir } : process.env;
   if (local) {
     return execFileSync('bash', ['-s'], { input: script, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env });
@@ -258,28 +284,28 @@ function runTarget(script, { local, sshHost, sessionDir }) {
   });
 }
 
-async function runTargetAsync(script, { local, sshHost, sessionDir }) {
+async function runTargetAsync(script: string, { local, sshHost, sessionDir }: TargetOptions): Promise<string> {
   const env = sessionDir ? { ...process.env, RUN_VIEW_SESSION_DIR: sessionDir } : process.env;
   const cmd = local ? 'bash' : 'ssh';
   const args = local ? ['-s'] : ['-o', 'BatchMode=yes', sshHost, `${sessionDir ? `RUN_VIEW_SESSION_DIR=${JSON.stringify(sessionDir)} ` : ''}bash -s`];
-  return await new Promise((resolve, reject) => {
-    const child = execFile(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env }, (err, stdout) => {
+  return await new Promise<string>((resolve, reject) => {
+    const child = execFile(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env }, (err: Error | null, stdout: string) => {
       if (err) reject(err);
       else resolve(stdout);
     });
-    child.stdin.end(script);
+    child.stdin!.end(script);
   });
 }
 
-function parseSnapshot(raw, extraActiveCards) {
-  const snapshot = JSON.parse(raw);
+function parseSnapshot(raw: string, extraActiveCards?: string[]): ServerSnapshot {
+  const snapshot = JSON.parse(raw) as ServerSnapshot;
   if (Array.isArray(extraActiveCards) && extraActiveCards.length > 0) {
     snapshot.activeCards = [...new Set([...(snapshot.activeCards ?? []), ...extraActiveCards])];
   }
   return snapshot;
 }
 
-export function collectSnapshot(options = {}) {
+export function collectSnapshot(options: CollectOptions = {}): ServerSnapshot {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
   const sessionDir = options.sessionDir ?? process.env.RUN_VIEW_SESSION_DIR;
@@ -287,7 +313,7 @@ export function collectSnapshot(options = {}) {
   return parseSnapshot(raw, options.extraActiveCards);
 }
 
-export async function collectSnapshotAsync(options = {}) {
+export async function collectSnapshotAsync(options: CollectOptions = {}): Promise<ServerSnapshot> {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
   const sessionDir = options.sessionDir ?? process.env.RUN_VIEW_SESSION_DIR;
@@ -296,9 +322,9 @@ export async function collectSnapshotAsync(options = {}) {
 }
 
 // A delete target can come from a card, so it is quoted, never interpolated.
-const shellQuote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
+const shellQuote = (value: string): string => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
-export function buildCleanScript(evaluation) {
+export function buildCleanScript(evaluation: CleanupTarget): string {
   // Only a readable session record counts. A state that cannot say which card is running is not
   // a licence to delete.
   if (evaluation.sessionKnown !== true) {
@@ -308,15 +334,15 @@ export function buildCleanScript(evaluation) {
 
 // A unit file outside this account's own folder belongs to root, so the file needs sudo
   // while the user session is still the one that has to let go of the unit.
-  const removeUserUnitFile = (item) => {
+  const removeUserUnitFile = (item: CleanupLeftover): string => {
     const file = item.file ?? `/home/ubuntu/.config/systemd/user/${item.name}`;
     const sudo = item.file && !item.file.startsWith('/home/ubuntu/.config/systemd/user/') ? 'sudo -n ' : '';
     return `${sudo}rm -f ${shellQuote(file)} 2>/dev/null || true`;
   };
 
-  const commands = [];
+  const commands: string[] = [];
 
-  const killedPids = [];
+  const killedPids: number[] = [];
   for (const item of evaluation.leftovers) {
     switch (item.kind) {
       case 'process':
@@ -389,23 +415,23 @@ export function buildCleanScript(evaluation) {
   return [...new Set(commands)].join('\n');
 }
 
-export function cleanLeftovers(evaluation, options = {}) {
+export function cleanLeftovers(evaluation: CleanupTarget, options: CleanOptions = {}): void {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const script = buildCleanScript(evaluation, options);
+  const script = buildCleanScript(evaluation);
   if (!script) return;
   runTarget(script, { local, sshHost });
 }
 
-export async function cleanLeftoversAsync(evaluation, options = {}) {
+export async function cleanLeftoversAsync(evaluation: CleanupTarget, options: CleanOptions = {}): Promise<void> {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const script = buildCleanScript(evaluation, options);
+  const script = buildCleanScript(evaluation);
   if (!script) return;
   await runTargetAsync(script, { local, sshHost });
 }
 
-function parseArgs(argv) {
+function parseArgs(argv: string[]) {
   const out = { clean: false, json: false, dryRun: false, local: process.platform === 'linux', sshHost: 'ovh' };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];

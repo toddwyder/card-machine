@@ -57,7 +57,100 @@ export const IN_USE_SPEC = {
   homeDisallowed: new Set(['dist', '%ln']),
 };
 
-function classifyProcess(proc, activeCards) {
+export type ItemKind =
+  | 'user-unit'
+  | 'system-unit'
+  | 'old-setup-unit'
+  | 'process'
+  | 'checkout'
+  | 'worktree'
+  | 'scratch'
+  | 'scratch-card'
+  | 'builder-artifact'
+  | 'old-run'
+  | 'mastracode'
+  | 'home-extra';
+
+type ReportItem = {
+  kind: ItemKind;
+  name: string;
+  rssMb?: number;
+  diskMb?: number;
+  pid?: number;
+};
+
+export type KeptItem = ReportItem & { usedBy: string };
+
+export type LeftoverItem = ReportItem & { reason: string; scope?: 'user' | 'system'; file?: string };
+
+export type EvaluationSummary = {
+  keptRssMb: number;
+  keptDiskMb: number;
+  leftoverRssMb: number;
+  leftoverDiskMb: number;
+};
+
+export type Evaluation = {
+  ok: boolean;
+  sessionKnown: boolean;
+  sessionError: string | null;
+  activeCards: string[];
+  kept: KeptItem[];
+  leftovers: LeftoverItem[];
+  summary: EvaluationSummary;
+};
+
+type UnitState = { name: string; load?: string; active?: string; sub?: string };
+
+type UnitFile = {
+  ExecStart?: string;
+  WorkingDirectory?: string;
+  scope?: 'user' | 'system';
+  file?: string;
+};
+
+type RunRecord = { card: string; status?: string; ended?: boolean };
+
+type ProcessEntry = {
+  pid: number;
+  cmd: string;
+  rssKb?: number;
+  serviceUnit?: string | null;
+  isSelfOrAncestor?: boolean;
+  operatorSession?: boolean;
+  inUseOpDaemon?: boolean;
+};
+
+type SizedPath = { path: string; diskMb?: number };
+
+type NamedPath = SizedPath & { name: string; isDir?: boolean };
+
+// The shape the collector prints as JSON; every field is absent when the scan could not read it.
+export type ServerSnapshot = {
+  sessionKnown?: boolean;
+  sessionError?: string | null;
+  activeCards?: string[];
+  enabledUnits?: string[];
+  runs?: RunRecord[];
+  userUnits?: UnitState[];
+  systemUnits?: UnitState[];
+  unitFiles?: Record<string, UnitFile>;
+  processes?: ProcessEntry[];
+  checkouts?: SizedPath[];
+  worktrees?: SizedPath[];
+  scratchEntries?: NamedPath[];
+  scratchCards?: NamedPath[];
+  builderArtifacts?: NamedPath[];
+  oldRunEntries?: NamedPath[];
+  mastracodeEntries?: NamedPath[];
+  homeExtras?: NamedPath[];
+};
+
+type OldSetupUnit = { path: string; scope: 'user' | 'system'; file?: string };
+
+type ProcessVerdict = { allowed: true; usedBy: string } | { allowed: false; usedBy: null };
+
+function classifyProcess(proc: ProcessEntry, activeCards: string[]): ProcessVerdict {
   const cmd = proc.cmd ?? '';
   if (proc.isSelfOrAncestor) {
     return { allowed: true, usedBy: 'Current inspection/cleanup process chain' };
@@ -71,7 +164,7 @@ function classifyProcess(proc, activeCards) {
   if (/^\/usr\/bin\/dbus-daemon --session\b/.test(cmd) || /gnome-keyring-daemon|at-spi-bus-launcher|at-spi2-registryd/.test(cmd)) {
     return { allowed: true, usedBy: 'Ubuntu user session infrastructure' };
   }
-  if (/^sshd: ubuntu@/.test(cmd) || /check-server-in-use/.test(cmd) || /^(?:-?bash|ps -u ubuntu|python3 -)(?:\s|$)/.test(cmd)) {
+  if (cmd.startsWith('sshd: ubuntu@') || /check-server-in-use/.test(cmd) || /^(?:-?bash|ps -u ubuntu|python3 -)(?:\s|$)/.test(cmd)) {
     if (!/for id in JUL-/.test(cmd)) {
       return { allowed: true, usedBy: 'Current SSH inspection session' };
     }
@@ -82,7 +175,7 @@ function classifyProcess(proc, activeCards) {
   if (/\bop daemon\b/.test(cmd) && proc.inUseOpDaemon) {
     return { allowed: true, usedBy: '1Password daemon for active dashboard services' };
   }
-  if (activeCards.length > 0 && activeCards.some(card => cmd.includes(card))) {
+  if (activeCards.some(card => cmd.includes(card))) {
     return { allowed: true, usedBy: `Active card (${activeCards.join(', ')})` };
   }
   return { allowed: false, usedBy: null };
@@ -97,14 +190,14 @@ const UNITS_OWNED_ELSEWHERE = new Map([
   ['julia-update-report.timer', 'Update report, owned by JUL-413'],
 ]);
 
-export function oldSetupUnits(snapshot) {
+export function oldSetupUnits(snapshot: ServerSnapshot): Map<string, OldSetupUnit> {
   const active = new Set((snapshot.userUnits ?? [])
     .concat(snapshot.systemUnits ?? [])
     .filter(unit => unit.active === 'active' || unit.sub === 'running' || unit.sub === 'waiting')
     .map(unit => unit.name));
   for (const name of snapshot.enabledUnits ?? []) active.add(name);
   const userNames = new Set((snapshot.userUnits ?? []).map(unit => unit.name));
-  const found = new Map();
+  const found = new Map<string, OldSetupUnit>();
   for (const [name, definition] of Object.entries(snapshot.unitFiles ?? {})) {
     // A unit the in-use list names is used now; its address has to be moved by the card that owns it.
     if (IN_USE_SPEC.userUnits.has(name) || IN_USE_SPEC.systemUnits.has(name)) continue;
@@ -122,22 +215,22 @@ export function oldSetupUnits(snapshot) {
 }
 
 // A card's folder is named after the card, cleaned the way the copy step cleans it.
-const cardFolderNames = card => [String(card), String(card).replace(/[^\w.-]+/g, '-')];
+const cardFolderNames = (card: string): string[] => [String(card), String(card).replace(/[^\w.-]+/g, '-')];
 
 // A folder belongs to a finished run when its name is a card this machine says is over. Guessing from
 // the shape of a name caught folders a running build made, such as NODE-22 or PG-16.
-const endedFolderNames = snapshot => new Set((snapshot.runs ?? [])
+const endedFolderNames = (snapshot: ServerSnapshot): Set<string> => new Set((snapshot.runs ?? [])
   .filter(run => run.ended && run.card)
   .flatMap(run => cardFolderNames(run.card)));
 
-const namesEndedCard = (path, endedNames) => path.split('/').some(segment => endedNames.has(segment));
+const namesEndedCard = (path: string, endedNames: Set<string>): boolean => path.split('/').some(segment => endedNames.has(segment));
 
-const pathMentionsCard = (path, cards) => {
+const pathMentionsCard = (path: string, cards: string[]): string | null => {
   const segments = path.split('/');
   return cards.find(card => cardFolderNames(card).some(name => segments.includes(name))) ?? null;
 };
 
-export function evaluateServerState(snapshot) {
+export function evaluateServerState(snapshot: ServerSnapshot): Evaluation {
   // Start's session record is the only list of running cards. A snapshot without a readable record
   // cannot say a build is idle, so nothing is deleted.
   const sessionKnown = snapshot.sessionKnown === true;
@@ -145,8 +238,8 @@ export function evaluateServerState(snapshot) {
   const activeCards = [...new Set(snapshot.activeCards ?? [])].sort();
   const activeSet = new Set(activeCards.flatMap(cardFolderNames));
   const endedNames = endedFolderNames(snapshot);
-  const kept = [];
-  const leftovers = [];
+  const kept: KeptItem[] = [];
+  const leftovers: LeftoverItem[] = [];
   const fromOldSetup = oldSetupUnits(snapshot);
 
   for (const [name, hit] of fromOldSetup) {
@@ -406,12 +499,12 @@ export function evaluateServerState(snapshot) {
 
   if (!sessionKnown) {
     for (const item of leftovers.splice(0)) {
-      const { reason, ...rest } = item;
+      const { reason: _reason, ...rest } = item;
       kept.push({ ...rest, usedBy: `Session record unreadable; keeping this ${item.kind} until it can be read` });
     }
   }
 
-  const sum = (items, key) => Math.round(items.reduce((acc, item) => acc + (item[key] ?? 0), 0) * 10) / 10;
+  const sum = (items: ReportItem[], key: 'rssMb' | 'diskMb'): number => Math.round(items.reduce((acc, item) => acc + (item[key] ?? 0), 0) * 10) / 10;
   return {
     ok: leftovers.length === 0 && sessionKnown,
     sessionKnown,
@@ -428,7 +521,7 @@ export function evaluateServerState(snapshot) {
   };
 }
 
-export function formatReport(evaluation) {
+export function formatReport(evaluation: Evaluation): string {
   const activeLabel = evaluation.sessionKnown === false
     ? `unknown (session record unreadable${evaluation.sessionError ? `: ${evaluation.sessionError}` : ''}; preserving card work)`
     : (evaluation.activeCards.length > 0 ? evaluation.activeCards.join(', ') : 'none');
@@ -446,8 +539,16 @@ export function formatReport(evaluation) {
   return lines.join('\n');
 }
 
-export function formatDryRun(evaluation, { freeBytes = null, projectedFreeBytes = null, reclaim = [] } = {}) {
-  const gb = bytes => (bytes / 1_000_000_000).toFixed(2);
+type ReclaimStep = { what: string; sizeMb: number };
+
+type DryRunOptions = {
+  freeBytes?: number | null;
+  projectedFreeBytes?: number | null;
+  reclaim?: ReclaimStep[];
+};
+
+export function formatDryRun(evaluation: Evaluation, { freeBytes = null, projectedFreeBytes = null, reclaim = [] }: DryRunOptions = {}): string {
+  const gb = (bytes: number): string => (bytes / 1_000_000_000).toFixed(2);
   const lines = [formatReport(evaluation), '', 'Kept:'];
   for (const item of evaluation.kept) {
     lines.push(`- [${item.kind}] ${item.name}: ${item.usedBy}`);

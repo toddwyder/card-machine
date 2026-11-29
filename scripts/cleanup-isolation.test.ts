@@ -27,7 +27,7 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
   const dead = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' });
   dead.unref();
 
-  const { cleanLeftovers } = await import('./check-server-in-use.mjs');
+  const { cleanLeftovers } = await import('./check-server-in-use.ts');
   cleanLeftovers(
     {
       ok: false,
@@ -38,10 +38,10 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
         { kind: 'scratch-card', name: 'JUL-998' },
       ],
       leftovers: [
-        ...leftovers.map(path => ({ kind: 'scratch', name: path, rssMb: 0, diskMb: 1, reason: 'Ended run' })),
-        { kind: 'process', name: `${dead.pid} sleep 300`, pid: dead.pid, rssMb: 0, diskMb: 0, reason: 'Ended run' },
+        ...leftovers.map(path => ({ kind: 'scratch' as const, name: path, rssMb: 0, diskMb: 1, reason: 'Ended run' })),
+        { kind: 'process' as const, name: `${dead.pid} sleep 300`, pid: dead.pid, rssMb: 0, diskMb: 0, reason: 'Ended run' },
       ],
-    },
+    } as unknown as Parameters<typeof cleanLeftovers>[0],
     { local: true },
   );
 
@@ -68,7 +68,7 @@ test('a cleanup leaves every planted file alone while the session record cannot 
     writeFileSync(join(path, 'file.txt'), 'not a leftover while the session record cannot be read\n');
   }
 
-  const { cleanLeftovers } = await import('./check-server-in-use.mjs');
+  const { cleanLeftovers } = await import('./check-server-in-use.ts');
   cleanLeftovers(
     {
       ok: false,
@@ -76,8 +76,8 @@ test('a cleanup leaves every planted file alone while the session record cannot 
       sessionError: 'Connection refused',
       activeCards: [],
       kept: [],
-      leftovers: planted.map(path => ({ kind: 'scratch', name: path, rssMb: 0, diskMb: 1, reason: 'Leftover' })),
-    },
+      leftovers: planted.map(path => ({ kind: 'scratch' as const, name: path, rssMb: 0, diskMb: 1, reason: 'Leftover' })),
+    } as unknown as Parameters<typeof cleanLeftovers>[0],
     { local: true },
   );
 
@@ -99,8 +99,8 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
   writeFileSync(join(waiting, 'notes', 'plan.md'), '# plan\n');
   writeFileSync(join(finished, 'repo', 'old.mjs'), 'export const done = true;\n');
 
-  const { evaluateServerState } = await import('./server-in-use.mjs');
-  const { cleanLeftovers } = await import('./check-server-in-use.mjs');
+  const { evaluateServerState } = await import('./server-in-use.ts');
+  const { cleanLeftovers } = await import('./check-server-in-use.ts');
   const evaluation = evaluateServerState({
     sessionKnown: true,
     activeCards: ['JUL-999'],
@@ -124,8 +124,8 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
     homeExtras: [],
   });
 
-  assert.deepEqual(evaluation.leftovers.map(item => item.name), [finished]);
-  assert.ok(evaluation.kept.some(item => item.name === waiting));
+  assert.deepEqual(evaluation.leftovers.map((item: { name: string }) => item.name), [finished]);
+  assert.ok(evaluation.kept.some((item: { name: string }) => item.name === waiting));
 
   cleanLeftovers(evaluation, { local: true });
 

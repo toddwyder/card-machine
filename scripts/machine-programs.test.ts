@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-const { checkPrograms, LIST_FILE, PROGRAMS, renderList } = await import('./machine-programs.mjs');
+const { checkPrograms, LIST_FILE, PROGRAMS, renderList } = await import('./machine-programs.ts');
 
 function plant() {
   const root = mkdtempSync(join(tmpdir(), 'programs-'));

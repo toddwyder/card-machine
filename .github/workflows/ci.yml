@@ -64,13 +64,13 @@ jobs:
       - name: Check agent-facing docs name kinds of model only
         run: node scripts/check-doc-models.mjs
       - name: Check every role names the required model
-        run: node scripts/check-role-models.mjs
+        run: node scripts/check-role-models.ts
       - name: Check the knowledge graph answers only from tracked paths
         run: node scripts/check-graph-sources.mjs
       - name: Check the machine program list is up to date
-        run: node scripts/machine-programs.mjs --check
+        run: node scripts/machine-programs.ts --check
       - name: Check no reach into Julia repository outside the project setting
-        run: node scripts/check-no-julia-reach.mjs
+        run: node scripts/check-no-julia-reach.ts
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -94,13 +94,13 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Plan the test owners
-        run: node scripts/test-owners.mjs --plan
+        run: node scripts/test-owners.ts --plan
       - name: Install each local owner's locked dependencies
-        run: node scripts/test-owners.mjs --install local
+        run: node scripts/test-owners.ts --install local
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run local owners' tests
-        run: node scripts/test-owners.mjs --run local
+        run: node scripts/test-owners.ts --run local
 
   web:
     needs: changes

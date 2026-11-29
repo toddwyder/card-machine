@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildCleanScript } from './check-server-in-use.mjs';
-import { IN_USE_SPEC, evaluateServerState, formatDryRun, formatReport } from './server-in-use.mjs';
+import { buildCleanScript } from './check-server-in-use.ts';
+import { IN_USE_SPEC, evaluateServerState, formatDryRun, formatReport } from './server-in-use.ts';
 
 function cleanSnapshot(overrides = {}) {
   return {
@@ -17,7 +17,7 @@ function cleanSnapshot(overrides = {}) {
       { name: 'tailscaled.service', load: 'loaded', active: 'active', sub: 'running' },
     ],
     processes: [
-      { pid: 100, rssKb: 720000, cmd: 'node scripts/disk-check.mjs', serviceUnit: 'julia-disk-check.service' },
+      { pid: 100, rssKb: 720000, cmd: 'node scripts/disk-check.ts', serviceUnit: 'julia-disk-check.service' },
       { pid: 101, rssKb: 120000, cmd: 'node dashboard/server.js', serviceUnit: 'card-machine-run-view.service' },
       { pid: 102, rssKb: 35000, cmd: 'datasette serve mastra.db', serviceUnit: 'datasette-viewer.service' },
       { pid: 103, rssKb: 7000, cmd: 'sshd: ubuntu@notty', serviceUnit: null },
@@ -316,7 +316,7 @@ test('a service that runs from the old setup fails the check and is removed by t
   }));
 
   assert.equal(result.ok, false);
-  const leftover = result.leftovers.find(item => item.kind === 'old-setup-unit');
+  const leftover = result.leftovers.find(item => item.kind === 'old-setup-unit')!;
   assert.equal(leftover.name, 'julia-hours.service');
   assert.equal(leftover.scope, 'system');
   assert.match(leftover.reason, /old setup \(\/home\/ubuntu\/julia-dashboard\)/);

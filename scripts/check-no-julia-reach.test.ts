@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { checkNoJuliaReach } from './check-no-julia-reach.mjs';
+import { checkNoJuliaReach } from './check-no-julia-reach.ts';
 
 const repoRoot = join(import.meta.dirname, '..');
 

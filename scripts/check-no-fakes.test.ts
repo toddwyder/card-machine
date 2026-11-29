@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { checkNoFakes, findFakeOutsideServices } from './check-no-fakes.mjs';
+import type { TestContext } from 'node:test';
 
-function findings(file, text) {
+import { checkNoFakes, findFakeOutsideServices } from './check-no-fakes.ts';
+
+function findings(file: string, text: string) {
   return findFakeOutsideServices({ file, text });
 }
 
@@ -83,17 +85,17 @@ test('ignores a non-test file even when it contains the same words', () => {
   assert.deepEqual(findings('lib/linear-client.mjs', "const fake = 'linear';\ncreateServer().listen(0);\n"), []);
 });
 
-function repository(t) {
+function repository(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'no-fakes-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   execFileSync('git', ['init', '--quiet'], { cwd: root });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
-  const write = (path, content) => {
+  const write = (path: string, content: string) => {
     mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
   };
-  const commit = message => {
+  const commit = (message: string) => {
     execFileSync('git', ['add', '.'], { cwd: root });
     execFileSync('git', ['commit', '--quiet', '-m', message], { cwd: root });
     return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
@@ -117,7 +119,7 @@ test('the command exits nonzero and names the changed test', t => {
   const repo = repository(t);
   repo.write('test/provider.test.mjs', "import nock from 'nock';\ntest('provider', () => {});\n");
   repo.commit('fake provider');
-  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'check-no-fakes.mjs'), '--all', '--root', repo.root], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'check-no-fakes.ts'), '--all', '--root', repo.root], { encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /test\/provider\.test\.mjs:1: a mocking library stands in for an outside service/);
 });

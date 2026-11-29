@@ -6,17 +6,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { REQUIRED_MODEL, checkRoleModels } from './check-role-models.mjs';
+import { REQUIRED_MODEL, checkRoleModels } from './check-role-models.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
-const CHECK_SCRIPT = join(REPO_ROOT, 'scripts/check-role-models.mjs');
+const CHECK_SCRIPT = join(REPO_ROOT, 'scripts/check-role-models.ts');
 
-function cloneConfigTree(root) {
+function cloneConfigTree(root: string) {
   mkdirSync(join(root, 'dashboard', 'config'), { recursive: true });
   mkdirSync(join(root, 'dashboard', 'lib'), { recursive: true });
   cpSync(join(REPO_ROOT, 'dashboard', 'config', 'roles.json'), join(root, 'dashboard', 'config', 'roles.json'));
   cpSync(join(REPO_ROOT, 'dashboard', 'config', 'defaults.json'), join(root, 'dashboard', 'config', 'defaults.json'));
-  cpSync(join(REPO_ROOT, 'dashboard', 'lib', 'model-settings.js'), join(root, 'dashboard', 'lib', 'model-settings.js'));
+  cpSync(join(REPO_ROOT, 'dashboard', 'lib', 'model-settings.ts'), join(root, 'dashboard', 'lib', 'model-settings.ts'));
 }
 
 test('the repository role models all match the required model', () => {
@@ -57,7 +57,7 @@ test('planting another model in defaults.json or LEAD_DEFAULT_MODEL fails the ch
     defaults.shipping = 'anthropic/claude-opus-5-5';
     writeFileSync(defaultsPath, JSON.stringify(defaults, null, 2));
 
-    const settingsPath = join(root, 'dashboard', 'lib', 'model-settings.js');
+    const settingsPath = join(root, 'dashboard', 'lib', 'model-settings.ts');
     const settings = readFileSync(settingsPath, 'utf8').replace(REQUIRED_MODEL, 'openai/gpt-6.1-sol');
     writeFileSync(settingsPath, settings);
 

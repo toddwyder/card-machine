@@ -12,11 +12,11 @@ const CODE_EXTENSIONS = new Set([
 const SKIP_FILES = new Set([
   'package-lock.json',
   'dashboard/package-lock.json',
-  'scripts/check-no-julia-reach.mjs',
-  'scripts/check-no-julia-reach.test.mjs',
-  'scripts/server-in-use.mjs',
-  'scripts/check-server-in-use.mjs',
-  'scripts/check-server-in-use.test.mjs',
+  'scripts/check-no-julia-reach.ts',
+  'scripts/check-no-julia-reach.test.ts',
+  'scripts/server-in-use.ts',
+  'scripts/check-server-in-use.ts',
+  'scripts/check-server-in-use.test.ts',
 ]);
 
 const SKIP_PREFIXES = [
@@ -36,20 +36,20 @@ const REACH_PATTERNS = [
 // from a file one folder deep would climb past the root and is.
 const APP_LIB_IMPORT = /(?:\.\.\/)+(?:app|lib)\//;
 
-function climbsOutOfRepo(file, specifier) {
+function climbsOutOfRepo(file: string, specifier: string): boolean {
   const climb = (specifier.match(/(?:\.\.\/)+/)?.[0].match(/\.\./g) ?? []).length;
   const depth = file.split('/').length - 1;
   return climb > depth;
 }
 
-export function relativeReach(file, line) {
+export function relativeReach(file: string, line: string): string | null {
   for (const [, specifier] of line.matchAll(/['"]((?:\.\.\/)[^'"]*)['"]/g)) {
     if (APP_LIB_IMPORT.test(specifier) && climbsOutOfRepo(file, specifier)) return specifier;
   }
   return null;
 }
 
-function listFiles(root) {
+function listFiles(root: string): string[] {
   try {
     const out = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
       cwd: root,
@@ -57,8 +57,8 @@ function listFiles(root) {
     });
     return out.split('\0').filter(Boolean);
   } catch {
-    const files = [];
-    const walk = dir => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (entry.name === '.git' || entry.name === 'node_modules') continue;
         const full = join(dir, entry.name);
@@ -71,8 +71,8 @@ function listFiles(root) {
   }
 }
 
-export function checkNoJuliaReach(root = process.cwd()) {
-  const failures = [];
+export function checkNoJuliaReach(root: string = process.cwd()): string[] {
+  const failures: string[] = [];
   for (const file of listFiles(root)) {
     if (SKIP_FILES.has(file)) continue;
     if (SKIP_PREFIXES.some(prefix => file.startsWith(prefix))) continue;

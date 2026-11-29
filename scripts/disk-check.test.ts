@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runDailyResourceCheck } from './disk-check.mjs';
+import { runDailyResourceCheck } from './disk-check.ts';
 
 function cleanSnapshot(overrides = {}) {
   return {
@@ -158,7 +158,7 @@ test('waits for a quiet server before reclaiming while a card runs', async () =>
   });
 
   assert.equal(reclaimed, false, 'a running card keeps its build caches and images');
-  assert.match(result.problems.join('\n'), /Disk reclaim waited: a card is running/);
+  assert.match(result.problems?.join('\n') ?? '', /Disk reclaim waited: a card is running/);
 });
 
 test('stops reclaiming when the second look cannot read the session record', async () => {
@@ -214,7 +214,7 @@ test('a card that starts while the cleanup runs keeps the caches even when nothi
   });
 
   assert.equal(reclaimed, false, 'reclaim reads a snapshot taken after the cleanup, not before it');
-  assert.match(result.problems.join('\n'), /Disk reclaim waited: a card is running/);
+  assert.match(result.problems?.join('\n') ?? '', /Disk reclaim waited: a card is running/);
 });
 
 test('a machine the check cannot read is reported instead of ending the run without an alert', async () => {
