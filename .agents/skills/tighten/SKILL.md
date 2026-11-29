@@ -40,7 +40,7 @@ Done when the agent holds every answer it needs.
 
 ## 6. Write for agents
 
-Apply the writing-for-agents skill: positive phrasing, one source of truth per meaning, a completion criterion per step, plain words, and only lines that change what the agent does. Write each criterion as a command plus a condition that stays true while the code changes, and leave counts out: "runs 7 tests" fails the day an eighth test is added. For a card, run `node scripts/check-agent-brief.mjs <file>`.
+Apply the writing-for-agents skill: positive phrasing, one source of truth per meaning, a completion criterion per step, plain words, and only lines that change what the agent does. Write each criterion as a command plus a condition that stays true while the code changes, and leave counts out: "runs 7 tests" fails the day an eighth test is added. For a card, run `node scripts/check-agent-brief.ts <file>`.
 
 Done when the checker exits 0 and every criterion is something Todd can see.
 

@@ -96,9 +96,7 @@ docs, or after upgrading Mastra, run the matching command above.
 ## Agents
 
 - `graphify install --platform agents --project` wrote the project skill to
-  `.agents/skills/graphify`. Studio's Lead sees it through its workspace skills.
-- Studio's Lead and helpers get Graphify's MCP tools from `machine/flow/graphify.mjs`.
-  The tools are namespaced `julia_*` and `mastra_*`.
+  `.agents/skills/graphify`. A card session sees it through its workspace skills.
 - `.mcp.json` gives Command Code sessions the same two servers.
 - The `## Graphify` section in `AGENTS.md` tells every coding session when to ask
   the graph first.
@@ -112,8 +110,7 @@ in total. The Mastra build used 1,691,473 input and 2,065,540 output tokens,
 semantic cache and only changed Markdown is re-extracted.
 
 `graphify-out/mastra/versions.json` records the installed package versions the
-Mastra graph was built from. The three-question comparison is in
-[graphify-comparison](./graphify-comparison.md).
+Mastra graph was built from.
 
 ## Limits
 

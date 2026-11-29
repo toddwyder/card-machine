@@ -3,7 +3,10 @@
     "strict": true,
     "noEmit": true,
     "target": "ES2023",
-    "lib": ["ES2023", "DOM"],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowJs": true,
@@ -11,13 +14,20 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "allowImportingTsExtensions": true
   },
   "include": [
     "e2e.config.ts",
+    ".dependency-cruiser.ts",
     "tests/session.e2e.ts",
     "tests/smoke.e2e.ts",
     "scripts/**/*.ts",
+    "dashboard/lib/model-settings.ts",
+    "dashboard/lib/model-settings.test.ts",
+    "dashboard/app/api/start/route.ts",
     ".agents/skills/verify-card-machine/scripts/**/*.ts"
   ]
 }

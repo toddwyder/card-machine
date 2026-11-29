@@ -38,7 +38,7 @@ Revised 30 Oct 2026; the details are in [30 October decisions](#30-october-decis
 ## Pre-plan retired (11:17)
 - Retired as a skill: its parts are covered by `wayfinder` / `grill-with-docs` / `triage` at the Idea step, by pstack at build (`how`, `architect`, prototype, prove-it-works, formal verification), and by learning tests in CI.
 - Kept: `triage` writes cards; Start's admission check refuses a card that doesn't qualify (structure, not prose); Todd's "settled" gate.
-- Two Todd rules lose their only text home and need a pyramid home: (1) no fake outside services in tests → CI check (built in the 24 Oct clean-up); (2) acceptance criteria describe what Todd needs → triage's "behavioral, not procedural" brief rule, enforced by `scripts/check-agent-brief.mjs` in the 24 Oct clean-up, rest judged at settle.
+- Two Todd rules lose their only text home and need a pyramid home: (1) no fake outside services in tests → CI check (built in the 24 Oct clean-up); (2) acceptance criteria describe what Todd needs → triage's "behavioral, not procedural" brief rule, enforced by `scripts/check-agent-brief.ts` in the 24 Oct clean-up, rest judged at settle.
 - If problems appear that pre-plan used to catch, the fix goes higher in the pyramid, not back into a procedure.
 
 ## Staging and smoke test (11:19–11:38)
@@ -133,7 +133,7 @@ The clean-up is built by the planner agent in a fresh session. From card 5 on, t
 - **Coordinator chat moves to the paid judgment model.** The coordinator chat moves to the paid judgment model in settings on 26 Oct 2026 because the default orchestrator used 34% of the weekly subscription quota (Todd, 26 Oct 2026). This overrides the 25 Oct coordinator line. The pstack role lines are unchanged.
 - **Plan and fast modes follow the chat to settings.** Mastra Code's `plan` and `fast` mode defaults move to paid models in settings for the same quota reason (JUL-274 run, 26 Oct 2026, under the coordinator decision above). See `docs/pstack-deviations.md` rows 7-9.
 - **Success is judged against Todd's UAT yes.** A card succeeds when no stop began before Todd's UAT yes on what is live; the wait that ends in the yes is exempt unless it also asked for something else (Todd, 26 Oct 2026, ruling JUL-272 a failure with two stops). Stop pings reach Todd as a Linear reminder, because he will not set up app credentials (Todd, 26 Oct 2026). *Removed 7 Nov 2026 (Todd): about 30 pings in one day were noise; the run view's warnings replace them.*
-- **The 15-minute stop and runaway pause leave AGENTS.md.** Both were enforced by the build machine removed in #354; nothing enforces them in Mastra Code, so AGENTS.md now names the scorecard instead (JUL-274 run, 26 Oct 2026). *The scorecard was removed on 7 Nov 2026 (Todd); cost comes from Studio's run trace.*
+- **The 15-minute stop and runaway pause leave AGENTS.md.** Both were enforced by the build machine removed in #354; nothing enforces them in Mastra Code, so AGENTS.md now names the scorecard instead (JUL-274 run, 26 Oct 2026). *The scorecard was removed on 7 Nov 2026 (Todd).*
 
 ## 27 October decisions (Todd)
 
@@ -161,5 +161,5 @@ These override earlier lines in this file where they differ. Every step below st
 ## 14 November decisions (Todd)
 
 - **Memory model.** Observational memory (observer and reflector) moves out of `price-corrections.json`'s `freeModels` list onto its own `Memory` line in the model picker (`dashboard/config/roles.json`, saved in `~/.config/julia/lead-role-models.md`). Its chosen paid model lives in `dashboard/config/roles.json`, picked after a side-by-side test against two free models on a 33,825-token slice of JUL-362/build-1.
-- **Task tools and task list enforcement.** Studio refuses to start a card when the Lead lacks its task tools. During a build, if the Lead starts working without opening a task list, the machine reminds it within its first few steps and stops the card if it still keeps none.
+- **Task tools and task list enforcement.** A card's Lead always carries its task tools. During a build, if the Lead starts working without opening a task list, the machine reminds it within its first few steps and stops the card if it still keeps none.
 - **Memory failure.** Mastra's `failurePolicy` default (`abort`) stays as installed. When the memory model fails after Mastra's retries, the card stops and its stop report names the memory model and the failure.

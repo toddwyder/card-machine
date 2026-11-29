@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { readFileSync, statfsSync } from 'node:fs';
+import { freemem } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.js';
+import { cleanLeftovers, collectSnapshot } from './check-server-in-use.ts';
+import { DEFAULT_TARGET_GB, reclaimDisk } from './disk-reclaim.mjs';
+import { evaluateServerState, type Evaluation, type ServerSnapshot } from './server-in-use.ts';
+
+type Folder = { bytes: number; path: string };
+
+type Statfs = {
+  bavail: number;
+  bfree: number;
+  blocks: number;
+  bsize: number;
+};
+
+type ReclaimStep = { id: string; ran: boolean; freedMb: number };
+
+type ReclaimResult = { freeBeforeBytes: number; freeAfterBytes: number; steps: ReclaimStep[] };
+
+type ServerEvaluation = Evaluation & { cleanupError?: string };
+
+type ResourceCheckResult = {
+  alert: boolean;
+  freeBytes: number;
+  thresholdGb: number;
+  targetGb: number;
+  reclaimedMb: number;
+  availableMemoryMb: number;
+  minMemoryMb: number;
+  problems?: string[];
+  comment?: string | null;
+};
+
+type ResourceCheckOptions = {
+  env?: NodeJS.ProcessEnv;
+  collect?: () => ServerSnapshot;
+  clean?: (evaluation: Evaluation) => unknown;
+  reclaim?: (options: { targetGb: number; statfs: () => Statfs }) => ReclaimResult;
+  statfs?: () => Statfs;
+  readMemoryMb?: () => number;
+  readLargestFolders?: () => Folder[];
+  sendAlert?: (body: string) => Promise<{ comment?: string | null }>;
+};
+
+export const DEFAULT_MIN_FREE_MEMORY_MB = 1024;
+
+// Available memory is what a card can still allocate, not what is free: the kernel keeps a lot of
+// memory in cache that it gives back under pressure, so MemAvailable is the number that matters.
+export function readAvailableMemoryMb() {
+  try {
+    const match = readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+    if (match) return Math.round(Number(match[1]) / 1024);
+  } catch {
+    // A machine without /proc/meminfo falls back to the total free pages.
+  }
+  return Math.round(freemem() / (1024 * 1024));
+}
+
+function largestFolders(): Folder[] {
+  let folders: string;
+  try {
+    folders = execFileSync('du', ['-x', '-B1', '--max-depth=2', '/'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    const failure = error as { status?: number; stdout?: string };
+    if (failure.status !== 1 || !failure.stdout) throw error;
+    folders = failure.stdout;
+  }
+  return folders
+    .trim()
+    .split('\n')
+    .map((line: string) => {
+      const match = line.match(/^(\d+)\s+(.+)$/);
+      return match && { bytes: Number(match[1]), path: match[2] };
+    })
+    .filter((folder): folder is Folder => folder !== null && folder.path !== '/')
+    .sort((a: Folder, b: Folder) => b.bytes - a.bytes)
+    .slice(0, 10);
+}
+
+export async function runDailyResourceCheck({
+  env = process.env,
+  collect = () => collectSnapshot({ local: true }),
+  clean = evaluation => cleanLeftovers(evaluation, { local: true }),
+  reclaim = options => reclaimDisk(options as unknown as Parameters<typeof reclaimDisk>[0]),
+  statfs = () => statfsSync('/'),
+  readMemoryMb = () => readAvailableMemoryMb(),
+  readLargestFolders = largestFolders,
+  sendAlert = body => {
+    const notice = { body, card: DASHBOARD_CARD };
+    return sendCardAlert(notice);
+  },
+}: ResourceCheckOptions = {}): Promise<ResourceCheckResult> {
+  const thresholdGb = Number(env.JULIA_DISK_THRESHOLD_GB ?? 10);
+  if (!Number.isFinite(thresholdGb) || thresholdGb <= 0) {
+    throw new Error('JULIA_DISK_THRESHOLD_GB must be a positive number');
+  }
+  const targetGb = Number(env.JULIA_DISK_TARGET_GB ?? DEFAULT_TARGET_GB);
+  if (!Number.isFinite(targetGb) || targetGb <= 0) {
+    throw new Error('JULIA_DISK_TARGET_GB must be a positive number');
+  }
+  const minMemoryMb = Number(env.JULIA_MEMORY_THRESHOLD_MB ?? DEFAULT_MIN_FREE_MEMORY_MB);
+  if (!Number.isFinite(minMemoryMb) || minMemoryMb <= 0) {
+    throw new Error('JULIA_MEMORY_THRESHOLD_MB must be a positive number');
+  }
+
+  // A failed measurement is a problem to report, not a reason to end the run without an alert.
+  const safeCollect = (): ServerSnapshot => {
+    try {
+      return collect();
+    } catch (error) {
+      const detail = (error as { message?: string }).message ?? error;
+      return {
+        sessionKnown: false,
+        sessionError: `the server check could not read the machine (${detail})`,
+        activeCards: [],
+        runs: [],
+      };
+    }
+  };
+
+  let before: ServerEvaluation = evaluateServerState(safeCollect());
+  if (before.leftovers.length > 0 && before.sessionKnown) {
+    // Ask the session record again the moment before deleting: a card may have started since the first read.
+    const again: ServerEvaluation = evaluateServerState(safeCollect());
+    const cardStarted = again.activeCards.some(card => !before.activeCards.includes(card));
+    // An unreadable record, or a card starting, makes the second answer the one to trust.
+    if (cardStarted || again.sessionKnown === false) before = again;
+  }
+  if (before.leftovers.length > 0) {
+    try {
+      clean(before);
+    } catch (error) {
+      before = { ...before, cleanupError: (error as { message?: string }).message ?? String(error) };
+    }
+  }
+  // Reclaim is the step that removes caches, images and scratch space, so it acts on an answer taken
+  // after the cleanup rather than one taken before it.
+  const after: ServerEvaluation = before.sessionKnown === false ? before : evaluateServerState(safeCollect());
+
+  // A running card's build is using the caches, images and scratch space, and an unreadable session
+  // record cannot say whether one is running, so reclaim waits for a quiet, readable server.
+  const quiet = after.sessionKnown !== false && after.activeCards.length === 0;
+  const reclaimed = quiet ? reclaim({ targetGb, statfs }) : { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
+  const reclaimedMb = Math.round((reclaimed.freeAfterBytes - reclaimed.freeBeforeBytes) / 1_000_000);
+
+  const disk = statfs();
+  const freeBytes = Number(disk.bavail) * Number(disk.bsize);
+  const diskShort = freeBytes < thresholdGb * 1_000_000_000;
+  const availableMemoryMb = readMemoryMb();
+  const memoryShort = availableMemoryMb < minMemoryMb;
+
+  const problems: string[] = [];
+  const gb = (bytes: number) => (bytes / 1_000_000_000).toFixed(1);
+  if (diskShort) {
+    const usedPercent = Math.round(
+      (100 * (Number(disk.blocks) - Number(disk.bfree))) / (Number(disk.blocks) - Number(disk.bfree) + Number(disk.bavail)),
+    );
+    problems.push(`Disk: ${usedPercent}% used, ${gb(freeBytes)} GB available on / (threshold: ${thresholdGb} GB, target ${targetGb} GB).`);
+    if (quiet) {
+      problems.push(`Disk reclaim freed ${reclaimedMb} MB (target ${targetGb} GB): ${reclaimed.steps.filter(step => step.ran).map(step => `${step.id} ${step.freedMb} MB`).join(', ') || 'no steps ran'}.`);
+    } else if (after.sessionKnown === false) {
+      problems.push('Disk reclaim waited: the session record could not be read, so no build was assumed idle.');
+    } else {
+      problems.push(`Disk reclaim waited: a card is running (${after.activeCards.join(', ')}) and its build is using the machine.`);
+    }
+  }
+  if (memoryShort) {
+    problems.push(`Memory: ${availableMemoryMb} MB available (threshold: ${minMemoryMb} MB).`);
+  }
+  if (after.sessionKnown === false) {
+    problems.push(`Session record unreadable (${after.sessionError ?? 'unknown error'}); active cards could not be verified.`);
+  }
+  if (before.cleanupError) {
+    problems.push(`Cleanup stopped early (${before.cleanupError}); leftovers may remain.`);
+  }
+  if (after.leftovers.length > 0) {
+    problems.push(`Leftovers remaining after cleanup (${after.leftovers.length}): ${after.leftovers.map(item => item.name).join(', ')}.`);
+  }
+
+  if (problems.length === 0) {
+    return { alert: false, freeBytes, thresholdGb, targetGb, reclaimedMb, availableMemoryMb, minMemoryMb };
+  }
+
+  const lines = [
+    `${TODD_PROFILE} Server resource check failed to recover alone:`,
+    ...problems.map(p => `- ${p}`),
+  ];
+  if (diskShort) {
+    lines.push('', 'Largest readable folders on the root filesystem:');
+    for (const folder of readLargestFolders()) {
+      lines.push(`- ${folder.path}: ${gb(folder.bytes)} GB`);
+    }
+  }
+  const sent = await sendAlert(lines.join('\n'));
+  return {
+    alert: true,
+    freeBytes,
+    thresholdGb,
+    targetGb,
+    reclaimedMb,
+    availableMemoryMb,
+    minMemoryMb,
+    problems,
+    comment: sent.comment,
+  };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const result = await runDailyResourceCheck();
+  console.log(JSON.stringify(result));
+}

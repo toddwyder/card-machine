@@ -69,9 +69,7 @@ if (typescript.length > 0) {
     console.log(`strict type check: ${typescript.length} file(s)`);
     execFileSync(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', config], { stdio: 'inherit' });
     console.log(`oxlint: ${typescript.length} file(s)`);
-    execFileSync(join(root, 'node_modules', '.bin', 'oxlint'), ['--config', join(root, '.oxlintrc.json'), '-D', 'correctness', ...typescript.map(change => change.path)], {
-      stdio: 'inherit',
-    });
+    execFileSync(join(root, 'node_modules', '.bin', 'oxlint'), ['-D', 'correctness', ...typescript.map(change => change.path)], { stdio: 'inherit' });
   } catch {
     process.exitCode = 1;
   } finally {
