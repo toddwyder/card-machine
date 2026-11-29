@@ -124,10 +124,12 @@ const APPEARANCE = /\b(?:looks?|looking|appears?|visually|visual|style|styling|d
 // The source may name the part of the file it means: "`dashboard/lib/card-session.ts` (`readCardSession`)."
 const POINTER = /(?:`[^`]+`|\[[^\]]+\]\([^)]+\))(?:\s*\(`[^`]+`\))?[\s.;:,]*$/;
 
-// A bug report names each bug under its own heading, and each bug carries these four lines.
+// A bug report names each bug under its own heading or in one list under a Bugs heading, and each
+// bug carries these four lines. A label may sit before or after the colon.
 const BUG_HEADING = /^bugs?\b/;
-const BUG_FIELD = /^(expected|observed|trigger|links?)\b\s*[:\-–—]\s*(.*)$/i;
+const BUG_FIELD = /^(expected|observed|trigger|links?)\b\s*(?:\(([^)]*)\)\s*)?[:\-–—]\s*(.*)$/i;
 const CLAIM_LABEL = /\b(?:measured|inferred)\b/i;
+const INDENT = /^[ \t]*/;
 
 const normalizedName = (text: string) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -218,7 +220,40 @@ function bugField(text: string): { kind: BugKind; text: string } | null {
   if (!match) return null;
   const word = match[1].toLowerCase();
   const kind = (word === 'link' ? 'Links' : `${word[0].toUpperCase()}${word.slice(1)}`) as BugKind;
-  return { kind, text: match[2].trim() };
+  const label = match[2] ? `(${match[2]}) ` : '';
+  return { kind, text: `${label}${match[3]}`.trim() };
+}
+
+function fieldsOf(rows: Line[]) {
+  return rows.flatMap(row => {
+    const bullet = BULLET.exec(row.text);
+    const field = bugField(bullet ? bullet[1].trim() : row.text.trim());
+    return field ? [{ ...field, line: row.line }] : [];
+  });
+}
+
+// A list of bugs under one Bugs heading: each top-level item names a bug, and the lines under it
+// carry its fields. A bullet that is itself a field belongs to the bug above it.
+function bugList(rows: Line[]): Bug[] {
+  const items = rows.flatMap(row => {
+    const bullet = BULLET.exec(row.text);
+    if (!bullet) return [];
+    const text = bullet[1].trim();
+    if (bugField(text)) return [];
+    return [{ text, line: row.line, indent: INDENT.exec(row.text)?.[0].length ?? 0 }];
+  });
+  if (!items.length) return [];
+  const level = Math.min(...items.map(item => item.indent));
+  const top = items.filter(item => item.indent === level);
+  return top.map((item, index) => {
+    const next = top[index + 1];
+    const body = rows.filter(row => row.line > item.line && (!next || row.line < next.line));
+    return {
+      name: item.text.replace(/[*_]/g, '').trim(),
+      headingLine: item.line,
+      fields: fieldsOf(body),
+    };
+  });
 }
 
 function bugSections(rows: Line[], headings: Heading[]): Bug[] {
@@ -227,16 +262,13 @@ function bugSections(rows: Line[], headings: Heading[]): Bug[] {
   const level = Math.min(...matches.map(heading => heading.level));
   return matches
     .filter(heading => heading.level === level)
-    .map(heading => {
+    .flatMap(heading => {
       const index = headings.indexOf(heading);
       const next = headings.slice(index + 1).find(other => other.level <= heading.level);
       const body = rows.filter(row => row.line > heading.line && (!next || row.line < next.line));
-      const fields = body.flatMap(row => {
-        const bullet = BULLET.exec(row.text);
-        const field = bugField(bullet ? bullet[1].trim() : row.text.trim());
-        return field ? [{ ...field, line: row.line }] : [];
-      });
-      return { name: heading.text, headingLine: heading.line, fields };
+      const listed = heading.name === 'bugs' ? bugList(body) : [];
+      if (listed.length) return listed;
+      return [{ name: heading.text, headingLine: heading.line, fields: fieldsOf(body) }];
     });
 }
 
@@ -632,12 +664,12 @@ const REPORT_BUGS: Check = {
   id: 'report-bugs',
   title: 'Every bug states expected behaviour, observed behaviour, its trigger and its links',
   run: async draft => {
-    if (!draft.bugs.length) return failed(['no bug sections; put each bug under its own heading']);
+    if (!draft.bugs.length) return failed(['no bugs; put each bug under its own heading or in a list under a Bugs heading']);
     const findings: string[] = [];
     for (const bug of draft.bugs) {
       for (const kind of ['Expected', 'Observed', 'Trigger', 'Links'] as const) {
         const fields = bug.fields.filter(field => field.kind === kind);
-        if (!fields.length) findings.push(`"${bug.name}" has no ${kind} line (heading on line ${bug.headingLine})`);
+        if (!fields.length) findings.push(`"${bug.name}" has no ${kind} line (found on line ${bug.headingLine})`);
         else if (fields.every(field => !field.text)) findings.push(`"${bug.name}" has an empty ${kind} line on line ${fields[0].line}`);
       }
     }
@@ -647,21 +679,31 @@ const REPORT_BUGS: Check = {
 
 const REPORT_CLAIMS: Check = {
   id: 'report-claims',
-  title: 'Every claim about a bug carries a measured or inferred label',
+  title: 'Every Observed and Trigger line carries a measured or inferred label',
   run: async draft => {
     const findings = draft.bugs.flatMap(bug =>
       bug.fields
-        .filter(field => field.kind !== 'Links' && !CLAIM_LABEL.test(field.text))
+        .filter(field => (field.kind === 'Observed' || field.kind === 'Trigger') && !CLAIM_LABEL.test(field.text))
         .map(field => `"${bug.name}" ${field.kind} line ${field.line} carries no measured or inferred label`),
     );
     return findings.length ? failed(findings) : passed();
   },
 };
 
-const reportCheck = (id: string) => {
+const reportWording = (text: string) => text.replace(/\bcard\b/g, 'report').replace(/\bCard\b/g, 'Report');
+
+// Report mode reuses a card check, but its title and findings name the report it is reading.
+const reportCheck = (id: string): Check => {
   const check = CHECKS.find(candidate => candidate.id === id);
   if (!check) throw new Error(`report mode needs the ${id} check`);
-  return check;
+  return {
+    ...check,
+    title: reportWording(check.title),
+    run: async (draft, ctx) => {
+      const outcome = await check.run(draft, ctx);
+      return { ...outcome, details: outcome.details.map(reportWording) };
+    },
+  };
 };
 
 export const REPORT_CHECKS: Check[] = [
@@ -669,7 +711,6 @@ export const REPORT_CHECKS: Check[] = [
   REPORT_GOAL,
   REPORT_BUGS,
   REPORT_CLAIMS,
-  reportCheck('opener'),
   reportCheck('references'),
   reportCheck('stop-and-ask'),
   reportCheck('todd-approval'),
@@ -694,13 +735,14 @@ export const PASSED_VERDICT = /^All \d+ checks passed/;
 export function renderChecked(results: CheckResult[]) {
   const failures = results.filter(result => result.status === 'failed').length;
   const pending = results.filter(result => result.status === 'not checked').length;
+  const noun = results.some(result => result.id.startsWith('report-')) ? 'report' : 'card';
   const lines = results.map(({ title, status, details }) => {
     const label = status === 'not checked' ? 'Not checked' : status === 'failed' ? 'Failed' : 'Passed';
     const detail = details.length ? ` ${details.map(sentence).join(' ')}` : '';
     return `- ${label}: ${title}.${detail}`;
   });
   const verdict = failures
-    ? `${failures} of ${results.length} checks failed, so the card is not ready.`
+    ? `${failures} of ${results.length} checks failed, so the ${noun} is not ready.`
     : pending
       ? `All ${results.length - pending} checks passed and ${pending} could not be checked; Todd judges those.`
       : `All ${results.length} checks passed.`;

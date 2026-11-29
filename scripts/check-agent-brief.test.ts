@@ -51,15 +51,13 @@ Todd reads one short section at the end of a draft and knows what still stands b
 
 const BUG_REPORT = `# The checker accepts a pstack bug report
 
-Read .agents/skills/poteto-mode/SKILL.md and follow it.
-
 ## Goal
 
 A reporter hands in a pstack bug report and the checker judges it without asking for a rewrite.
 
 ## Bug: The checker rejects a report with no done-means lines
 
-- **Expected:** The report passes every check and the command exits 0 (measured: \`node scripts/check-agent-brief.ts report.md\`).
+- **Expected:** The report passes every check and the command exits 0.
 - **Observed:** The checker fails \`done-means\` because the report lists no done-means lines (measured: \`node scripts/check-agent-brief.ts report.md\`).
 - **Trigger:** Run the checker on a report with a goal and no done-means heading (measured: \`node scripts/check-agent-brief.ts report.md\`).
 - **Links:** \`docs/plans/path-forward.md\`.
@@ -72,7 +70,30 @@ A reporter hands in a pstack bug report and the checker judges it without asking
 - **Links:** \`scripts/check-agent-brief.ts\`.
 `;
 
+const BUG_LIST_REPORT = `# The checker reads a numbered bug list
+
+## Goal
+
+A reporter writes the bugs as a numbered list under one Bugs heading.
+
+## Bugs
+
+1. **The checker rejects a report with no done-means lines**
+   - **Expected:** The report passes every check and the command exits 0.
+   - **Observed (measured):** The checker fails \`done-means\` because the report lists no done-means lines.
+   - **Trigger (measured):** Run the checker on a report with a goal and no done-means heading.
+   - **Links:** \`docs/plans/path-forward.md\`.
+
+2. **The checker rejects Bug as a heading**
+   - **Expected:** A report whose bugs use numbered items passes the heading rule.
+   - **Observed: (measured)** The checker fails \`headings\` on \`## Bug\` and names no rule for a report.
+   - **Trigger: (inferred)** Run the checker on a report with a \`## Bug\` heading.
+   - **Links:** \`scripts/check-agent-brief.ts\`.
+`;
+
 const REPORT_OBSERVED_TWO = '- **Observed:** The checker fails `headings` on `## Bug` and names no rule for a report (measured: `node scripts/check-agent-brief.ts report.md`).';
+const REPORT_LIST_OBSERVED_TWO = '   - **Observed: (measured)** The checker fails `headings` on `## Bug` and names no rule for a report.';
+const REPORT_OBSERVED_CLAIM = '- **Observed:** The checker fails `done-means` because the report lists no done-means lines (measured: `node scripts/check-agent-brief.ts report.md`).';
 
 const NO_LINK = 'The card sits per `docs/review.md`.';
 const COPIED = 'The draft names each rule it breaks and leaves every passing rule alone.';
@@ -141,10 +162,23 @@ test('the good card under the other done-means heading gives the same results', 
   assert.deepEqual(other.results, one.results);
 });
 
-test('the good bug report passes every report check', async t => {
+test('the good bug report passes every report check without an opener', async t => {
   const { results } = await check(t, BUG_REPORT);
   assert.deepEqual(statuses(results), []);
   assert.deepEqual(results.map(result => result.id), REPORT_CHECKS.map(check => check.id));
+  assert.ok(!REPORT_CHECKS.some(check => check.id === 'opener'));
+});
+
+test('a numbered bug list under one Bugs heading passes every report check', async t => {
+  const { results } = await check(t, BUG_LIST_REPORT);
+  assert.deepEqual(statuses(results), []);
+  assert.deepEqual(results.map(result => result.id), REPORT_CHECKS.map(check => check.id));
+  const draft = parseDraft(BUG_LIST_REPORT);
+  assert.equal(draft.bugs.length, 2);
+  assert.deepEqual(draft.bugs.map(bug => bug.name), [
+    'The checker rejects a report with no done-means lines',
+    'The checker rejects Bug as a heading',
+  ]);
 });
 
 test('a bug report missing one Observed line fails and names that bug', async t => {
@@ -153,12 +187,22 @@ test('a bug report missing one Observed line fails and names that bug', async t 
   const rendered = renderChecked(results);
   assert.match(rendered, /Bug: The checker rejects Bug as a heading/);
   assert.match(rendered, /has no Observed line/);
+  assert.match(rendered, /so the report is not ready/);
+  assert.doesNotMatch(rendered, /\bcard\b/i);
 });
 
-test('a bug report claim without a label fails the claim check', async t => {
-  const { results } = await check(t, edit(BUG_REPORT, '(inferred: the card reader keeps only card headings)', ''));
+test('a numbered bug list missing one Observed line fails and names that bug', async t => {
+  const { results } = await check(t, edit(BUG_LIST_REPORT, REPORT_LIST_OBSERVED_TWO, ''));
+  assert.deepEqual(statuses(results), ['report-bugs']);
+  const rendered = renderChecked(results);
+  assert.match(rendered, /The checker rejects Bug as a heading/);
+  assert.match(rendered, /has no Observed line/);
+});
+
+test('a report Observed line without a label fails the claim check', async t => {
+  const { results } = await check(t, edit(BUG_REPORT, REPORT_OBSERVED_CLAIM, '- **Observed:** The checker fails `done-means` because the report lists no done-means lines.'));
   assert.deepEqual(statuses(results), ['report-claims']);
-  assert.match(renderChecked(results), /Expected line \d+ carries no measured or inferred label/);
+  assert.match(renderChecked(results), /Observed line \d+ carries no measured or inferred label/);
 });
 
 // One planted mistake per check, on the good card, fails that check and no other.
