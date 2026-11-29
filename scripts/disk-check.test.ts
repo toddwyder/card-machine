@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runDailyResourceCheck } from './disk-check.ts';
 import { collectSnapshot } from './check-server-in-use.ts';
 import { evaluateServerState } from './server-in-use.ts';
-
-const SCRATCH = '/home/ubuntu/.local/state/julia-scratch';
 const CARD = 'JUL-999';
 
 function plantSession(dir: string, { ended = false } = {}) {
@@ -267,22 +266,27 @@ test('a machine the check cannot read is reported instead of ending the run with
 });
 
 test('a running Start card keeps its folders, and the card ending clears them', () => {
-  const root = mkdtempSync(join(SCRATCH, 'card-plant-'));
+  const root = mkdtempSync(join(tmpdir(), 'card-plant-'));
   const sessionDir = join(root, CARD);
-  mkdirSync(sessionDir);
+  const folder = { name: 'build', path: join(root, 'build'), diskMb: 12 };
+  mkdirSync(join(sessionDir, '..'), { recursive: true });
+  mkdirSync(sessionDir, { recursive: true });
   try {
     plantSession(sessionDir);
-    const running = evaluateServerState(collectSnapshot({ local: true, sessionDir }));
-    assert.deepEqual(running.activeCards, [CARD]);
-    assert.ok(running.kept.some(item => item.name === root), 'the planted folder is kept while the card runs');
-    assert.equal(running.leftovers.some(item => item.name === root), false, 'nothing under the running card is a leftover');
+    const running = collectSnapshot({ local: true, sessionDir });
+    assert.equal(running.sessionKnown, true);
+    assert.deepEqual(running.activeCards, [CARD], 'the beating record names the card that is running');
+
+    const kept = evaluateServerState({ ...running, scratchEntries: [folder] });
+    assert.equal(kept.leftovers.some(item => item.name === folder.path), false, 'nothing is a leftover under a running card');
+    assert.match(String(kept.kept.find(item => item.name === folder.path)?.usedBy), /A card is running \(JUL-999\)/);
 
     plantSession(sessionDir, { ended: true });
-    const ended = evaluateServerState(collectSnapshot({ local: true, sessionDir }));
-    assert.deepEqual(ended.activeCards, []);
-    const leftover = ended.leftovers.find(item => item.name === root);
-    assert.ok(leftover, 'the same folder is a leftover once the card has ended');
-    assert.equal(leftover?.kind, 'scratch');
+    const ended = collectSnapshot({ local: true, sessionDir });
+    assert.deepEqual(ended.activeCards, [], 'a record with an end time names no running card');
+
+    const cleared = evaluateServerState({ ...ended, scratchEntries: [folder] });
+    assert.equal(cleared.leftovers.find(item => item.name === folder.path)?.kind, 'scratch', 'the same folder is a leftover once the card has ended');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
