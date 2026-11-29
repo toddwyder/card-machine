@@ -340,6 +340,19 @@ export type Report = { title: string; status: StepStatus; playbook: string; step
 
 export type Reports = { reports: Report[]; loose: string[] };
 
+// A report is a session's word about a step, so the item has to be made of that step's words, not
+// merely share some with it: "Walk the dog and verify on the same surface" lands on a step that
+// says verify and the same surface, and it is not a report about that step. Nearly every word of
+// the shorter side has to be in the other, which is true of a step copied in the playbook's own
+// words, and of that text with a note added, but not of a sentence that only borrows a phrase.
+const NAMED_SHARE = 0.8;
+
+function names(itemWords: Set<string>, step: PlaybookStep): boolean {
+  const shorter = Math.min(itemWords.size, step.words.size);
+  if (shorter === 0) return false;
+  return sharedWords(itemWords, step.words) / shorter >= NAMED_SHARE;
+}
+
 export function reportsIn(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS): Reports {
   const owners = wordOwners(playbooks);
   const reports: Report[] = [];
@@ -351,7 +364,7 @@ export function reportsIn(tasks: Task[] | null | undefined, playbooks: Playbook[
     const matches = itemWords.size < MATCH_WORDS
       ? thinMatches(itemWords, playbooks, owners)
       : bestSteps(itemWords, playbooks);
-    const landed = matches.filter(match => match.step);
+    const landed = matches.filter(match => match.step && names(itemWords, match.step));
     if (landed.length === 0) {
       loose.push(title);
       return;

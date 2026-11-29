@@ -145,6 +145,18 @@ test('a declared playbook draws only its own steps, never the words the session 
   assert.deepEqual(stepsOutsideThePlaybook(tasks, 'autopilot-full'), tasks.map(task => task.content));
 });
 
+test('an item that borrows a step\'s words is not a report about that step', () => {
+  // The first verifier's finding: "Walk the dog and verify on the same surface" carries all three
+  // words of bug-fix's fourth step's first sentence, and it says nothing about that step. It must
+  // not colour the step's status, and it must not count as inside the playbook.
+  const borrowed = { id: 'b', content: 'Walk the dog and verify on the same surface', status: 'completed' };
+  const steps = runSteps([borrowed], playbooks, 'bug-fix');
+  assert.equal(steps.stage, 'Bug fix');
+  assert.equal(steps.list.filter(entry => entry.status === 'completed').length, 0);
+  assert.deepEqual(reportsIn([borrowed]).reports, []);
+  assert.deepEqual(stepsOutsideThePlaybook([borrowed], 'bug-fix'), [borrowed.content]);
+});
+
 test('the steps a session never reported are not steps, even in a declared playbook', () => {
   // JUL-426's bug, in one call: a session copied Autopilot-full's steps, then replaced them with
   // work of its own. The screen showed those borrowed words as Autopilot-full's steps, 2 of 2.
