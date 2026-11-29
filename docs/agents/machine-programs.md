@@ -10,5 +10,5 @@ of any size, not only a change to the sentence beside it.
 | Program | What it does | sha256 |
 | --- | --- | --- |
 | `scripts/julia-agents.mjs` | Runs a machine command with the Julia keys it needs. | `b0e522f94f3c02926ddc6542e60b16f8e117dcac5509a84148b141c39dc985f6` |
-| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `0c8630fd302eb222da9761f099dec75902fcf3b0ca45fa1cf6eabfecd4128d39` |
+| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `6fae1a1b845db40c676e824d2bce84c6255b8bc445f1582a144e7355ac4d8cb4` |
 | `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `030556c249b70af1e083baca68bf00ffc560869adbb85b1cbbe6210a3514b4f6` |

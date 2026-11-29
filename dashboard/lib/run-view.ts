@@ -75,7 +75,7 @@ export type SessionRecord = {
   tokens?: unknown;
   tasks?: Task[] | null;
   playbook?: string | null;
-  failure?: { check?: unknown } | null;
+  failure?: { check?: unknown; detail?: unknown } | null;
 };
 
 export type Run = {
@@ -461,7 +461,7 @@ function tokensPerMinute(tokens: number, runMs: number): number {
 type WarningArgs = {
   state: string | null;
   steps: { current: Step | null };
-  failure?: { check?: unknown } | null;
+  failure?: { check?: unknown; detail?: unknown } | null;
   tokens?: number;
   runMs?: number;
   idleMs?: number | null;
@@ -471,21 +471,22 @@ type WarningArgs = {
 
 function deriveWarnings({ state, steps, failure = null, tokens = 0, runMs = 0, idleMs, subscriptions, settings }: WarningArgs): Warning[] {
   const warnings: Warning[] = [];
+  // A failure can carry the reason itself, read back from the dead process's journal. It is
+  // appended rather than replacing the sentence, so the state still says what happened.
+  const detail = String(failure?.detail ?? '').trim();
   if (state === 'stopped') {
     const check = String(failure?.check ?? '').trim();
-    warnings.push({
-      kind: 'stopped',
-      title: WARNING_TITLES.stopped,
-      text: check
-        ? `The run stopped at “${check}”.`
-        : steps.current ? `The run stopped at “${steps.current.short}”.` : 'The run stopped before it finished.',
-    });
+    const stopped = check
+      ? `The run stopped at “${check}”.`
+      : steps.current ? `The run stopped at “${steps.current.short}”.` : 'The run stopped before it finished.';
+    warnings.push({ kind: 'stopped', title: WARNING_TITLES.stopped, text: detail ? `${stopped} ${detail}` : stopped });
   }
   if (state === 'ended_unknown') {
+    const ended = 'The run ended without saying whether it finished or stopped.';
     warnings.push({
       kind: 'ended_unknown',
       title: WARNING_TITLES.ended_unknown,
-      text: 'The run ended without saying whether it finished or stopped.',
+      text: detail ? `${ended} ${detail}` : ended,
     });
   }
   if (state === 'stuck') {
