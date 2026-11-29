@@ -17,7 +17,7 @@ calling the start function: a card begins only when Todd presses Start.
 
 ## Timeline
 
-All times UTC, from `scripts/watch-run.mjs` polling `GET /control/api/run-view` every three seconds and
+All times UTC, from `scripts/watch-run.ts` polling `GET /control/api/run-view` every three seconds and
 from the watcher's screenshots.
 
 | Time | What the page said |
@@ -59,11 +59,11 @@ shots: 23 in ~/.local/state/julia-scratch/verify-session-live/shots
 
 ## Every call's model
 
-`scripts/call-models.mjs` reads the session's own trace, `observability.duckdb`, and walks each call's
+`scripts/call-models.ts` reads the session's own trace, `observability.duckdb`, and walks each call's
 parents to the agent that made it:
 
 ```
-$ node .agents/skills/verify-card-machine/scripts/call-models.mjs \
+$ node .agents/skills/verify-card-machine/scripts/call-models.ts \
     ~/.local/state/julia-scratch/verify-session-live/session
   26  commandcode.chat/deepseek/deepseek-v4.1-flash
   26  calls in .../session/observability.duckdb
@@ -81,7 +81,7 @@ record in `run-view-real-run.md` could not show.
    does not use.
 3. Put a scratch card in the Ready state whose description asks only for a to-do list, and cancel it as
    soon as Start is accepted.
-4. Press its Start in a browser, and run `scripts/watch-run.mjs --base <that server>` before pressing so
+4. Press its Start in a browser, and run `scripts/watch-run.ts --base <that server>` before pressing so
    the idle screen is the first frame.
 5. Restart the spare server mid-run and confirm `REACHABLE AGAIN same run` with the same `startedAt`.
-6. Run `scripts/call-models.mjs <session dir>` at the end.
+6. Run `scripts/call-models.ts <session dir>` at the end.

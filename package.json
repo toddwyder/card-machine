@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint:framework": "eslint machine/flow --max-warnings 0",
+    "lint:framework": "oxlint --config .oxlintrc.json machine/flow",
     "guard:flow": "npm run lint:framework && depcruise --config .dependency-cruiser.mjs machine/flow machine/flow/run.mjs",
     "guard:boundaries": "depcruise --config .dependency-cruiser.mjs machine src/mastra",
+    "check:types": "tsc --noEmit",
+    "check:language": "node scripts/check-language-rule.ts",
     "test:mutation": "stryker run stryker.config.mjs",
     "test:mutation:changed": "node scripts/mutation-changed.mjs",
     "check:programs": "node scripts/machine-programs.mjs --check",
@@ -29,7 +31,6 @@
     "@duckdb/node-api": "1.5.2-r.2",
     "@e2e-dev/core": "^0.24.0",
     "@e2e-dev/web": "^0.16.1",
-    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
     "@firebase/rules-unit-testing": "6.0.0",
     "@mastra/code-sdk": "1.20.0",
     "@mastra/core": "1.85.0",
@@ -41,11 +42,13 @@
     "@playwright/test": "1.65.1",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/tap-runner": "10.1.1",
+    "@types/node": "24.10.1",
     "dependency-cruiser": "18.8.0",
     "e2e": "^0.24.0",
-    "eslint": "10.15.0",
     "firebase-tools": "15.37.0",
     "mastra": "1.38.0",
+    "oxlint": "1.95.0",
+    "typescript": "5.9.3",
     "zod": "4.6.7"
   }
 }

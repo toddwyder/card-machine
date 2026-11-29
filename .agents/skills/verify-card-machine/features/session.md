@@ -18,7 +18,7 @@ Open `/control/`, press Start on a Ready card, stay on the page. Live runs local
 
 ## Driving it with e2e
 
-- Test file: `tests/session.e2e.ts` (scripted lane), `scripts/watch-run.mjs` (live lane)
+- Test file: `tests/session.e2e.ts` (scripted lane), `scripts/watch-run.ts` (live lane)
 - Key landmarks and locators:
   - `screen.getByRole('button', { name: 'Start', exact: true })`, one per Ready card, none while a run is live
   - `screen.getByRole('region', { name: 'The running card' })`
@@ -43,5 +43,5 @@ restart-window|web|skeptic|Verify the Run view after a mission control restart s
 - Start reaches real Linear and real `systemd-run`. Keys come from `node scripts/julia-agents.mjs -- <command>`; Linear is reached with a short-lived token, there is no long-lived key.
 - A restart only reads as survival while the record beats: `readCardSession()` treats a record with no `endedAt` and no heartbeat for 30s as `ended_unknown`. The fixture's heartbeats are static, so a scripted restart proof needs a stand-in rewriting `heartbeatAt` every 2s.
 - `npx next start` takes tens of seconds to come back; start with `node node_modules/next/dist/bin/next start` and give a restart proof at least a minute of watching.
-- A live session's trace runs to gigabytes; read it with filtered queries (`scripts/call-models.mjs`) rather than loading spans.
+- A live session's trace runs to gigabytes; read it with filtered queries (`scripts/call-models.ts`) rather than loading spans.
 - Model spans carry no agent id. The agent comes from walking parents to the nearest `agent_run` span.

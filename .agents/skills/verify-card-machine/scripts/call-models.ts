@@ -6,15 +6,19 @@
 // that file back and prints which model answered each call, and which agent made
 // it. Queries are filtered in SQL: a long session's trace runs to gigabytes.
 //
-// Usage: node .agents/skills/verify-card-machine/scripts/call-models.mjs <session dir | trace file> [--each]
+// Usage: node .agents/skills/verify-card-machine/scripts/call-models.ts <session dir | trace file> [--each]
 
 import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+type Row = Record<string, unknown>;
+type Call = { at: number; agent: string; model: string };
+
 const [target, ...flags] = process.argv.slice(2);
 if (!target) {
-  console.error('usage: call-models.mjs <session dir | trace file> [--each]');
+  console.error('usage: call-models.ts <session dir | trace file> [--each]');
   process.exit(2);
 }
 
@@ -27,16 +31,24 @@ try {
 }
 const file = stats.isDirectory() ? join(target, 'observability.duckdb') : target;
 
-const { createRequire } = await import('node:module');
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
-const { DuckDBInstance } = createRequire(join(repo, 'package.json'))('@duckdb/node-api');
+const { DuckDBInstance } = createRequire(join(repo, 'package.json'))('@duckdb/node-api') as {
+  DuckDBInstance: { create(path: string, options: Row): Promise<{ connect(): Promise<Connection> }> };
+};
+
+type Connection = {
+  runAndReadAll(sql: string): Promise<{ getRowObjectsJS(): Row[] }>;
+  closeSync?: () => void;
+};
+
+type Instance = { closeSync?: () => void; connect(): Promise<Connection> };
 
 // The session may still be writing, and DuckDB allows one writer: retry while locked.
-async function query(sql, { attempts = 10, waitMs = 500 } = {}) {
-  let lastError;
+async function query(sql: string, { attempts = 10, waitMs = 500 }: { attempts?: number; waitMs?: number } = {}): Promise<Row[]> {
+  let lastError: unknown;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const instance = await DuckDBInstance.create(file, { access_mode: 'READ_ONLY' });
+      const instance = (await DuckDBInstance.create(file, { access_mode: 'READ_ONLY' })) as Instance;
       const connection = await instance.connect();
       const result = await connection.runAndReadAll(sql);
       const rows = result.getRowObjectsJS();
@@ -45,27 +57,28 @@ async function query(sql, { attempts = 10, waitMs = 500 } = {}) {
       return rows;
     } catch (error) {
       lastError = error;
-      if (!/lock|No such file/i.test(String(error?.message))) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/lock|No such file/i.test(message)) throw error;
       await new Promise(resolve => setTimeout(resolve, waitMs));
     }
   }
   throw lastError;
 }
 
-function attributes(raw) {
+function attributes(raw: unknown): Row {
   try {
-    const values = JSON.parse(raw ?? '{}');
-    return values && typeof values === 'object' ? values : {};
+    const values = JSON.parse(typeof raw === 'string' ? raw : '{}') as unknown;
+    return values && typeof values === 'object' ? (values as Row) : {};
   } catch {
     return {};
   }
 }
 
-function agentName(row) {
+function agentName(row: Row): string {
   const values = attributes(row.attributes);
   const chosen = [values.agentId, values.entityId, row.name].find(value => typeof value === 'string' && value) ?? '';
-  const named = /agent run: '(.+)'/.exec(chosen);
-  return named ? named[1] : chosen;
+  const named = /agent run: '(.+)'/.exec(String(chosen));
+  return named ? String(named[1]) : String(chosen);
 }
 
 const calls = await query(
@@ -87,7 +100,7 @@ const agents = new Map(
     .map(row => [String(row.spanId), agentName(row)]),
 );
 
-function agentOf(call) {
+function agentOf(call: Row): string {
   let parent = parents.get(String(call.parentSpanId));
   for (let hop = 0; parent && hop < 10; hop++) {
     if (parent.spanType === 'agent_run') return agents.get(String(parent.spanId)) ?? '';
@@ -96,16 +109,16 @@ function agentOf(call) {
   return '';
 }
 
-const rows = calls.map(call => {
+const rows: Call[] = calls.map(call => {
   const values = attributes(call.attributes);
   return {
-    at: Number(call.timestamp) || call.timestamp,
+    at: Number(call.timestamp),
     agent: agentOf(call),
-    model: `${values.provider ?? 'unknown'}/${values.model ?? 'unknown'}`,
+    model: `${String(values.provider ?? 'unknown')}/${String(values.model ?? 'unknown')}`,
   };
 });
 
-const counts = new Map();
+const counts = new Map<string, number>();
 for (const call of rows) counts.set(call.model, (counts.get(call.model) ?? 0) + 1);
 for (const [model, count] of [...counts].sort((a, b) => b[1] - a[1])) {
   console.log(`${String(count).padStart(4)}  ${model}`);

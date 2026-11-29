@@ -42,7 +42,7 @@ Live, over an `e2e mcp` server: `open_session`, then `observe`, the verbs, and `
 When driving a session in the scripted lane, move the record under the open page:
 
 - `prepare({ scene })` sets a whole scene (`running`, `shipping`, `no-todo`, `stuck`, `burning`, `finished`, `stopped`, `ended-unknown`, `idle`, `empty`, `unreadable`; readings `normal`, `low`, `stale`).
-- `recordSteps(playbook, statuses)` rewrites the to-do list to that playbook's steps with those statuses, atomically (`state.db.next`, then rename) and refreshes the heartbeat, so the page keeps reading one live run.
+- `tests/session.e2e.ts` carries its own `recordSteps(playbook, statuses)` for this: it rewrites the to-do list to that playbook's steps with those statuses, atomically (`state.db.next`, then rename), and refreshes the heartbeat, so the page keeps reading one live run.
 - `recordSpend(tokens)` rewrites the token count and heartbeat.
 
 The page polls `/control/api/run-view` every 2s, so wait for the change rather than asserting at once. Assert what the screen says against the API's own numbers, and keep the same `startedAt` across reads to prove it is one run, not a new one.
@@ -57,13 +57,15 @@ Every run writes `.e2e/report.json`. Passing `--trace on` writes `.e2e/results/<
 
 For the live lane:
 
-- `node .agents/skills/verify-card-machine/scripts/watch-run.mjs --base http://127.0.0.1:4316` polls the API, prints a line when the stage, step, or tokens change, screenshots each change into `--out`, and prints `UNREACHABLE` then `REACHABLE AGAIN same run` across a restart, ending with `outages: N (survived: yes, same run)`.
-- A restart only reads as survival while the record beats. The fixture's heartbeats are static, so a scripted restart proof needs a beating record (rewrite `heartbeatAt` every 2s from a stand-in) or a real session; without one the page correctly reads the run as ended.
+- `node .agents/skills/verify-card-machine/scripts/watch-run.ts --base http://127.0.0.1:4316 --session <session dir>` reads the Run view API and the session's own `state.db` on every tick, prints a line when the card, stage, step or tokens change, and prints `MISMATCH` with both sides (exit 1, `verdict: failed`) when the stage or step on screen is not the one the session's to-do list produces at that instant. It compares only after two session reads agree, so a list moving under the read cannot fake a failure, and it ends with `comparisons: N (agree …, disagree …)`.
+- It prints `UNREACHABLE` then `REACHABLE AGAIN same run` across a restart, ending with `outages: N (survived: yes, same run)`.
+- Screenshots are opt-in. `--shots --out <dir>` saves one frame per distinct mismatch as the proof a reviewer must see; with no `--shots` the watch launches no browser and ends `shots: none`. `--break-stage <stage>` is proof-only: it makes the watch read a stage that is not on screen, so the failing path can be shown without breaking the app.
+- A restart or a scripted session only reads as live while the record beats. The fixture writes one heartbeat, so run the watch within 30s of `prepare(...)`; past that it prints `NO SESSION` and waits rather than failing, and a scripted restart proof needs a beating record (rewrite `heartbeatAt` every 2s) or a real session.
 
 Proof standards:
 - Drive the built app (`next start`) at `/control/`, never `next dev` and never test-only endpoints for UI state.
 - Capture both the action and the resulting state (pressing Start, then the stage and step the run reached; moving the to-do list, then the new stage heading and marker).
-- Verify a live run's side effects in its own files (`run.json` for status, tokens, heartbeat; `state.db` for the task list) and the per-call models from its trace, as `scripts/call-models.mjs` does.
+- Verify a live run's side effects in its own files (`run.json` for status, tokens, heartbeat; `state.db` for the task list) and the per-call models from its trace, as `scripts/call-models.ts` does.
 - Subscription readings on the server are checked against `node dashboard/scripts/quota-live-check.mjs`; a failed reading must render `Reading failed, unknown`.
 
 ## Bug bash
@@ -77,6 +79,6 @@ The runner stops the `start-server.mjs` process it started, and `close_session` 
 ## Helpers
 
 - `node dashboard/scripts/quota-live-check.mjs` prints each subscription's raw provider response beside the server reader's output (numbers and status only, no secrets).
-- `dashboard/tests/flow-fixture.mjs` exports `prepare({ scene, readings })`, `recordSteps(playbook, statuses)`, `recordSpend(tokens)`, `NOW`, and the fixture file paths. It derives step text from `readPlaybooks()` in `dashboard/lib/run-view.mjs`, so it never copies playbook wording.
-- `.agents/skills/verify-card-machine/scripts/call-models.mjs <session dir | trace file> [--each]` prints the count of finished model calls per `provider/model` and each call's time and agent, reading `observability.duckdb` directly (a long session's trace runs to gigabytes). Exits 1 when there is no finished call.
-- `.agents/skills/verify-card-machine/scripts/watch-run.mjs` watches a run through the API and screenshots each change (flags `--out`, `--every`, `--for`, `--no-shots`), for the live lane and for restart proofs.
+- `dashboard/tests/flow-fixture.mjs` exports `prepare({ scene, readings })`, `recordSpend(tokens)`, `NOW`, and the fixture file paths. It derives step text from `readPlaybooks()` in `dashboard/lib/run-view.mjs`, so it never copies playbook wording.
+- `.agents/skills/verify-card-machine/scripts/call-models.ts <session dir | trace file> [--each]` prints the count of finished model calls per `provider/model` and each call's time and agent, reading `observability.duckdb` directly (a long session's trace runs to gigabytes). Exits 1 when there is no finished call.
+- `.agents/skills/verify-card-machine/scripts/watch-run.ts` checks the Run view against the session's to-do list, failing on a disagreement (flags `--base`, `--session`, `--out`, `--every`, `--for`, `--shots`, `--break-stage`), for the live lane and for restart proofs.
