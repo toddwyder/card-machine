@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { buildCleanScript } from './check-server-in-use.ts';
 import { IN_USE_SPEC, evaluateServerState, formatDryRun, formatReport } from './server-in-use.ts';
+
+const USER_UNIT_DIR = join(homedir(), '.config', 'systemd', 'user');
 
 function cleanSnapshot(overrides = {}) {
   return {
@@ -55,7 +59,7 @@ function withOldSetupUnit() {
     ],
     unitFiles: {
       'julia-old-address.service': {
-        file: '/home/ubuntu/.config/systemd/user/julia-old-address.service',
+        file: join(USER_UNIT_DIR, 'julia-old-address.service'),
         WorkingDirectory: '/home/ubuntu/julia-dashboard',
         ExecStart: '/usr/bin/node server.js',
       },
@@ -559,7 +563,7 @@ test('a drop-in that points at the old setup makes its unit a leftover, and the 
     ],
     unitFiles: {
       'julia-old-address.service': {
-        file: '/home/ubuntu/.config/systemd/user/julia-old-address.service',
+        file: join(USER_UNIT_DIR, 'julia-old-address.service'),
         ExecStart: '/usr/bin/node /home/ubuntu/card-machine/scripts/x.mjs',
         WorkingDirectory: '/home/ubuntu/julia-dashboard',
       },
@@ -568,9 +572,9 @@ test('a drop-in that points at the old setup makes its unit a leftover, and the 
 
   const leftover = result.leftovers.find(item => item.kind === 'old-setup-unit');
   assert.ok(leftover, JSON.stringify(result.leftovers));
-  assert.equal(leftover.file, '/home/ubuntu/.config/systemd/user/julia-old-address.service');
+  assert.equal(leftover.file, join(USER_UNIT_DIR, 'julia-old-address.service'));
   const script = buildCleanScript(result);
-  assert.match(script, /rm -f '\/home\/ubuntu\/\.config\/systemd\/user\/julia-old-address\.service'/);
+  assert.ok(script.includes(`rm -f '${join(USER_UNIT_DIR, 'julia-old-address.service')}'`), script);
 });
 
 test('a unit a running card started is kept, and stopped once no card runs', () => {
@@ -603,7 +607,7 @@ test('a unit that runs from the old setup is still stopped while no card runs', 
     ],
     unitFiles: {
       'julia-old-address.service': {
-        file: '/home/ubuntu/.config/systemd/user/julia-old-address.service',
+        file: join(USER_UNIT_DIR, 'julia-old-address.service'),
         ExecStart: '/usr/bin/node /home/ubuntu/julia-dashboard/server.js',
       },
     },
@@ -620,7 +624,7 @@ test('a unit whose drop-in writes the old path in quotes still counts as the old
     ],
     unitFiles: {
       'julia-old-address.service': {
-        file: '/home/ubuntu/.config/systemd/user/julia-old-address.service',
+        file: join(USER_UNIT_DIR, 'julia-old-address.service'),
         WorkingDirectory: '"/home/ubuntu/julia-dashboard"',
       },
     },
@@ -781,8 +785,8 @@ test('a unit file in this account folder is removed without sudo', () => {
   }));
 
   const script = buildCleanScript(result);
-  assert.match(script, /(?<!sudo -n )rm -f '\/home\/ubuntu\/\.config\/systemd\/user\/julia-old-address\.service'/);
-  assert.doesNotMatch(script, /sudo -n rm -f '\/home\/ubuntu\/\.config/);
+  assert.ok(script.includes(`rm -f '${join(USER_UNIT_DIR, 'julia-old-address.service')}'`), script);
+  assert.ok(!script.includes(`sudo -n rm -f '${USER_UNIT_DIR}/`), script);
 });
 
 test('a unit whose file the scan could not find is removed from this account folder', () => {
@@ -793,7 +797,7 @@ test('a unit whose file the scan could not find is removed from this account fol
   });
 
   assert.match(script, /systemctl --user disable --now 'julia-no-file\.service'/);
-  assert.match(script, /(?<!sudo -n )rm -f '\/home\/ubuntu\/\.config\/systemd\/user\/julia-no-file\.service'/);
+  assert.ok(script.includes(`rm -f '${join(USER_UNIT_DIR, 'julia-no-file.service')}'`), script);
 });
 
 test('a system unit named as in use is not removed through its user twin', () => {
