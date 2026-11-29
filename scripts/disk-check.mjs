@@ -1,34 +1,25 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { statfsSync } from 'node:fs';
+import { readFileSync, statfsSync } from 'node:fs';
+import { freemem } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.js';
-import { DEFAULT_MIN_FREE_MEMORY_MB, readAvailableMemoryMb } from '../machine/flow/resources.mjs';
 import { cleanLeftovers, collectSnapshot } from './check-server-in-use.mjs';
 import { DEFAULT_TARGET_GB, reclaimDisk } from './disk-reclaim.mjs';
 import { evaluateServerState } from './server-in-use.mjs';
 
-export function wakeStudio({ waitMs = 30_000, sleep = ms => execFileSync('sleep', [String(ms / 1000)]) } = {}) {
-  const studioUrl = (process.env.FLOW_STUDIO_URL ?? 'http://127.0.0.1:4112').replace(/\/$/, '');
-  const answers = () => {
-    try {
-      execFileSync('curl', ['-sf', '--max-time', '3', `${studioUrl}/api/workflows/card-path/runs`], { stdio: 'ignore' });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (answers()) return true;
+export const DEFAULT_MIN_FREE_MEMORY_MB = 1024;
+
+// Available memory is what a card can still allocate, not what is free: the kernel keeps a lot of
+// memory in cache that it gives back under pressure, so MemAvailable is the number that matters.
+export function readAvailableMemoryMb() {
   try {
-    execFileSync('systemctl', ['--user', 'start', 'card-machine-studio.service'], { stdio: 'ignore' });
+    const match = readFileSync('/proc/meminfo', 'utf8').match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+    if (match) return Math.round(Number(match[1]) / 1024);
   } catch {
-    return false;
+    // A machine without /proc/meminfo falls back to the total free pages.
   }
-  for (let waited = 0; waited < waitMs; waited += 1000) {
-    if (answers()) return true;
-    sleep(1000);
-  }
-  return answers();
+  return Math.round(freemem() / (1024 * 1024));
 }
 
 function largestFolders() {
@@ -58,7 +49,6 @@ function largestFolders() {
 export async function runDailyResourceCheck({
   env = process.env,
   collect = () => collectSnapshot({ local: true }),
-  wake = () => wakeStudio(),
   clean = evaluation => cleanLeftovers(evaluation, { local: true }),
   reclaim = options => reclaimDisk(options),
   statfs = () => statfsSync('/'),
@@ -85,23 +75,21 @@ export async function runDailyResourceCheck({
       return collect();
     } catch (error) {
       return {
-        studioReachable: false,
-        studioError: `the server check could not read the machine (${error.message ?? error})`,
+        sessionKnown: false,
+        sessionError: `the server check could not read the machine (${error.message ?? error})`,
         activeCards: [],
         runs: [],
       };
     }
   };
 
-  let snapshot = safeCollect();
-  if (snapshot.studioReachable === false && wake()) snapshot = safeCollect();
-  let before = evaluateServerState(snapshot);
-  if (before.leftovers.length > 0 && before.studioReachable) {
-    // Ask Studio again the moment before deleting: a card may have started since the first answer.
+  let before = evaluateServerState(safeCollect());
+  if (before.leftovers.length > 0 && before.sessionKnown) {
+    // Ask the session record again the moment before deleting: a card may have started since the first read.
     const again = evaluateServerState(safeCollect());
     const cardStarted = again.activeCards.some(card => !before.activeCards.includes(card));
-    // Studio going silent, or a card starting, makes the second answer the one to trust.
-    if (cardStarted || again.studioReachable === false) before = again;
+    // An unreadable record, or a card starting, makes the second answer the one to trust.
+    if (cardStarted || again.sessionKnown === false) before = again;
   }
   if (before.leftovers.length > 0) {
     try {
@@ -112,11 +100,11 @@ export async function runDailyResourceCheck({
   }
   // Reclaim is the step that removes caches, images and scratch space, so it acts on an answer taken
   // after the cleanup rather than one taken before it.
-  const after = before.studioReachable === false ? before : evaluateServerState(safeCollect());
+  const after = before.sessionKnown === false ? before : evaluateServerState(safeCollect());
 
-  // A running card's build is using the caches, images and scratch space, and a silent Studio cannot say
-  // whether one is running, so reclaim waits for a quiet, answering server.
-  const quiet = after.studioReachable !== false && after.activeCards.length === 0;
+  // A running card's build is using the caches, images and scratch space, and an unreadable session
+  // record cannot say whether one is running, so reclaim waits for a quiet, readable server.
+  const quiet = after.sessionKnown !== false && after.activeCards.length === 0;
   const reclaimed = quiet ? reclaim({ targetGb, statfs }) : { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
   const reclaimedMb = Math.round((reclaimed.freeAfterBytes - reclaimed.freeBeforeBytes) / 1_000_000);
 
@@ -135,8 +123,8 @@ export async function runDailyResourceCheck({
     problems.push(`Disk: ${usedPercent}% used, ${gb(freeBytes)} GB available on / (threshold: ${thresholdGb} GB, target ${targetGb} GB).`);
     if (quiet) {
       problems.push(`Disk reclaim freed ${reclaimedMb} MB (target ${targetGb} GB): ${reclaimed.steps.filter(step => step.ran).map(step => `${step.id} ${step.freedMb} MB`).join(', ') || 'no steps ran'}.`);
-    } else if (after.studioReachable === false) {
-      problems.push('Disk reclaim waited: Studio did not answer, so no build was assumed idle.');
+    } else if (after.sessionKnown === false) {
+      problems.push('Disk reclaim waited: the session record could not be read, so no build was assumed idle.');
     } else {
       problems.push(`Disk reclaim waited: a card is running (${after.activeCards.join(', ')}) and its build is using the machine.`);
     }
@@ -144,8 +132,8 @@ export async function runDailyResourceCheck({
   if (memoryShort) {
     problems.push(`Memory: ${availableMemoryMb} MB available (threshold: ${minMemoryMb} MB).`);
   }
-  if (after.studioReachable === false) {
-    problems.push(`Studio unreachable (${after.studioError ?? 'unknown error'}); active cards could not be verified.`);
+  if (after.sessionKnown === false) {
+    problems.push(`Session record unreadable (${after.sessionError ?? 'unknown error'}); active cards could not be verified.`);
   }
   if (before.cleanupError) {
     problems.push(`Cleanup stopped early (${before.cleanupError}); leftovers may remain.`);

@@ -5,8 +5,8 @@
 //   node scripts/check-agent-brief.mjs <draft.md> [--root <project dir>]
 //
 // The draft's first line is the Linear title and the rest is the card's description. Headings, the
-// done-means lines and the Checked section all come from the card reader in machine/flow/task.mjs,
-// so this script keeps no copy of a heading name.
+// done-means lines and the Checked section all come from the table below, so this script keeps no
+// copy of a heading name.
 //
 // Whether a proof really shows its line true is Todd's call at approval and the fresh review's, not
 // this script's. The script reads wording and structure only.
@@ -15,8 +15,6 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-import { CARD_PARTS, CHECKED_HEADING, withoutChecked } from '../machine/flow/task.mjs';
 
 const HEADING_LINE = /^(#{1,6})[ \t]+(.+?)[ \t]*$/;
 const TITLE_LINE = /^#[ \t]+(.+?)[ \t]*$/;
@@ -88,7 +86,28 @@ const POINTER = /(?:`[^`]+`|\[[^\]]+\]\([^)]+\))(?:\s*\(`[^`]+`\))?[\s.;:,]*$/;
 
 const normalizedName = text => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-// The heading names come from the card reader; this script only maps a name to its part.
+// A card's headings, and the names each one answers to. A card may use any of them.
+export const CHECKED_HEADING = 'Checked';
+const CARD_PARTS = [
+  ['Goal', ['goal', 'outcome']],
+  ['Done check', ['acceptance criteria', 'criteria', 'done means', 'done check']],
+  ['Proof', ['proof', 'uat steps']],
+  ['What is already known', ['what we know', 'what this is', 'context', 'read first', 'before this card starts']],
+  ['Constraints', ['constraints', 'out of scope']],
+].map(([label, names]) => [label, [normalizedName(label), ...names]]);
+
+const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*$/gm;
+
+// The Checked section and everything after it, with the blank lines before it. Text without one
+// comes back character for character.
+export function withoutChecked(text) {
+  const source = String(text ?? '');
+  const heading = [...source.matchAll(HEADING)].find(match => normalizedName(match[2]) === CHECKED_NAME);
+  if (!heading) return source;
+  return source.slice(0, heading.index).replace(/\s+$/, '');
+}
+
+// The heading names come from the table above; this script only maps a name to its part.
 const PART_OF_NAME = new Map(CARD_PARTS.flatMap(([label, names]) => [label, ...names].map(name => [normalizedName(name), label])));
 const KEPT_LABELS = CARD_PARTS.map(([label]) => label).join(', ');
 const CHECKED_NAME = normalizedName(CHECKED_HEADING);

@@ -1,10 +1,10 @@
 import { fileIsHeld } from './disk-reclaim.mjs';
 
+// Where a card's folders and processes are listed. Start writes a session record for the card it
+// launches, and these checks read that record instead of asking any service what is running.
 export const IN_USE_SPEC = {
   userUnits: new Map([
-    ['card-machine-studio.service', 'Card Machine Mastra Studio on :4112, which hosts the Run view'],
     ['card-machine-run-view.service', 'The Run view Todd opens at /control over Tailscale, on :4314'],
-    ['card-machine-self-studio.service', 'Card Machine Studio started by the self-studio wrapper'],
     ['memory-watch.service', 'Server memory and cgroup recorder that the run start reads'],
     ['datasette-viewer.service', 'Datasette read-only viewer on :8801 opened by Todd'],
     ['julia-disk-check.timer', 'Daily server resource check alerting Todd on JUL-276'],
@@ -28,8 +28,8 @@ export const IN_USE_SPEC = {
     ['tailscaled.service', 'Tailscale network daemon'],
   ]),
   checkouts: new Map([
-    ['/home/ubuntu/card-machine', 'card-machine-studio.service FLOW_REPO, julia-disk-check.service and the operator checkout'],
-    ['/home/ubuntu/card-machine-project', 'card-machine-studio.service FLOW_PROJECT_REPO, the target project checkout runs copy'],
+    ['/home/ubuntu/card-machine', 'The checkout operator and card sessions work in; julia-disk-check.service runs from here'],
+    ['/home/ubuntu/card-machine-project', 'The target project checkout a card copies'],
     ['/home/ubuntu/julia-flow-repo', 'Checkout the skill-update and update-report units run from (JUL-412, JUL-413)'],
     ['/home/ubuntu/julia-dashboard', 'Dashboard folder kept for JUL-410'],
     ['/home/ubuntu/julia-mastra', 'Parent repository for the julia-dashboard worktree'],
@@ -38,19 +38,6 @@ export const IN_USE_SPEC = {
     ['cards', 'Container for active card worktrees (empty when no card is running)'],
     ['com.agilebits.op.1000', '1Password CLI daemon runtime socket for active services'],
     ['node-compile-cache', 'Node.js compile cache used by active services'],
-  ]),
-  flowStudioFixed: new Map([
-    ['state.db', 'Studio workflow state database'],
-    ['state.db-wal', 'Studio workflow state WAL'],
-    ['state.db-shm', 'Studio workflow state SHM'],
-    ['trace.duckdb', 'Studio observability trace database'],
-    ['trace.duckdb.wal', 'Studio observability trace WAL'],
-    ['trace.duckdb.tmp', 'Studio observability trace temp dir'],
-    ['build', 'Studio scratch subfolder'],
-    ['landing', 'Studio scratch subfolder'],
-    ['reports', 'Studio scratch subfolder'],
-    ['retro', 'Studio scratch subfolder'],
-    ['interrupted', 'Studio heartbeat that tells a restart which run is still going'],
   ]),
   mastracodeFixed: new Map([
     ['mastra.db', 'Datasette read-only viewer database (datasette-viewer.service)'],
@@ -93,10 +80,10 @@ function classifyProcess(proc, activeCards) {
     return { allowed: true, usedBy: 'Part of a terminal session a person is using' };
   }
   if (/\bop daemon\b/.test(cmd) && proc.inUseOpDaemon) {
-    return { allowed: true, usedBy: '1Password daemon for active Studio/dashboard services' };
+    return { allowed: true, usedBy: '1Password daemon for active dashboard services' };
   }
   if (activeCards.length > 0 && activeCards.some(card => cmd.includes(card))) {
-    return { allowed: true, usedBy: `Active Studio card (${activeCards.join(', ')})` };
+    return { allowed: true, usedBy: `Active card (${activeCards.join(', ')})` };
   }
   return { allowed: false, usedBy: null };
 }
@@ -137,8 +124,8 @@ export function oldSetupUnits(snapshot) {
 // A card's folder is named after the card, cleaned the way the copy step cleans it.
 const cardFolderNames = card => [String(card), String(card).replace(/[^\w.-]+/g, '-')];
 
-// A folder belongs to a finished run when its name is a card Studio says is over. Guessing from the
-// shape of a name caught folders a running build made, such as NODE-22 or PG-16.
+// A folder belongs to a finished run when its name is a card this machine says is over. Guessing from
+// the shape of a name caught folders a running build made, such as NODE-22 or PG-16.
 const endedFolderNames = snapshot => new Set((snapshot.runs ?? [])
   .filter(run => run.ended && run.card)
   .flatMap(run => cardFolderNames(run.card)));
@@ -151,9 +138,10 @@ const pathMentionsCard = (path, cards) => {
 };
 
 export function evaluateServerState(snapshot) {
-  // Only an answer from Studio counts as reachable. A snapshot without the key cannot say a build is idle.
-  const studioReachable = snapshot.studioReachable === true;
-  const studioError = snapshot.studioError ?? null;
+  // Start's session record is the only list of running cards. A snapshot without a readable record
+  // cannot say a build is idle, so nothing is deleted.
+  const sessionKnown = snapshot.sessionKnown === true;
+  const sessionError = snapshot.sessionError ?? null;
   const activeCards = [...new Set(snapshot.activeCards ?? [])].sort();
   const activeSet = new Set(activeCards.flatMap(cardFolderNames));
   const endedNames = endedFolderNames(snapshot);
@@ -260,8 +248,8 @@ export function evaluateServerState(snapshot) {
     const verdict = classifyProcess(proc, activeCards);
     if (verdict.allowed) {
       kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: verdict.usedBy });
-    } else if (!studioReachable) {
-      kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: 'Studio unreachable; preserving potential card process' });
+    } else if (!sessionKnown) {
+      kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: 'Session record unreadable; preserving possible card process' });
     } else if (activeCards.length > 0) {
       // A card's commands run in transient scopes that carry no card name, so none of them is a leftover while a card runs.
       kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: `A card is running (${activeCards.join(', ')}); its commands are not leftovers` });
@@ -276,7 +264,7 @@ export function evaluateServerState(snapshot) {
     if (allowedReason) {
       kept.push({ kind: 'checkout', name: checkout.path, rssMb: 0, diskMb: checkout.diskMb ?? 0, usedBy: allowedReason });
     } else if (card) {
-      kept.push({ kind: 'checkout', name: checkout.path, rssMb: 0, diskMb: checkout.diskMb ?? 0, usedBy: `Checkout of active Studio card ${card}` });
+      kept.push({ kind: 'checkout', name: checkout.path, rssMb: 0, diskMb: checkout.diskMb ?? 0, usedBy: `Checkout of active card ${card}` });
     } else if (activeCards.length > 0 && !namesEndedCard(checkout.path, endedNames)) {
       // A clone a running card made to verify its own work is indistinguishable from a stray one until the card ends.
       kept.push({ kind: 'checkout', name: checkout.path, rssMb: 0, diskMb: checkout.diskMb ?? 0, usedBy: `A card is running (${activeCards.join(', ')}); a clone may be its verification` });
@@ -290,7 +278,7 @@ export function evaluateServerState(snapshot) {
     const isMainRepo = IN_USE_SPEC.checkouts.has(wt.path);
     const card = pathMentionsCard(wt.path, activeCards);
     // A worktree a running card checks its own work out into need not carry the card's name.
-    const runningCard = Boolean(card) || !studioReachable
+    const runningCard = Boolean(card) || !sessionKnown
       || (activeCards.length > 0 && !namesEndedCard(wt.path, endedNames));
     if (isDashboard || isMainRepo || runningCard) {
       kept.push({
@@ -299,7 +287,7 @@ export function evaluateServerState(snapshot) {
         rssMb: 0,
         diskMb: wt.diskMb ?? 0,
         usedBy: card
-          ? (studioReachable ? `Active Studio card ${card}` : `Studio unreachable; preserving card worktree ${card}`)
+          ? (sessionKnown ? `Active card ${card}` : `Session record unreadable; preserving card worktree ${card}`)
           : (IN_USE_SPEC.checkouts.get(wt.path) ?? (activeCards.length > 0
             ? `A card is running (${activeCards.join(', ')}); a worktree may be its verification`
             : 'Registered main checkout')),
@@ -315,7 +303,7 @@ export function evaluateServerState(snapshot) {
     if (allowedReason) {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: allowedReason });
     } else if (card) {
-      kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Working copy of active Studio card ${card}` });
+      kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Working copy of active card ${card}` });
     } else if (activeCards.length > 0 && !endedNames.has(entry.name)) {
       kept.push({
         kind: 'scratch',
@@ -331,13 +319,13 @@ export function evaluateServerState(snapshot) {
 
   for (const cardEntry of snapshot.scratchCards ?? []) {
     const card = pathMentionsCard(cardEntry.path, activeCards) ?? (activeSet.has(cardEntry.name) ? cardEntry.name : null);
-    if (card || !studioReachable) {
+    if (card || !sessionKnown) {
       kept.push({
         kind: 'scratch-card',
         name: cardEntry.path,
         rssMb: 0,
         diskMb: cardEntry.diskMb ?? 0,
-        usedBy: studioReachable ? `Active Studio card ${card ?? cardEntry.name}` : `Studio unreachable; preserving card copy ${cardEntry.name}`,
+        usedBy: sessionKnown ? `Active card ${card ?? cardEntry.name}` : `Session record unreadable; preserving card copy ${cardEntry.name}`,
       });
     } else {
       leftovers.push({ kind: 'scratch-card', name: cardEntry.path, rssMb: 0, diskMb: cardEntry.diskMb ?? 0, reason: 'Inactive, finished, paused, or abandoned card copy' });
@@ -347,7 +335,7 @@ export function evaluateServerState(snapshot) {
   for (const entry of snapshot.builderArtifacts ?? []) {
     const card = pathMentionsCard(entry.path, activeCards);
     if (card) {
-      kept.push({ kind: 'builder-artifact', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Run folder of active Studio card ${card}` });
+      kept.push({ kind: 'builder-artifact', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Run folder of active card ${card}` });
     } else if (activeCards.length > 0) {
       kept.push({
         kind: 'builder-artifact',
@@ -357,36 +345,23 @@ export function evaluateServerState(snapshot) {
         usedBy: `A card is running (${activeCards.join(', ')}); its run folder is not a leftover`,
       });
     } else {
-      leftovers.push({ kind: 'builder-artifact', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Stale artifact in julia-builder/.artifacts (Studio uses FLOW_REPO)' });
+      leftovers.push({ kind: 'builder-artifact', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Stale artifact in julia-builder/.artifacts' });
     }
   }
 
-  for (const entry of snapshot.flowStudioEntries ?? []) {
-    const allowedReason = IN_USE_SPEC.flowStudioFixed.get(entry.name);
-    if (allowedReason) {
-      // The Run view serves this folder, so nothing in it is a leftover: a trace database under a running
-      // viewer is data in use, and the tool that writes it reuses the file.
-      kept.push({ kind: 'flow-studio', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: allowedReason });
-    } else if (pathMentionsCard(entry.path, activeCards) || activeSet.has(entry.name) || !studioReachable) {
+  // The old workflow wrote its run state here. Nothing reads this folder now, so all of it goes once no
+  // card is running.
+  for (const entry of snapshot.oldRunEntries ?? []) {
+    if (activeCards.length > 0) {
       kept.push({
-        kind: 'flow-studio-card',
+        kind: 'old-run',
         name: entry.path,
         rssMb: 0,
         diskMb: entry.diskMb ?? 0,
-        usedBy: studioReachable ? `Active Studio card ${entry.name}` : `Studio unreachable; preserving Studio card folder ${entry.name}`,
-      });
-    } else if (activeCards.length > 0 && !endedNames.has(entry.name)) {
-      // A new kind of folder can appear in the Studio directory; while a card runs, none of it is touched.
-      // A folder named after some other card is that card's finished run, so it still goes.
-      kept.push({
-        kind: 'flow-studio',
-        name: entry.path,
-        rssMb: 0,
-        diskMb: entry.diskMb ?? 0,
-        usedBy: `A card is running (${activeCards.join(', ')}); the Studio folder is not pruned`,
+        usedBy: `A card is running (${activeCards.join(', ')}); nothing is deleted under it`,
       });
     } else {
-      leftovers.push({ kind: 'flow-studio-card', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Finished or abandoned Studio card run folder' });
+      leftovers.push({ kind: 'old-run', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Old workflow run state' });
     }
   }
 
@@ -429,18 +404,18 @@ export function evaluateServerState(snapshot) {
     leftovers.push({ kind: 'home-extra', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Stray build or scratch output in /home/ubuntu' });
   }
 
-  if (!studioReachable) {
+  if (!sessionKnown) {
     for (const item of leftovers.splice(0)) {
       const { reason, ...rest } = item;
-      kept.push({ ...rest, usedBy: `Studio unreachable; keeping this ${item.kind} until Studio answers` });
+      kept.push({ ...rest, usedBy: `Session record unreadable; keeping this ${item.kind} until it can be read` });
     }
   }
 
   const sum = (items, key) => Math.round(items.reduce((acc, item) => acc + (item[key] ?? 0), 0) * 10) / 10;
   return {
-    ok: leftovers.length === 0 && studioReachable,
-    studioReachable,
-    studioError,
+    ok: leftovers.length === 0 && sessionKnown,
+    sessionKnown,
+    sessionError,
     activeCards,
     kept,
     leftovers,
@@ -454,8 +429,8 @@ export function evaluateServerState(snapshot) {
 }
 
 export function formatReport(evaluation) {
-  const activeLabel = evaluation.studioReachable === false
-    ? `unknown (Studio unreachable${evaluation.studioError ? `: ${evaluation.studioError}` : ''}; preserving card work)`
+  const activeLabel = evaluation.sessionKnown === false
+    ? `unknown (session record unreadable${evaluation.sessionError ? `: ${evaluation.sessionError}` : ''}; preserving card work)`
     : (evaluation.activeCards.length > 0 ? evaluation.activeCards.join(', ') : 'none');
   const lines = [
     `Server in-use check: ${evaluation.ok ? 'PASS' : 'FAIL'} (active cards: ${activeLabel})`,

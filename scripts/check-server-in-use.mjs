@@ -7,7 +7,7 @@ import { evaluateServerState, formatDryRun, formatReport, IN_USE_SPEC } from './
 const execFileAsync = promisify(execFile);
 
 const COLLECT_SCRIPT = `python3 - << 'PY'
-import json, os, re, subprocess, urllib.request
+import json, os, re, subprocess, time
 
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout
@@ -42,42 +42,33 @@ def du_entries(base):
 
 active_cards = []
 runs_list = []
-studio_reachable = False
-studio_error = None
-studio_url = os.environ.get('FLOW_STUDIO_URL', 'http://127.0.0.1:4112').rstrip('/')
-studio_dir = os.environ.get('FLOW_STUDIO_DIR', '/home/ubuntu/card-machine/.artifacts/flow/studio')
+session_known = False
+session_error = None
+session_dir = os.environ.get('RUN_VIEW_SESSION_DIR', '/home/ubuntu/card-machine/.artifacts/run-view')
+old_run_dir = os.environ.get('OLD_RUN_DIR', '/home/ubuntu/card-machine/.artifacts/flow')
+record_path = os.path.join(session_dir, 'run.json')
+LIVE_WITHIN_MS = 30000
 try:
-    with urllib.request.urlopen(f'{studio_url}/api/workflows/card-path/runs', timeout=3) as resp:
-        if resp.status != 200:
-            studio_error = f'HTTP {resp.status}'
-        else:
-            data = json.loads(resp.read().decode())
-            runs = data.get('runs') if isinstance(data, dict) else None
-            if not isinstance(runs, list):
-                studio_error = 'Unexpected Studio response shape'
-            else:
-                studio_reachable = True
-                ended = ('success', 'failed', 'canceled', 'cancelled', 'error', 'tripwire')
-                for r in runs:
-                    snap = r.get('snapshot') or {}
-                    status = str(snap.get('status') or '').lower()
-                    value = snap.get('value') or {}
-                    initial = snap.get('initialState') or {}
-                    context = snap.get('context') or {}
-                    entered = (context.get('input') or {}) if isinstance(context, dict) else {}
-                    card = value.get('card') or initial.get('card') or entered.get('card')
-                    if card:
-                        # Every run Studio still holds is listed, so a folder is only a finished run's
-                        # when Studio says that card is over. Nothing is guessed from the folder name.
-                        runs_list.append({'card': str(card), 'status': status, 'ended': status in ended})
-                        if status in ended:
-                            continue
-                        # Anything Studio has not finished still needs its folders, whatever it is called now.
-                        active_cards.append(str(card))
+    if not os.path.exists(record_path):
+        # Start has never run a card on this machine, so no card is running.
+        session_known = True
+    else:
+        with open(record_path) as handle:
+            record = json.load(handle)
+        if not isinstance(record, dict) or not isinstance(record.get('card'), str):
+            raise ValueError('the record names no card')
+        # The session writes a beat every couple of seconds; a record with no beat and no end is a
+        # run whose process is gone, so its folders are no longer kept for it.
+        beat = record.get('heartbeatAt')
+        live = not record.get('endedAt') and isinstance(beat, (int, float)) and time.time() * 1000 - beat < LIVE_WITHIN_MS
+        session_known = True
+        runs_list.append({'card': record['card'], 'status': str(record.get('status') or 'unknown'), 'ended': not live})
+        if live:
+            active_cards.append(record['card'])
 except Exception as exc:
-    studio_error = str(exc)
-    # Half a run list cannot be trusted to say which cards are running, so nothing is called ended.
-    studio_reachable = False
+    # A record that cannot be read cannot say which card is running, so nothing is called ended.
+    session_error = str(exc)
+    session_known = False
     active_cards = []
     runs_list = []
 
@@ -233,10 +224,10 @@ unit_files = {
 }
 
 print(json.dumps({
-    'studioReachable': studio_reachable,
+    'sessionKnown': session_known,
     'unitFiles': unit_files,
     'enabledUnits': sorted(set(unit_files_by_state('user') + unit_files_by_state('system'))),
-    'studioError': studio_error,
+    'sessionError': session_error,
     'activeCards': active_cards,
     'runs': runs_list,
     'userUnits': parse_units(['systemctl', '--user', 'list-units', '--type=service,timer', '--all', '--no-legend', '--plain']),
@@ -247,19 +238,19 @@ print(json.dumps({
     'scratchEntries': du_entries('/home/ubuntu/.local/state/julia-scratch'),
     'scratchCards': du_entries('/home/ubuntu/.local/state/julia-scratch/cards'),
     'builderArtifacts': du_entries('/home/ubuntu/julia-builder/.artifacts'),
-    'flowStudioDir': studio_dir,
-    'flowStudioEntries': du_entries(studio_dir),
+    'oldRunDir': old_run_dir,
+    'oldRunEntries': du_entries(old_run_dir),
     'mastracodeEntries': du_entries('/home/ubuntu/.local/share/mastracode'),
     'homeExtras': home_extras,
 }))
 PY`;
 
-function runTarget(script, { local, sshHost, studioUrl }) {
-  const env = studioUrl ? { ...process.env, FLOW_STUDIO_URL: studioUrl } : process.env;
+function runTarget(script, { local, sshHost, sessionDir }) {
+  const env = sessionDir ? { ...process.env, RUN_VIEW_SESSION_DIR: sessionDir } : process.env;
   if (local) {
     return execFileSync('bash', ['-s'], { input: script, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env });
   }
-  const remotePrefix = studioUrl ? `FLOW_STUDIO_URL=${JSON.stringify(studioUrl)} ` : '';
+  const remotePrefix = sessionDir ? `RUN_VIEW_SESSION_DIR=${JSON.stringify(sessionDir)} ` : '';
   return execFileSync('ssh', ['-o', 'BatchMode=yes', sshHost, `${remotePrefix}bash -s`], {
     input: script,
     encoding: 'utf8',
@@ -267,10 +258,10 @@ function runTarget(script, { local, sshHost, studioUrl }) {
   });
 }
 
-async function runTargetAsync(script, { local, sshHost, studioUrl }) {
-  const env = studioUrl ? { ...process.env, FLOW_STUDIO_URL: studioUrl } : process.env;
+async function runTargetAsync(script, { local, sshHost, sessionDir }) {
+  const env = sessionDir ? { ...process.env, RUN_VIEW_SESSION_DIR: sessionDir } : process.env;
   const cmd = local ? 'bash' : 'ssh';
-  const args = local ? ['-s'] : ['-o', 'BatchMode=yes', sshHost, `${studioUrl ? `FLOW_STUDIO_URL=${JSON.stringify(studioUrl)} ` : ''}bash -s`];
+  const args = local ? ['-s'] : ['-o', 'BatchMode=yes', sshHost, `${sessionDir ? `RUN_VIEW_SESSION_DIR=${JSON.stringify(sessionDir)} ` : ''}bash -s`];
   return await new Promise((resolve, reject) => {
     const child = execFile(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env }, (err, stdout) => {
       if (err) reject(err);
@@ -291,26 +282,27 @@ function parseSnapshot(raw, extraActiveCards) {
 export function collectSnapshot(options = {}) {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const studioUrl = options.studioUrl ?? process.env.FLOW_STUDIO_URL;
-  const raw = runTarget(COLLECT_SCRIPT, { local, sshHost, studioUrl });
+  const sessionDir = options.sessionDir ?? process.env.RUN_VIEW_SESSION_DIR;
+  const raw = runTarget(COLLECT_SCRIPT, { local, sshHost, sessionDir });
   return parseSnapshot(raw, options.extraActiveCards);
 }
 
 export async function collectSnapshotAsync(options = {}) {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const studioUrl = options.studioUrl ?? process.env.FLOW_STUDIO_URL;
-  const raw = await runTargetAsync(COLLECT_SCRIPT, { local, sshHost, studioUrl });
+  const sessionDir = options.sessionDir ?? process.env.RUN_VIEW_SESSION_DIR;
+  const raw = await runTargetAsync(COLLECT_SCRIPT, { local, sshHost, sessionDir });
   return parseSnapshot(raw, options.extraActiveCards);
 }
 
-// A delete target can come from the Studio run form, so it is quoted, never interpolated.
+// A delete target can come from a card, so it is quoted, never interpolated.
 const shellQuote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
 export function buildCleanScript(evaluation) {
-  // Only an answer from Studio counts. A state with no answer is not a licence to delete.
-  if (evaluation.studioReachable !== true) {
-    return "echo 'Studio unreachable: keeping everything until Studio answers' >&2";
+  // Only a readable session record counts. A state that cannot say which card is running is not
+  // a licence to delete.
+  if (evaluation.sessionKnown !== true) {
+    return "echo 'Session record unreadable: keeping everything until it can be read' >&2";
   }
   if (evaluation.leftovers.length === 0) return '';
 
@@ -368,7 +360,7 @@ export function buildCleanScript(evaluation) {
       case 'scratch':
       case 'scratch-card':
       case 'builder-artifact':
-      case 'flow-studio-card':
+      case 'old-run':
       case 'mastracode':
       case 'home-extra':
         commands.push(`rm -rf ${shellQuote(item.name)}`);

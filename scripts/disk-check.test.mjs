@@ -4,7 +4,7 @@ import { runDailyResourceCheck } from './disk-check.mjs';
 
 function cleanSnapshot(overrides = {}) {
   return {
-    studioReachable: true,
+    sessionKnown: true,
     activeCards: [],
     userUnits: [],
     systemUnits: [],
@@ -14,7 +14,7 @@ function cleanSnapshot(overrides = {}) {
     scratchEntries: [],
     scratchCards: [],
     builderArtifacts: [],
-    flowStudioEntries: [],
+    oldStudioEntries: [],
     mastracodeEntries: [],
     homeExtras: [],
     ...overrides,
@@ -76,23 +76,19 @@ test('alerts on JUL-276 when disk or memory stays short after cleanup', async ()
   assert.match(sentBody, /\/var\/log: 5\.0 GB/);
 });
 
-test('wakes Studio and keeps everything when it answers, instead of cleaning a silent server', async () => {
+test('an unreadable session record removes nothing and reports it', async () => {
   let step = 0;
-  let woken = false;
   let cleaned = false;
+  let alerted = '';
   const result = await runDailyResourceCheck({
     env: {},
     collect: () => {
       step += 1;
-      if (step === 1) return cleanSnapshot({ studioReachable: false, studioError: 'Connection refused' });
-      if (cleaned) return cleanSnapshot();
       return cleanSnapshot({
+        sessionKnown: false,
+        sessionError: 'the record names no card',
         processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
       });
-    },
-    wake: () => {
-      woken = true;
-      return true;
     },
     reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
     clean: () => {
@@ -100,39 +96,17 @@ test('wakes Studio and keeps everything when it answers, instead of cleaning a s
     },
     statfs: () => ({ bavail: 20_000_000, bfree: 20_000_000, blocks: 40_000_000, bsize: 1000 }),
     readMemoryMb: () => 4096,
-    sendAlert: async () => ({ comment: 'unused' }),
+    readLargestFolders: () => [],
+    sendAlert: async body => {
+      alerted = body;
+      return { comment: 'unused' };
+    },
   });
 
-  assert.equal(woken, true);
-  assert.equal(cleaned, true);
-  assert.equal(result.alert, false);
-});
-
-test('warns and removes nothing when Studio stays silent after a wake attempt', async () => {
-  let cleaned = false;
-  let step = 0;
-  const result = await runDailyResourceCheck({
-    env: {},
-    collect: () => {
-      step += 1;
-      return cleanSnapshot({
-        studioReachable: false,
-        studioError: 'Connection refused',
-        processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
-      });
-    },
-    wake: () => false,
-    reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
-    clean: () => {
-      cleaned = true;
-    },
-    statfs: () => ({ bavail: 20_000_000, bfree: 20_000_000, blocks: 40_000_000, bsize: 1000 }),
-    readMemoryMb: () => 4096,
-    sendAlert: async () => ({ comment: 'unused' }),
-  });
-
-  assert.equal(cleaned, false);
-  assert.equal(step, 1);
+  assert.equal(cleaned, false, 'a record that cannot be read is not a licence to delete');
+  assert.equal(step, 1, 'nothing is re-read to excuse a cleanup');
+  assert.equal(result.alert, true);
+  assert.match(alerted, /Session record unreadable/);
 });
 
 test('a card that starts between the cleanup and the reclaim keeps the caches', async () => {
@@ -164,7 +138,7 @@ test('a card that starts between the cleanup and the reclaim keeps the caches', 
   });
 
   assert.equal(reclaimed, false, 'the answer taken just before reclaim is the one that counts');
-  assert.equal(cleaned, false, 'the second look at Studio stops the cleanup as well');
+  assert.equal(cleaned, false, 'the second look at the session record stops the cleanup as well');
 });
 
 test('waits for a quiet server before reclaiming while a card runs', async () => {
@@ -187,7 +161,7 @@ test('waits for a quiet server before reclaiming while a card runs', async () =>
   assert.match(result.problems.join('\n'), /Disk reclaim waited: a card is running/);
 });
 
-test('stops reclaiming when the second look says Studio went silent', async () => {
+test('stops reclaiming when the second look cannot read the session record', async () => {
   let step = 0;
   let reclaimed = false;
   let cleaned = false;
@@ -200,7 +174,7 @@ test('stops reclaiming when the second look says Studio went silent', async () =
           processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
         });
       }
-      return cleanSnapshot({ studioReachable: false, studioError: 'Connection refused' });
+      return cleanSnapshot({ sessionKnown: false, sessionError: 'the record names no card' });
     },
     reclaim: () => {
       reclaimed = true;
@@ -215,8 +189,8 @@ test('stops reclaiming when the second look says Studio went silent', async () =
     sendAlert: async () => ({ comment: 'unused' }),
   });
 
-  assert.equal(reclaimed, false, 'a silent Studio means no reclaim at all');
-  assert.equal(cleaned, false, 'a Studio that stops answering says nothing is safe to delete');
+  assert.equal(reclaimed, false, 'an unreadable record means no reclaim at all');
+  assert.equal(cleaned, false, 'a record that stops being readable says nothing is safe to delete');
 });
 
 test('a card that starts while the cleanup runs keeps the caches even when nothing needed cleaning', async () => {
@@ -269,5 +243,5 @@ test('a machine the check cannot read is reported instead of ending the run with
   assert.equal(cleaned, false);
   assert.equal(result.alert, true);
   assert.match(alerted, /could not read the machine/);
-  assert.match(alerted, /Studio unreachable/);
+  assert.match(alerted, /Session record unreadable/);
 });

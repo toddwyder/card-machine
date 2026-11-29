@@ -12,7 +12,7 @@ mkdirSync(SCRATCH, { recursive: true });
 test('a cleanup removes an ended run and a dead service while a waiting card keeps every file', async () => {
   const root = mkdtempSync(join(SCRATCH, 'cleanup-isolation-'));
   const card = join(root, 'cards', 'JUL-999');
-  const leftovers = [join(root, 'live-feed-ended01'), join(root, 'studio-run'), join(root, 'remediation-record-ended')];
+  const leftovers = [join(root, 'live-feed-ended01'), join(root, 'old-run'), join(root, 'remediation-record-ended')];
   mkdirSync(join(card, 'repo'), { recursive: true });
   mkdirSync(join(card, 'notes'), { recursive: true });
   mkdirSync(join(root, 'cards', 'JUL-998'), { recursive: true });
@@ -31,7 +31,7 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
   cleanLeftovers(
     {
       ok: false,
-      studioReachable: true,
+      sessionKnown: true,
       activeCards: ['JUL-999'],
       kept: [
         { kind: 'scratch-card', name: 'JUL-999' },
@@ -60,20 +60,20 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
   rmSync(root, { recursive: true, force: true });
 });
 
-test('a cleanup leaves every planted file alone while Studio does not answer', async () => {
+test('a cleanup leaves every planted file alone while the session record cannot be read', async () => {
   const root = mkdtempSync(join(SCRATCH, 'cleanup-silent-'));
-  const planted = [join(root, 'live-feed-silent'), join(root, 'studio-run'), join(root, 'cards', 'JUL-999')];
+  const planted = [join(root, 'live-feed-silent'), join(root, 'old-run'), join(root, 'cards', 'JUL-999')];
   for (const path of planted) {
     mkdirSync(path, { recursive: true });
-    writeFileSync(join(path, 'file.txt'), 'not a leftover while Studio is silent\n');
+    writeFileSync(join(path, 'file.txt'), 'not a leftover while the session record cannot be read\n');
   }
 
   const { cleanLeftovers } = await import('./check-server-in-use.mjs');
   cleanLeftovers(
     {
       ok: false,
-      studioReachable: false,
-      studioError: 'Connection refused',
+      sessionKnown: false,
+      sessionError: 'Connection refused',
       activeCards: [],
       kept: [],
       leftovers: planted.map(path => ({ kind: 'scratch', name: path, rssMb: 0, diskMb: 1, reason: 'Leftover' })),
@@ -84,7 +84,7 @@ test('a cleanup leaves every planted file alone while Studio does not answer', a
   assert.deepEqual(
     planted.filter(path => !existsSync(path)),
     [],
-    'nothing is removed while Studio is silent',
+    'nothing is removed while the session record cannot be read',
   );
 
   rmSync(root, { recursive: true, force: true });
@@ -102,7 +102,7 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
   const { evaluateServerState } = await import('./server-in-use.mjs');
   const { cleanLeftovers } = await import('./check-server-in-use.mjs');
   const evaluation = evaluateServerState({
-    studioReachable: true,
+    sessionKnown: true,
     activeCards: ['JUL-999'],
     runs: [
       { card: 'JUL-999', status: 'running', ended: false },
@@ -119,7 +119,7 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
     ],
     scratchCards: [],
     builderArtifacts: [],
-    flowStudioEntries: [],
+    oldRunEntries: [],
     mastracodeEntries: [],
     homeExtras: [],
   });
