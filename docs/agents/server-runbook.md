@@ -83,7 +83,8 @@ Five facts about that update:
   instead of rebuilding a broken page every five minutes. A merge that fixes main clears it, and
   the journal names the phase that failed until then. A health check that fails is the exception:
   the restart already put the new build on screen, so the record names it, the run reports the
-  failed check and exits, and the next run finds the build already served.
+  failed check and exits. Every later run has nothing to build, but each one still asks the page
+  for an answer, so a Run view that stopped serving is named on every tick instead of once.
 - It answers "which commit is the Run view serving" with
   `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
   `http://127.0.0.1:4314/control` once the service is back and calls the run failed unless it gets

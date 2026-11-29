@@ -324,3 +324,34 @@ test('a health check that fails still records the build it put on screen', async
   const again = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
   assert.deepEqual(again, { action: 'up-to-date', commit: target });
 });
+
+test('a redirect is not the page being served', async t => {
+  const server = createServer((_, answer) => {
+    answer.writeHead(302, { location: '/control/' });
+    answer.end();
+  });
+  t.after(() => server.close());
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  assert.equal(await reachable(`http://127.0.0.1:${port}/control`), false);
+});
+
+test('a page that stopped answering is reported on every run, and nothing is rebuilt', async t => {
+  const repo = fixture(t);
+  const { run } = stubbed();
+  const target = publish(repo, 'dashboard/app.txt', 'second\n', 'second');
+  const dead = async () => false;
+
+  const first = await runUpdate({ checkout: repo.checkout, run, reach: dead, log: quiet, healthMs: 20 });
+  assert.equal(first.action === 'failed' ? first.phase : first.action, 'health');
+  // The service was restarted on the new build, so the next run has nothing to build. It still has
+  // to say that nothing is serving what it recorded, or a dead page reads as success forever.
+  const { run: after, calls } = stubbed();
+  assert.deepEqual(await runUpdate({ checkout: repo.checkout, run: after, reach: dead, log: quiet, healthMs: 20 }), {
+    action: 'failed',
+    phase: 'health',
+    reason: 'nothing serves http://127.0.0.1:4314/control',
+  });
+  assert.deepEqual(calls.filter(call => call.startsWith('npm') || call.startsWith('systemctl')), []);
+  assert.equal(JSON.parse(readFileSync(join(repo.checkout, RECORD), 'utf8')).commit, target);
+});

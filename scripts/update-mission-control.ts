@@ -168,7 +168,9 @@ const spawn: Runner = async (command, args, cwd) => {
 
 export const reachable = async (url: string): Promise<boolean> => {
   try {
-    const answer = await fetch(url, { redirect: 'manual' });
+    // A server that accepts the connection and then goes quiet would hang this run until systemd's
+    // timeout, so one request waits no longer than a few seconds.
+    const answer = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
     // A route that is gone answers 404 while the server is up, so only a real answer counts.
     // A redirect or an error page means something answered but not this page, so only the served
     // page itself counts.
@@ -309,7 +311,14 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       return plan;
     }
     if (plan.action === 'up-to-date') {
+      // Nothing to build, but a page that stopped answering is still a thing to report: without
+      // this look, a restart that never came back would be named once and then read as success.
       log(`already on ${target.slice(0, 7)}`);
+      if (!(await reach(url))) {
+        const reason = `nothing serves ${url}`;
+        log(reason);
+        return { action: 'failed', phase: 'health', reason };
+      }
       return plan;
     }
 
