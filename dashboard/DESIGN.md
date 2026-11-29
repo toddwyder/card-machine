@@ -239,4 +239,4 @@ Borders do the talking. Every card and banner has a 3px border whose style is a 
 - **Don't** show a dollar figure without "estimate" beside it, or a percentage without its window and reset date ("Claude: 11% of this 5-hour window left").
 - **Don't** reach for a dark console look, a monospace body face, or purple; the look is bottle green on sage with ivory paper.
 - **Don't** draw a data table, a chart, or a wall of text where a card, a bar, or one sentence will do.
-- **Don't** show card numbers, IDs, or agent slugs where a plain-English name exists; the stage is the playbook name from the session, supplied by `playbookName` in `dashboard/lib/run-view.mjs`.
+- **Don't** show card numbers, IDs, or agent slugs where a plain-English name exists; the stage is the playbook name from the session, supplied by `playbookName` in `dashboard/lib/run-view.ts`.

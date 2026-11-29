@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
-import { detachedCommand, launcherEnv, launchDetached, readCardSession, startCard, writeRecord } from './card-session.mjs';
-import { sessionConfig, sessionSettings } from '../../machine/card-run.mjs';
+import { detachedCommand, launcherEnv, readCardSession, startCard, writeRecord } from './card-session.ts';
+import { sessionConfig, sessionSettings } from '../../machine/card-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SKILL = readFileSync(join(REPO_ROOT, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8');
@@ -57,7 +57,7 @@ test('a card runs outside the service that started it', () => {
   assert.ok(args.includes('--slice=card.slice'));
   // The keys the session needs, because `systemd-run --user` passes none of the caller's on.
   assert.ok(args.includes(join(REPO_ROOT, 'scripts', 'julia-agents.mjs')));
-  assert.ok(args.includes(join(REPO_ROOT, 'machine', 'card-run.mjs')));
+  assert.ok(args.includes(join(REPO_ROOT, 'machine', 'card-run.ts')));
   assert.deepEqual(args.slice(-2), ['--payload', '/tmp/payload.json']);
 });
 
@@ -65,7 +65,7 @@ test('the launcher finds the user manager from the service it runs in', () => {
   const env = launcherEnv({ HOME: '/home/ubuntu', PATH: '/usr/bin' });
   assert.equal(
     env.XDG_RUNTIME_DIR,
-    `/run/user/${process.getuid()}`,
+    `/run/user/${process.getuid!()}`,
     'the mission control service is started with no runtime directory, and systemd-run cannot reach the user manager without one',
   );
 });
@@ -76,7 +76,7 @@ test('a launched session outlives the process that launched it', () => {
   const parent = join(dir, 'parent.mjs');
   writeFileSync(parent, `
     import { existsSync } from 'node:fs';
-    import { launchDetached } from ${JSON.stringify(join(REPO_ROOT, 'dashboard', 'lib', 'card-session.mjs'))};
+    import { launchDetached } from ${JSON.stringify(join(REPO_ROOT, 'dashboard', 'lib', 'card-session.ts'))};
     const pidFile = ${JSON.stringify(pidFile)};
     launchDetached({
       command: process.execPath,
@@ -104,12 +104,12 @@ test('a launched session outlives the process that launched it', () => {
 test('Start launches the session for the card it was given, and refuses a second press', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'start-card-'));
   const card = { identifier: 'JUL-419', title: 'A card', description: 'What the card asks for.', url: 'https://linear.test/JUL-419' };
-  const launches = [];
+  const launches: { command: string; args: string[] }[] = [];
   await startCard(card, {
     model: 'commandcode/deepseek/deepseek-v4.1-flash',
     now: Date.now(),
     dir,
-    launch: async ({ command, args }) => { launches.push({ command, args }); },
+    launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
   });
 
   assert.equal(launches.length, 1, 'Start has to launch the session that runs the card');
@@ -119,14 +119,14 @@ test('Start launches the session for the card it was given, and refuses a second
   assert.equal(payload.model, 'commandcode/deepseek/deepseek-v4.1-flash');
   assert.equal(payload.sessionDir, dir);
 
-  const record = await readCardSession({ dir });
+  const record = (await readCardSession({ dir }))!;
   assert.equal(record.card, 'JUL-419');
   assert.equal(record.status, 'running');
   assert.equal(record.endedAt, null);
 
   await assert.rejects(
     () => startCard(card, { model: 'm', dir, launch: async () => {} }),
-    error => error.status === 409,
+    (error: unknown) => (error as { status?: number }).status === 409,
     'a second press while a card is running has to be refused, or two sessions run one card',
   );
 });
@@ -140,14 +140,14 @@ test('the Run view reads the to-do list through Mastra\'s thread-state store', a
   ];
   try {
     await storage.init();
-    const store = await storage.getStore('threadState');
+    const store = (await storage.getStore('threadState'))!;
     await store.setState({ threadId: 'thread-1', type: 'task', value: tasks });
   } finally {
     await storage.close();
   }
   await writeRecord(dir, { card: 'JUL-419', title: 'A card', startedAt: Date.now(), endedAt: null, status: 'running', threadId: 'thread-1', heartbeatAt: Date.now() });
 
-  const record = await readCardSession({ dir });
+  const record = (await readCardSession({ dir }))!;
 
   assert.deepEqual(record.tasks, tasks, 'the list has to come back through the store the session writes it with, not a copy of its table');
 });

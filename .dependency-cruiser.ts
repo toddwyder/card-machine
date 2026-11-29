@@ -13,12 +13,12 @@ import type { IConfiguration } from 'dependency-cruiser';
 
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
-  '^dashboard/app/api/run-view/route\\.js$',
-  '^dashboard/app/page\\.jsx$',
+  '^dashboard/app/api/run-view/route\\.ts$',
+  '^dashboard/app/page\\.tsx$',
   '^dashboard/app/run-view\\.jsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
-  '^machine/card-run\\.mjs$',
+  '^machine/card-run\\.ts$',
 ];
 
 const SERVER_SERVICES_AND_TIMERS = [
@@ -42,7 +42,7 @@ const CI = [
   '^scripts/check-branch-pr\\.mjs$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
-  '^dashboard/playwright\\.config\\.mjs$',
+  '^dashboard/playwright\\.config\\.ts$',
   '^e2e\\.config\\.ts$',
   // The mutation audit workflow runs Stryker with this config.
   '^stryker\\.config\\.mjs$',
@@ -58,14 +58,14 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/check-agent-brief\\.ts$',
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
-  '^dashboard/tests/start-server\\.mjs$',
+  '^dashboard/tests/start-server\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
 ];
 
 const TEST_FILES = [
   '(?:^|/)[^/]+\\.test\\.(?:mjs|js|ts)$',
   '^tests/[^/]+\\.e2e\\.ts$',
-  '^dashboard/tests/[^/]+\\.spec\\.mjs$',
+  '^dashboard/tests/[^/]+\\.spec\\.ts$',
 ];
 
 export const liveEntries = [

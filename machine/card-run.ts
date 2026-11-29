@@ -1,0 +1,294 @@
+// The process that runs one card.
+//
+// Start launches this outside mission control so the card does not die with the screen that
+// started it: mission control restarts whenever the dashboard is rebuilt, and a session living
+// inside it was killed mid-sentence twice on JUL-419. This process is started by Start as a
+// systemd unit of its own, boots one Mastra Code session, tells it to follow pstack on the card,
+// and writes what the run has done into the record the Run view reads.
+//
+// Nothing here decides what the card needs or checks on the work. Its only job is to hold the
+// session and to write the run's own numbers down.
+
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { BEAT_MS, readJson, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
+import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
+import type { MastraCodeConfig } from '@mastra/code-sdk';
+import { postComment } from '../scripts/linear-cli.mjs';
+import { scratchDir } from '../scripts/scratch-dir.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, '..');
+
+const STATE = 'state.db';
+const SETTINGS = 'settings.json';
+
+type Card = { identifier: string; title: string; description?: string; url?: string };
+type Failure = { check: string | null };
+type RunRecord = {
+  card: string;
+  title: string;
+  startedAt: number;
+  endedAt: number | null;
+  status: string;
+  playbook: string;
+  go: unknown;
+  worktree: string | null;
+  failure: Failure | null;
+  threadId: string | null;
+  tokens: number;
+  lastActivityAt: number | null;
+  heartbeatAt: number;
+};
+type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string };
+
+// A partial settings file is merged over the stock defaults. It carries only what the session
+// needs to behave: the built-in helpers, and a trace for each model call. The model every helper
+// call runs on is set on the session itself, just below, so it stays one value in one place.
+export function sessionSettings(): Record<string, unknown> {
+  return {
+    preferences: { subagentsEnabled: true },
+    observability: { localTracing: true, resources: {} },
+  };
+}
+
+async function writeSessionSettings(dir: string): Promise<string> {
+  const settings = join(dir, SETTINGS);
+  await mkdir(dir, { recursive: true });
+  await writeFile(settings, `${JSON.stringify(sessionSettings(), null, 2)}\n`);
+  return settings;
+}
+
+// Start is the operator's go, and stock pstack runs a card as one queue. The order says which
+// playbook that go began, so the session does not have to infer it from the card's text.
+function order(card: Card): string {
+  return [
+    `Follow pstack on ${card.identifier} with Autopilot-full: ${card.title}`,
+    card.url ? card.url : '',
+    '',
+    card.description ?? '',
+    '',
+    'Todd pressed Start on this card, so that press is the operator\'s go: run Autopilot-full as the card\'s whole queue.',
+    'You are running alone. Do not end your turn to wait for anything, and do not ask a question.',
+  ].filter(line => line !== '').join('\n');
+}
+
+// The run works in a checkout of its own, so mission control's checkout stays on main and clean
+// while the root and its owners work. It is a detached checkout of main, which is the trunk every
+// owner branches from; the run never commits to it on main's behalf.
+export function makeWorktree({ repo, card, startedAt }: { repo: string; card: Card; startedAt: number }): { path: string; base: string } {
+  const path = join(scratchDir, `card-${card.identifier.toLowerCase()}-${startedAt}`);
+  const git = (...args: string[]): string => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const base = git('rev-parse', 'main');
+  git('worktree', 'add', '--detach', path, 'main');
+  return { path, base };
+}
+
+// A worktree is thrown away only when the run left nothing in it: no uncommitted change and no
+// commit of its own. Anything else stays where the record says it is, for a person to read.
+export function dropWorktree({ repo, path, base }: { repo: string; path: string; base: string }): boolean {
+  try {
+    const git = (...args: string[]): string => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    if (git('status', '--porcelain')) return false;
+    if (git('rev-parse', 'HEAD') !== base) return false;
+    execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', path], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The check the run was on when it stopped: the item in hand, else the first one it never
+// finished. A stopped run names it on the Run view and on its Linear card.
+export async function failedCheck(dir: string, threadId: unknown): Promise<string | null> {
+  const tasks = await readThreadTasks(threadId, dir) as { status?: unknown; content?: unknown }[] | null;
+  if (!Array.isArray(tasks)) return null;
+  const inHand = tasks.findLast(task => task.status === 'in_progress');
+  const next = inHand ?? tasks.find(task => task.status !== 'completed');
+  const check = String(next?.content ?? '').trim();
+  return check || null;
+}
+
+/**
+ * What the session is booted with. The skill is passed in whole, so the session follows pstack
+ * from its first call to its last without being told to go and read anything. Every helper call
+ * runs on `model`, the model the run itself runs on, so a delegated step cannot drift onto a
+ * different account's model than the run it serves.
+ */
+export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT, dir }: SessionOptions): MastraCodeConfig {
+  return {
+    cwd: repo,
+    settingsPath,
+    createInitialThread: true,
+    ...(model ? { initialState: { subagentModelId: model } } : {}),
+    storage: { backend: 'libsql', url: `file:${join(dir, STATE)}`, isRemote: false },
+    subagents,
+    disableBuiltinTools: ['ask_user', 'submit_plan'],
+    plansDir: join(dir, 'plans'),
+    planApprovalStartsGoal: false,
+    hostInstructions: readFileSync(join(repo, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8'),
+    coAuthor: {
+      name: 'mastracode',
+      email: '284800079+mastra-platform[bot]@users.noreply.github.com',
+    },
+  };
+}
+
+async function bootSession(dir: string, model: string, repo: string) {
+  const settings = await writeSessionSettings(dir);
+  process.env.MASTRA_DB_PATH = join(dir, STATE);
+  process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
+  const { bootLocalAgentController, builtinSubagents, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
+  const booted = await bootLocalAgentController(sessionConfig({
+    settingsPath: settings,
+    dir,
+    model,
+    repo,
+    subagents: builtinSubagents.map(definition => ({ ...definition, maxSteps: definition.maxSteps ?? 1000 })),
+  }));
+  return { booted, runMC, autoApprovePolicy };
+}
+
+async function closeSession(booted: any) {
+  const { controller, storageMaintenance, observability } = booted;
+  try { await controller.stopNotificationDispatch?.(); } catch {}
+  try { await observability?.flush?.(); } catch {}
+  await new Promise(done => setTimeout(done, 2000));
+  try { await observability?.shutdown?.(); } catch {}
+  try { await storageMaintenance?.closeStorage?.(); } catch {}
+  await new Promise(done => setTimeout(done, 1000));
+}
+
+const valueAfter = (name: string): string | null => {
+  const at = process.argv.indexOf(name);
+  return at === -1 ? null : process.argv[at + 1] ?? null;
+};
+
+export async function main() {
+  const payloadPath = valueAfter('--payload');
+  if (!payloadPath || !existsSync(payloadPath)) throw new Error('No card to run.');
+  const { card, model, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
+
+  let worktree: { path: string; base: string };
+  try {
+    worktree = makeWorktree({ repo, card, startedAt });
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+    const failure: Failure = { check: 'Open a checkout of its own off main' };
+    await writeRecord(dir, {
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: 'autopilot-full', go: go ?? null, worktree: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
+
+  // A record still counts as a live run only while the process running it keeps saying so. The
+  // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
+  let record: RunRecord = {
+    card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
+    playbook: 'autopilot-full', go: go ?? null, worktree: worktree.path, failure: null,
+    threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
+  };
+  const beat = setInterval(() => {
+    record.heartbeatAt = Date.now();
+    void writeRecord(dir, record);
+  }, BEAT_MS);
+  await writeRecord(dir, record);
+
+  let session: Awaited<ReturnType<typeof bootSession>>;
+  try {
+    session = await bootSession(dir, model, worktree.path);
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+    clearInterval(beat);
+    const failure: Failure = { check: 'Boot the session for the card' };
+    record = { ...record, status: 'stopped', endedAt: Date.now(), failure };
+    await writeRecord(dir, record);
+    await commentStop(card, failure);
+    if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
+    process.exitCode = 1;
+    return;
+  }
+
+  const { booted, runMC, autoApprovePolicy } = session;
+  // The boot opens a first, empty thread; the run then works in a thread of its own. The record
+  // follows the session's current thread so the to-do list is read from the thread doing the work.
+  const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
+  record.threadId = currentThreadId();
+
+  const run = runMC({
+    controller: booted.controller,
+    session: booted.session,
+    model,
+    mode: 'build',
+    thinkingLevel: 'off',
+    policy: autoApprovePolicy,
+    title: `${card.identifier} ${card.title}`,
+    prompt: order(card),
+  });
+
+  // What the run has spent, and when the session last did anything. Both come from the run's own
+  // events, so the screen never counts tokens it did not see the session report.
+  let lastWrite = 0;
+  const keepCurrent = async () => {
+    record.lastActivityAt = Date.now();
+    record.threadId = currentThreadId();
+    if (record.lastActivityAt - lastWrite < BEAT_MS) return;
+    lastWrite = record.lastActivityAt;
+    await writeRecord(dir, record);
+  };
+
+  let status = 'stopped';
+  try {
+    for await (const event of run) {
+      if (event?.type === 'usage_update' && Number.isFinite(event.usage?.totalTokens)) {
+        record.tokens += event.usage.totalTokens;
+      }
+      if (event?.type === 'error') console.error('[card]', (event as { error?: Error }).error?.message ?? 'session error');
+      await keepCurrent();
+    }
+    const result = await run.result;
+    status = result?.status === 'completed' || result?.status === 'done' ? 'finished' : 'stopped';
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  } finally {
+    clearInterval(beat);
+    await closeSession(booted);
+    const current = ((await readJson(recordPath(dir))) ?? {}) as Partial<RunRecord>;
+    const endedAt = Date.now();
+    const failure: Failure | null = status === 'stopped' ? { check: await failedCheck(dir, currentThreadId()) } : null;
+    record = {
+      ...current, card: card.identifier, title: card.title, startedAt, endedAt, status,
+      playbook: 'autopilot-full', go: go ?? null, worktree: worktree.path, failure,
+      threadId: currentThreadId(), tokens: record.tokens,
+      lastActivityAt: endedAt, heartbeatAt: endedAt,
+    };
+    await writeRecord(dir, record);
+    if (status === 'stopped') await commentStop(card, failure);
+    if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
+  }
+}
+
+// The card says which check stopped it, in the same words the Run view uses. A failure here must
+// never change the run's result, so it is logged and nothing more.
+async function commentStop(card: Card, failure: Failure | null): Promise<void> {
+  const text = failure?.check
+    ? `This card stopped on the check "${failure.check}". The Run view names it too.`
+    : 'This card stopped before it named a failing check. The Run view shows it stopped.';
+  try {
+    await postComment(card.identifier, text);
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

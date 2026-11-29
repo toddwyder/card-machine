@@ -1,6 +1,6 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { prepare } from '../dashboard/tests/flow-fixture.mjs';
+import { prepare } from '../dashboard/tests/flow-fixture.ts';
 
 test('mission control Run view opens and renders the landmark', async ({ app, screen }) => {
   prepare({ scene: 'running' });

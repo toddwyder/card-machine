@@ -25,8 +25,8 @@ const FIX = 'run `node scripts/machine-programs.ts --write` and commit the list 
 
 export const PROGRAMS = [
   ['scripts/julia-agents.mjs', 'Runs a machine command with the Julia keys it needs.'],
-  ['dashboard/lib/card-session.mjs', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
-  ['machine/card-run.mjs', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
+  ['dashboard/lib/card-session.ts', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
+  ['machine/card-run.ts', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
 ].map(([path, what]) => ({ path, what }));
 
 // Every plain program in the machine folder belongs on the list, so a piece
@@ -35,7 +35,7 @@ export function machinePrograms(root: string = repoRoot): string[] {
   const dir = join(root, 'machine');
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter(name => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))
+    .filter(name => (name.endsWith('.mjs') || name.endsWith('.ts')) && !name.includes('.test.'))
     .sort()
     .map(name => `machine/${name}`);
 }

@@ -1,6 +1,8 @@
 import { describe, test } from '@e2e-dev/web';
+import type { Browser, WebApp } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { NOW, prepare, recordSpend } from '../dashboard/tests/flow-fixture.mjs';
+import type { Screen } from 'e2e';
+import { NOW, prepare, recordSpend } from '../dashboard/tests/flow-fixture.ts';
 
 const REASON_WORDS = {
   'no stored sign-in': 'No sign-in is stored for this subscription.',
@@ -9,24 +11,49 @@ const REASON_WORDS = {
   'timed out': 'The reading took too long to answer.',
 };
 
-async function openRunView(app, screen) {
+// What `/control/api/run-view` answers, as far as these tests read it.
+type Reason = keyof typeof REASON_WORDS;
+type Step = { short: string; status: string };
+type Steps = { index: number; total: number; list: readonly Step[] };
+type Run = {
+  title: string;
+  stage: string;
+  step: string;
+  steps: Steps;
+  usage: { tokens: number };
+};
+type Warning = { kind: string; text: string };
+type WindowReading = { window: string; percentLeft: number; low: boolean };
+type Subscription =
+  | { id: string; status: 'fresh'; windows: readonly WindowReading[] }
+  | { id: string; status: 'unknown'; reason: Reason };
+type Reading = {
+  observedAt: number;
+  run: Run | null;
+  lastResult: { status: string };
+  warnings: readonly Warning[];
+  subscriptions: readonly Subscription[];
+  readyCards: { cards: readonly { card: string }[] };
+};
+
+async function openRunView(app: WebApp, screen: Screen): Promise<void> {
   await app.open('/control/');
   await expect(screen.getByRole('banner')).toContainText('Mission control');
 }
 
-async function snapshot(browser) {
-  return browser.evaluate(async () => {
+async function snapshot(browser: Browser): Promise<Reading> {
+  return browser.evaluate(async (): Promise<Reading> => {
     const response = await fetch('/control/api/run-view');
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.json();
+    return (await response.json()) as Reading;
   });
 }
 
-async function styleOf(browser, selector, prop) {
+async function styleOf(browser: Browser, selector: string, prop: string): Promise<string | null> {
   return browser.evaluate(
-    ({ sel, key }) => {
+    ({ sel, key }: { sel: string; key: string }): string | null => {
       const node = document.querySelector(sel);
-      return node ? getComputedStyle(node)[key] : null;
+      return node ? (getComputedStyle(node) as unknown as Record<string, string>)[key] : null;
     },
     { sel: selector, key: prop },
   );
@@ -34,7 +61,7 @@ async function styleOf(browser, selector, prop) {
 
 // The spend line in the panel reads like this, so a test can name the number it expects without
 // repeating the screen's own formatting rules.
-function spendText(tokens) {
+function spendText(tokens: number | null | undefined): string {
   if (!tokens) return 'no tokens yet';
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)} M tokens`;
   if (tokens >= 1000) return `${Math.round(tokens / 1000)} k tokens`;
@@ -57,7 +84,7 @@ describe('Mission control Run view', () => {
     const panel = screen.getByRole('region', { name: 'The running card' });
     await expect(panel).toBeVisible();
     const read = await snapshot(browser);
-    const { run } = read;
+    const run = read.run!;
     const { steps } = run;
 
     await expect(panel.getByRole('heading', { name: run.title })).toBeVisible();
@@ -66,10 +93,13 @@ describe('Mission control Run view', () => {
     // The stage is a playbook's name, and the biggest text in the panel.
     expect(run.stage).toBe('Feature');
     await expect(panel.getByRole('heading', { name: run.stage })).toBeVisible();
-    const { stageSize, titleSize } = await browser.evaluate(stage => {
+    const { stageSize, titleSize } = await browser.evaluate((stage: string) => {
       const panelNode = document.querySelector('[aria-label="The running card"]');
+      if (!panelNode) throw new Error('no running card panel');
       const stageNode = Array.from(panelNode.querySelectorAll('*')).find(el => el.textContent === stage && el.children.length === 0);
+      if (!stageNode) throw new Error(`no stage named ${stage}`);
       const titleNode = panelNode.querySelector('h1');
+      if (!titleNode) throw new Error('no title');
       return {
         stageSize: parseFloat(getComputedStyle(stageNode).fontSize),
         titleSize: parseFloat(getComputedStyle(titleNode).fontSize),
@@ -91,9 +121,10 @@ describe('Mission control Run view', () => {
     const row = browser.locator(rowSelector);
     await expect(row.getByRole('listitem')).toHaveCount(steps.total);
     await expect(panel.getByText(`step ${steps.index} of ${steps.total}`, { exact: true })).toBeVisible();
-    const pillTexts = await browser.evaluate(label => {
+    const pillTexts = await browser.evaluate((label: string): string[] => {
       const ol = document.querySelector(`ol[aria-label="${label}"]`);
-      return Array.from(ol.querySelectorAll('li'), el => el.innerText);
+      if (!ol) throw new Error(`no step list named ${label}`);
+      return Array.from(ol.querySelectorAll('li'), el => (el as HTMLElement).innerText);
     }, `The run's ${steps.total} steps`);
     expect(pillTexts).toEqual(steps.list.map(step => step.short));
 
@@ -113,13 +144,14 @@ describe('Mission control Run view', () => {
     await prepare({ scene: 'shipping' });
     await openRunView(app, screen);
     const read = await snapshot(browser);
-    expect(read.run.stage).toBe('Shipping');
+    const shipped = read.run!;
+    expect(shipped.stage).toBe('Shipping');
     const panel = screen.getByRole('region', { name: 'The running card' });
     await expect(panel.getByRole('heading', { name: 'Shipping' })).toBeVisible();
-    await expect(panel.getByText(`step ${read.run.steps.index} of ${read.run.steps.total}`, { exact: true })).toBeVisible();
+    await expect(panel.getByText(`step ${shipped.steps.index} of ${shipped.steps.total}`, { exact: true })).toBeVisible();
     await expect(
-      browser.locator(`[aria-label="The running card"] ol[aria-label="The run's ${read.run.steps.total} steps"]`).getByRole('listitem'),
-    ).toHaveCount(read.run.steps.total);
+      browser.locator(`[aria-label="The running card"] ol[aria-label="The run's ${shipped.steps.total} steps"]`).getByRole('listitem'),
+    ).toHaveCount(shipped.steps.total);
     await app.screenshot('shipping');
 
     // A session that has opened but has not written its to-do list yet gets no guessed stage.
@@ -139,7 +171,7 @@ describe('Mission control Run view', () => {
     let warning = browser.locator('[data-kind="stuck"]');
     await expect(warning).toBeVisible();
     expect(await styleOf(browser, '[data-kind="stuck"]', 'borderTopStyle')).toBe('dashed');
-    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'stuck').text);
+    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'stuck')!.text);
     await expect(warning).toContainText(/Nothing has happened in the run for \d+ minutes\./);
     await expect(browser.locator('svg[data-state="stuck"]').first()).toBeVisible();
     await app.screenshot('stuck');
@@ -150,7 +182,7 @@ describe('Mission control Run view', () => {
     warning = browser.locator('[data-kind="burning_fast"]');
     await expect(warning).toBeVisible();
     expect(await styleOf(browser, '[data-kind="burning_fast"]', 'borderTopStyle')).toBe('dotted');
-    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'burning_fast').text);
+    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'burning_fast')!.text);
     await expect(warning).toContainText(/The run is using [\d,]+ tokens a minute\./);
     await app.screenshot('burning-fast');
 
@@ -162,7 +194,7 @@ describe('Mission control Run view', () => {
     expect(await styleOf(browser, '[data-kind="stopped"]', 'borderTopStyle')).toBe('solid');
     expect(await styleOf(browser, '[data-kind="stopped"]', 'borderTopColor')).toBe('rgb(163, 33, 45)');
     // An ended run leaves the panel and keeps only its last result, so the warning carries the words.
-    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'stopped').text);
+    await expect(warning).toContainText(read.warnings.find(w => w.kind === 'stopped')!.text);
     await expect(warning).toContainText('The run stopped at “');
     expect(await styleOf(browser, '[data-kind="stopped"] p span', 'textDecorationLine')).toBe('line-through');
     await app.screenshot('stopped');
@@ -244,8 +276,9 @@ describe('Mission control Run view', () => {
     await openRunView(app, screen);
     const livePanel = screen.getByRole('region', { name: 'The running card' });
     const before = await livePanel.getByText(/\d+ k tokens/).textContent();
+    if (before === null) throw new Error('the spend line has no text');
     const live = await snapshot(browser);
-    recordSpend(live.run.usage.tokens + 96000);
+    recordSpend(live.run!.usage.tokens + 96000);
     await expect(livePanel.getByText(/\d+ k tokens/)).not.toHaveText(before, { timeout: 15000 });
   });
 
@@ -256,20 +289,24 @@ describe('Mission control Run view', () => {
     await openRunView(app, screen);
 
     const stuck = await snapshot(browser);
-    await expect(screen.getByText(stuck.run.stage, { exact: true })).toBeVisible();
-    const { stageSize, titleSize } = await browser.evaluate(stage => {
+    const stuckRun = stuck.run!;
+    await expect(screen.getByText(stuckRun.stage, { exact: true })).toBeVisible();
+    const { stageSize, titleSize } = await browser.evaluate((stage: string) => {
       const panelNode = document.querySelector('[aria-label="The running card"]');
+      if (!panelNode) throw new Error('no running card panel');
       const stageNode = Array.from(panelNode.querySelectorAll('*')).find(el => el.textContent === stage && el.children.length === 0);
+      if (!stageNode) throw new Error(`no stage named ${stage}`);
       const titleNode = panelNode.querySelector('h1');
+      if (!titleNode) throw new Error('no title');
       return {
         stageSize: parseFloat(getComputedStyle(stageNode).fontSize),
         titleSize: parseFloat(getComputedStyle(titleNode).fontSize),
       };
-    }, stuck.run.stage);
+    }, stuckRun.stage);
     expect(stageSize).toBeGreaterThan(titleSize);
 
     const boxes = await browser.evaluate(() => {
-      const box = selector => document.querySelector(selector)?.getBoundingClientRect().top ?? -1;
+      const box = (selector: string): number => document.querySelector(selector)?.getBoundingClientRect().top ?? -1;
       return {
         warning: box('[data-kind="stuck"]'),
         panel: box('[aria-label="The running card"]'),
@@ -288,7 +325,7 @@ describe('Mission control Run view', () => {
     await browser.reload();
     const panel = screen.getByRole('region', { name: 'The running card' });
     await expect(panel).toBeVisible();
-    const { steps } = await snapshot(browser).then(read => read.run);
+    const { steps } = await snapshot(browser).then(read => read.run!);
     await expect(
       browser.locator(`[aria-label="The running card"] ol[aria-label="The run's ${steps.total} steps"]`).getByRole('listitem'),
     ).toHaveCount(steps.total);

@@ -18,8 +18,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readCardSession } from '../../../../dashboard/lib/card-session.mjs';
-import { readPlaybooks } from '../../../../dashboard/lib/run-view.mjs';
+import { readCardSession } from '../../../../dashboard/lib/card-session.ts';
+import { readPlaybooks } from '../../../../dashboard/lib/run-view.ts';
 
 type Task = { id?: string; content?: string; status?: string };
 
@@ -37,6 +37,8 @@ type Session = {
   tasks: Task[] | null;
   tokens?: number;
   lastActivityAt?: number;
+  playbook?: string | null;
+  failure?: { check?: string } | null;
 };
 
 type Steps = {
@@ -59,8 +61,8 @@ type Run = {
 
 type Snapshot = {
   run: Run | null;
-  warnings?: { kind: string }[];
-  lastResult?: unknown;
+  warnings?: { kind: string; text?: string }[];
+  lastResult?: { status?: string } | null;
 };
 
 const args = process.argv.slice(2);
@@ -183,9 +185,19 @@ const matchesOf = (content: unknown): Match[] => {
 type Expectation = { stage: string; index: number; total: number };
 
 // What the session's to-do list says the run should show at this moment. The step in hand names
-// the playbook it belongs to; when it names none, the list votes.
+// the playbook it belongs to; when it names none, the list votes. A run with a declared playbook
+// is one queue begun by Start: the stage keeps that playbook's name, and the list is every step
+// the session wrote, whatever playbook those steps came from.
 const expectation = (session: Session): Expectation | null => {
-  const tasks = (session.tasks ?? []).filter((task) => typeof task.content === 'string' && task.content.trim());
+  const tasks = (session.tasks ?? []).filter((task) => wordsOf(task.content).size > 0);
+  const declared = indexed.find((playbook) => playbook.id === session.playbook) ?? null;
+  if (declared) {
+    if (tasks.length === 0) return { stage: declared.id, index: 1, total: declared.steps.length };
+    const inHand = tasks.findLastIndex((task) => task.status === 'in_progress');
+    const next = tasks.findIndex((task) => task.status !== 'completed');
+    const at = inHand >= 0 ? inHand : next >= 0 ? next : tasks.length - 1;
+    return { stage: declared.id, index: at + 1, total: tasks.length };
+  }
   if (tasks.length === 0) return null;
   const named = tasks.map((task) => matchesOf(task.content));
   // A session that appends the next playbook's steps can leave two items in progress; the one it
@@ -241,6 +253,16 @@ const compare = (run: Run, session: Session): Comparison => {
     }
   }
   return { disagreements, expected };
+};
+
+// A stopped run's screen must name the check it stopped on in the run's own words. The record
+// carries that check; the page draws it, and nothing here asks the page what it said.
+const stoppedCheck = (snapshot: Snapshot, session: Session | null): string[] => {
+  const check = String(session?.failure?.check ?? '').trim();
+  if (session?.status !== 'stopped' || !check) return [];
+  const warning = (snapshot.warnings ?? []).find((entry) => entry.kind === 'stopped');
+  if (!warning) return [`stopped: view shows no stopped warning, session names "${check}"`];
+  return flat(warning.text).includes(flat(check)) ? [] : [`stopped: view=${warning.text ?? '(none)'} session=${check}`];
 };
 
 // One page frame with the session list it shows, read so that the list is the same before and
@@ -344,6 +366,7 @@ while (Date.now() < deadline) {
     ? `${run.card}|${run.startedAt}|${run.stage}|${run.steps.index}/${run.steps.total}|${run.usage.tokens}|${kinds.join(',')}`
     : `idle|${kinds.join(',')}`;
 
+  const changed = signature !== last;
   if (signature !== last) {
     last = signature;
     if (run) {
@@ -369,6 +392,20 @@ while (Date.now() < deadline) {
 
   // Compare only when a run is on screen and the session folder held still across the read.
   if (!run) {
+    // The quiet screen has one thing to prove: a run that stopped names the check it stopped on.
+    if (changed) {
+      const quiet = stoppedCheck(snapshot, after ?? before);
+      comparisons += 1;
+      if (quiet.length === 0) {
+        agreeing += 1;
+      } else {
+        disagreeing += 1;
+        if (!brokenViews.has(quiet.join('|'))) {
+          brokenViews.add(quiet.join('|'));
+          console.log(clock(), 'MISMATCH', quiet.join('; '));
+        }
+      }
+    }
     await new Promise(resolve => setTimeout(resolve, every));
     continue;
   }

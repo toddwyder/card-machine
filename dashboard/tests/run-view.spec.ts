@@ -2,34 +2,53 @@
 // files a real run leaves behind: the record Start writes, the session's own to-do list in a real
 // `state.db`, and the saved subscriptions and Ready cards. Every state is asserted by shape as
 // well as colour, and each one leaves a picture in dashboard/docs/run-view-proof for the pull
-// request. The fixture writes its times and `tests/start-server.mjs` pins the app's clock to the
+// request. The fixture writes its times and `tests/start-server.ts` pins the app's clock to the
 // same instant, so the pictures repeat instead of carrying the minute the suite happened to run
 // in. The browser's zone is pinned to UTC as well, because a subscription's reset date is a
 // calendar day.
 
 import { expect, test } from '@playwright/test';
-import { NOW, prepare } from './flow-fixture.mjs';
+import type { Locator, Page } from '@playwright/test';
+import { FAILED_VERIFIER, NOW, prepare } from './flow-fixture.ts';
+import type { Steps } from '../lib/run-view.ts';
 
 const SHOTS = 'docs/run-view-proof';
 const API = '/control/api/run-view';
 
+// What the spec reads out of the served snapshot.
+type SnapshotWindow = { window: string; percentLeft: number; low: boolean };
+
+type SnapshotSubscription =
+  | { id: string; status: 'fresh'; windows: SnapshotWindow[] }
+  | { id: string; status: 'unknown'; reason: string };
+
+type SnapshotRun = { stage: string; step: string; steps: Steps };
+
+type Snapshot = {
+  observedAt: number;
+  run: SnapshotRun | null;
+  subscriptions: SnapshotSubscription[];
+  warnings: { kind: string; text: string }[];
+  readyCards: { cards: unknown[] };
+};
+
 test.use({ timezoneId: 'UTC' });
 
 // The pin that keeps the committed pictures stable is one environment line in
-// `tests/start-server.mjs`. Without it the screen still looks right and only the files change, so
+// `tests/start-server.ts`. Without it the screen still looks right and only the files change, so
 // this asks the server what instant it folded at and fails when that line is gone.
 test('folds the screen at the instant the proof pictures are pinned to', async ({ page }) => {
   await prepare({ scene: 'running' });
   const read = await snapshot(page);
-  expect(read.observedAt, 'the screen was not folded at the pinned instant: RUN_VIEW_NOW is missing from tests/start-server.mjs, so every committed picture in docs/run-view-proof would drift on each run').toBe(NOW);
+  expect(read.observedAt, 'the screen was not folded at the pinned instant: RUN_VIEW_NOW is missing from tests/start-server.ts, so every committed picture in docs/run-view-proof would drift on each run').toBe(NOW);
 });
 
-async function openRunView(page) {
+async function openRunView(page: Page): Promise<void> {
   await page.goto('/control/');
   await expect(page.locator('header')).toContainText('Mission control');
 }
 
-async function snapshot(page) {
+async function snapshot(page: Page): Promise<Snapshot> {
   const response = await page.request.get(API);
   expect(response.ok()).toBeTruthy();
   return response.json();
@@ -37,21 +56,21 @@ async function snapshot(page) {
 
 // Every picture is taken the same way. The scene and the app read one fixed instant (see
 // `NOW` in the fixture), and a settled transition keeps the bytes the same on a rerun.
-async function shot(page, name) {
+async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true, animations: 'disabled' });
 }
 
-function warning(page, kind) {
+function warning(page: Page, kind: string): Locator {
   return page.locator(`[data-kind="${kind}"]`);
 }
 
-const borderTopStyle = locator => locator.evaluate(node => getComputedStyle(node).borderTopStyle);
-const borderTopColour = locator => locator.evaluate(node => getComputedStyle(node).borderTopColor);
-const backgroundColour = locator => locator.evaluate(node => getComputedStyle(node).backgroundColor);
+const borderTopStyle = (locator: Locator) => locator.evaluate(node => getComputedStyle(node).borderTopStyle);
+const borderTopColour = (locator: Locator) => locator.evaluate(node => getComputedStyle(node).borderTopColor);
+const backgroundColour = (locator: Locator) => locator.evaluate(node => getComputedStyle(node).backgroundColor);
 
 // The words the Run view puts under a failed reading, by reason. The reason itself is one of
 // four short values the server picks; anything else reads as "reading failed".
-const REASON_WORDS = {
+const REASON_WORDS: Record<string, string> = {
   'no stored sign-in': 'No sign-in is stored for this subscription.',
   'sign-in expired': 'The stored sign-in has expired.',
   'reading failed': 'The server could not read this subscription.',
@@ -83,7 +102,7 @@ test.describe('the Run view on a laptop', () => {
 
     // The session's own to-do list, in playbook order, with the step in hand filled in.
     const read = await snapshot(page);
-    const { steps } = read.run;
+    const { steps } = read.run!;
     expect(steps.total).toBe(8);
     expect(steps.index).toBe(2);
     const row = panel.locator(`ol[aria-label="The run's ${steps.total} steps"]`);
@@ -135,13 +154,13 @@ test.describe('the Run view on a laptop', () => {
     const panel = page.getByRole('region', { name: 'The running card' });
     await expect(panel.getByRole('heading', { name: 'Shipping', exact: true })).toBeVisible();
     const read = await snapshot(page);
-    expect(read.run.stage).toBe('Shipping');
+    expect(read.run!.stage).toBe('Shipping');
     const current = panel.locator('[aria-current="step"]');
     await expect(current).toHaveCount(1);
-    await expect(current).toContainText(read.run.step);
+    await expect(current).toContainText(read.run!.step);
     const shippingNumber = Number(await current.getAttribute('data-number'));
     expect(shippingNumber).toBeGreaterThan(featureNumber);
-    expect(read.run.steps.index).toBe(shippingNumber);
+    expect(read.run!.steps.index).toBe(shippingNumber);
 
     await shot(page, 'shipping');
   });
@@ -170,7 +189,10 @@ test.describe('the Run view on a laptop', () => {
         await expect(stopped).toBeVisible();
         expect(await borderTopStyle(stopped)).toBe('solid');
         expect(await borderTopColour(stopped)).toBe('rgb(163, 33, 45)');
-        await expect(stopped).toContainText(read.warnings.find(warning => warning.kind === 'stopped').text);
+        await expect(stopped).toContainText(read.warnings.find(warning => warning.kind === 'stopped')!.text);
+        // The run stopped on a check, and the screen names that check in its own words. This is
+        // the line that fails when the stop display stops carrying the failing check.
+        await expect(stopped).toContainText(FAILED_VERIFIER);
         const struck = stopped.locator('p span').first();
         expect(await struck.evaluate(node => getComputedStyle(node).textDecorationLine)).toBe('line-through');
       }
@@ -321,7 +343,7 @@ test.describe('the Run view on a phone', () => {
 
     // The warning sits above the run panel, and the panel above the subscriptions.
     const boxes = await page.evaluate(() => {
-      const box = selector => document.querySelector(selector)?.getBoundingClientRect().top ?? -1;
+      const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().top ?? -1;
       return {
         warning: box('[data-kind="stuck"]'),
         panel: box('[aria-label="The running card"]'),
@@ -342,7 +364,7 @@ test.describe('the Run view on a phone', () => {
     await expect(panel).toBeVisible();
 
     // The step row and its count survive the narrow screen, and still count the session's list.
-    const { steps } = await snapshot(page).then(read => read.run);
+    const { steps } = await snapshot(page).then(read => read.run!);
     await expect(panel.locator(`ol[aria-label="The run's ${steps.total} steps"]`).getByRole('listitem')).toHaveCount(steps.total);
     await expect(panel.getByText(`step ${steps.index} of ${steps.total}`, { exact: true })).toBeVisible();
     const narrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
