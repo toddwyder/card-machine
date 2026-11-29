@@ -143,22 +143,37 @@ const coverage = (item: Set<string>, step: Set<string>): number => {
 };
 
 const STEP_MATCH = 0.5;
+const MATCH_WORDS = 3;
 
 // A stage name is the playbook's own name, however the page punctuates it.
 const flat = (text: unknown): string => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-type Match = { playbook: string; step: number; score: number };
+// A step's own words, whatever punctuation the file uses, so an item written as that step's name
+// can be recognised as the step itself rather than only as a pile of shared words.
+const normalised = (text: unknown): string =>
+  String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+// Two playbooks can both cover an item word for word: one names the item, another mentions its
+// words inside a longer step. The one whose step the item is wins.
+const nearer = (left: Match, right: Match): boolean =>
+  left.score > right.score + 1e-9 || (Math.abs(left.score - right.score) <= 1e-9 && left.exact && !right.exact);
+
+type Match = { playbook: string; step: number; score: number; exact: boolean };
 
 // Which playbooks one to-do item reads as, and the best step in each. A live session writes the
 // steps in its own words, so this matches by shared words rather than by text.
 const matchesOf = (content: unknown): Match[] => {
   const words = wordsOf(content);
+  const text = normalised(content);
   const found: Match[] = [];
   for (const playbook of indexed) {
     let best: Match | null = null;
     for (const { step, words: stepWords } of playbook.steps) {
       const score = coverage(words, stepWords);
-      if (score >= STEP_MATCH && (!best || score > best.score)) best = { playbook: playbook.id, step: step.index, score };
+      const exact = words.size >= MATCH_WORDS && normalised(step.text).includes(text);
+      if (score < STEP_MATCH) continue;
+      const match: Match = { playbook: playbook.id, step: step.index, score, exact };
+      if (!best || nearer(match, best)) best = match;
     }
     if (best) found.push(best);
   }
@@ -173,10 +188,12 @@ const expectation = (session: Session): Expectation | null => {
   const tasks = (session.tasks ?? []).filter((task) => typeof task.content === 'string' && task.content.trim());
   if (tasks.length === 0) return null;
   const named = tasks.map((task) => matchesOf(task.content));
-  const inHand = tasks.findIndex((task) => task.status === 'in_progress');
+  // A session that appends the next playbook's steps can leave two items in progress; the one it
+  // started last is the one the run is on, and the page names that one.
+  const inHand = tasks.findLastIndex((task) => task.status === 'in_progress');
   const next = tasks.findIndex((task) => task.status !== 'completed');
   const position = inHand >= 0 ? inHand : next >= 0 ? next : tasks.length - 1;
-  const own = [...named[position]].sort((left, right) => right.score - left.score)[0];
+  const own = [...named[position]].sort((left, right) => (nearer(right, left) ? 1 : nearer(left, right) ? -1 : 0))[0];
   const votes = new Map<string, number>();
   for (const matches of named) for (const match of matches) votes.set(match.playbook, (votes.get(match.playbook) ?? 0) + 1);
   const winner = own?.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
@@ -218,6 +235,28 @@ const compare = (run: Run, session: Session): Comparison => {
   return { disagreements, expected };
 };
 
+// One page frame with the session list it shows, read so that the list is the same before and
+// after the frame. A session writes its list while the page reads it, so a single reading can pair
+// a frame from before a write with a list from after it.
+const settle = async (): Promise<{ run: Run; session: Session } | null> => {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const first = await readSession();
+    let next: Snapshot;
+    try {
+      const response = await fetch(`${base}/control/api/run-view`);
+      if (!response.ok) return null;
+      next = (await response.json()) as Snapshot;
+    } catch {
+      return null;
+    }
+    const last = await readSession();
+    reads += 1;
+    if (!first || !last || listKey(first) !== listKey(last) || !next.run) continue;
+    return { run: next.run, session: last };
+  }
+  return null;
+};
+
 const runs = new Set<string>();
 const stages = new Set<string>();
 const warnings = new Set<string>();
@@ -238,25 +277,41 @@ let saidNoSession = false;
 let saidNoExpectation = false;
 
 while (Date.now() < deadline) {
-  let snapshot: Snapshot;
-  try {
-    const response = await fetch(`${base}/control/api/run-view`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    snapshot = (await response.json()) as Snapshot;
-  } catch (error) {
+  // Read the page between two reads of the session folder that agree on the to-do list, so the
+  // frame and the list it is compared against describe one instant. A session writes its list item
+  // by item; reading the page before the list moved and the folder after it would compare a frame
+  // to a list it never showed, and call that lag a mismatch.
+  let snapshot: Snapshot | null = null;
+  let before: Session | null = null;
+  let after: Session | null = null;
+  let failure: Error | null = null;
+  for (let attempt = 0; attempt < 4 && !snapshot; attempt += 1) {
+    before = await readSession();
+    try {
+      const response = await fetch(`${base}/control/api/run-view`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      snapshot = (await response.json()) as Snapshot;
+    } catch (error) {
+      failure = error as Error;
+      break;
+    }
+    after = await readSession();
+    reads += 1;
+    if (!before || !after || listKey(before) === listKey(after)) break;
+    snapshot = null;
+  }
+
+  if (!snapshot) {
     // A mission control restart is expected here; what matters is what comes back.
     if (!offline) {
       outages += 1;
-      console.log(clock(), 'UNREACHABLE', (error as Error).message);
+      console.log(clock(), 'UNREACHABLE', failure?.message ?? 'no answer');
     }
     offline = true;
     await new Promise(resolve => setTimeout(resolve, every));
     continue;
   }
 
-  reads += 1;
-  const before = await readSession();
-  const after = await readSession();
   const run = snapshot.run;
   if (offline) {
     // Back after an outage: say whether it is the same run, not a run that replaced it.
@@ -319,7 +374,17 @@ while (Date.now() < deadline) {
     continue;
   }
 
-  const { disagreements, expected } = compare(run, after);
+  let { disagreements, expected } = compare(run, after);
+  if (disagreements.length) {
+    // Judge a disagreement again from a frame and a list read together. A view that names the
+    // wrong stage is still wrong a moment later; one reading that paired two instants is not a
+    // broken view, and this tool exists to find broken views.
+    const confirm = await settle();
+    if (confirm) {
+      const again = compare(confirm.run, confirm.session);
+      if (again.disagreements.length === 0) ({ disagreements, expected } = again);
+    }
+  }
   if (!expected) {
     // The list names no playbook step, so stage and step cannot be judged. Never a failure: a
     // live session may be doing something the playbooks do not describe.
