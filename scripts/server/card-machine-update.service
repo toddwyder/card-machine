@@ -1,6 +1,10 @@
 [Unit]
 Description=Move mission control onto main and serve the build of it
 Documentation=https://github.com/toddwyder/card-machine/blob/main/docs/agents/server-runbook.md
+# The update fetches from GitHub, so it waits for the network rather than failing its first phase
+# whenever it is the first thing after a boot.
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot

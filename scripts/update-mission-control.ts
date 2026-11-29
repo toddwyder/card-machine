@@ -5,9 +5,11 @@
 //
 // It runs from the checkout it updates, which is why every path below is absolute and the git
 // commands name the checkout explicitly. It is safe to run again at any time: a checkout already on
-// main with a matching build record is left alone, and a failed phase leaves the old build serving.
+// main with a matching build record is left alone, and a phase that fails names itself and holds the
+// next runs back until main moves, so a broken merge cannot be rebuilt on a five-minute loop.
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +30,9 @@ export const REGENERATED = ['graphify-out/'];
 // Where the checkout records which commit the build it serves was made from, so a later run can
 // tell a rebuild it still owes from one it already did.
 export const RECORD = '.artifacts/mission-control-build.json';
+// Work a run still owes: which lockfile each tree's dependencies were installed from, and the merge a
+// build failed on. Kept apart from RECORD, which only ever names a build that is actually serving.
+export const WORK = '.artifacts/mission-control-work.json';
 const LOCK = '.artifacts/mission-control-update.lock';
 const RUN_RECORD = '.artifacts/run-view/run.json';
 const LOCK_STALE_MS = 30 * 60 * 1000;
@@ -49,6 +54,8 @@ export type Facts = {
   built: string | null;
   /** Tracked paths changed in the checkout. */
   dirty: string[];
+  /** The merge a build, restart or health check already failed on, and the phase that failed. */
+  failed?: { commit: string; phase: string } | null;
 };
 
 export type Plan =
@@ -78,6 +85,11 @@ export function decideUpdate(facts: Facts): Plan {
   if (early) return early;
   if (!target) return { action: 'skip', code: 'no-target' };
   if (head === target && built === target) return { action: 'up-to-date', commit: target };
+  // A merge that failed to build is not retried, because the failure is in the code and every retry
+  // would overwrite the page the Run view serves. Main moving on clears it.
+  if (facts.failed && facts.failed.commit === target) {
+    return { action: 'skip', code: 'build-failed', reason: `failed at ${facts.failed.phase}` };
+  }
   return { action: 'update', target, move: head !== target };
 }
 
@@ -112,6 +124,29 @@ export function buildCommit(checkout: string): string | null {
   }
 }
 
+export type Work = { installed: Record<string, string>; failed: { commit: string; phase: string } | null };
+
+/** What the last runs installed and where they failed, so a retry skips work it already did. */
+export function workState(checkout: string): Work {
+  try {
+    const work = JSON.parse(readFileSync(join(checkout, WORK), 'utf8')) as Partial<Work>;
+    const installed = work.installed && typeof work.installed === 'object' ? work.installed : {};
+    const failed = work.failed && typeof work.failed === 'object' ? (work.failed as Work['failed']) : null;
+    return { installed: installed as Record<string, string>, failed: failed ?? null };
+  } catch {
+    return { installed: {}, failed: null };
+  }
+}
+
+/** A fingerprint of a lockfile, so a tree installed from a different one is a tree that needs installing. */
+function lockHash(file: string): string {
+  try {
+    return createHash('sha256').update(readFileSync(file)).digest('hex');
+  } catch {
+    return 'missing';
+  }
+}
+
 export type Options = {
   checkout?: string;
   ref?: string;
@@ -135,7 +170,9 @@ export const reachable = async (url: string): Promise<boolean> => {
   try {
     const answer = await fetch(url, { redirect: 'manual' });
     // A route that is gone answers 404 while the server is up, so only a real answer counts.
-    return answer.status < 400;
+    // A redirect or an error page means something answered but not this page, so only the served
+    // page itself counts.
+    return answer.status >= 200 && answer.status < 400;
   } catch {
     return false;
   }
@@ -178,8 +215,14 @@ const takeLock = (checkout: string, now: () => number, log: (line: string) => vo
       return null;
     }
     log(`taking over a lock ${Math.round(age / 60000)} minutes old`);
+    // Two runs can pass the age test together, and only one of them may own the lock.
     rmSync(lock, { recursive: true, force: true });
-    mkdirSync(lock);
+    try {
+      mkdirSync(lock);
+    } catch {
+      log(`another update took ${lock} over first`);
+      return null;
+    }
     writeFileSync(join(lock, 'owner'), token);
     return token;
   }
@@ -209,9 +252,21 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
   const dir = (path: string) => (path ? join(checkout, path) : checkout);
 
   const line = (...args: string[]) => git('git', args, checkout);
-  const fail = (phase: string, error: unknown): UpdateResult => {
+  const work = workState(checkout);
+  const saveWork = (next: Work): void => {
+    try {
+      mkdirSync(join(checkout, '.artifacts'), { recursive: true });
+      writeFileSync(join(checkout, WORK), `${JSON.stringify(next, null, 2)}\n`);
+    } catch (error) {
+      log(`could not write ${WORK}: ${(error as Error)?.message ?? String(error)}`);
+    }
+  };
+  // A failure after the checkout moved is a fact about that merge, so it is written down and the
+  // next runs stop naming it rather than rebuilding a broken page every five minutes.
+  const fail = (phase: string, error: unknown, commit?: string | null): UpdateResult => {
     const reason = (error as Error)?.message ?? String(error);
     log(`${phase} failed: ${reason}`);
+    if (commit) saveWork({ ...work, failed: { commit, phase } });
     return { action: 'failed', phase, reason };
   };
 
@@ -243,7 +298,7 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
     }
 
     const built = buildCommit(checkout);
-    const plan = decideUpdate({ run: live, head, target, built, dirty });
+    const plan = decideUpdate({ run: live, head, target, built, dirty, failed: work.failed });
     if (plan.action === 'skip') {
       log(`skipping: ${plan.code}${plan.reason ? ` (${plan.reason})` : ''}`);
       return plan;
@@ -269,16 +324,15 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       log(`checkout moved to ${plan.target.slice(0, 7)}`);
     }
 
+    const installed = { ...work.installed };
     for (const where of ['', 'dashboard']) {
-      const lockfile = join(where || '.', 'package-lock.json');
-      if (!existsSync(join(checkout, lockfile))) continue;
-      let changed = true;
-      if (head && plan.move) {
-        try {
-          changed = (await line('diff', '--name-only', head, plan.target, '--', lockfile)).trim() !== '';
-        } catch {}
-      }
-      if (!changed) continue;
+      const lockfile = join(checkout, where, 'package-lock.json');
+      if (!existsSync(lockfile)) continue;
+      // The fingerprint answers both questions at once: did this move change the lockfile, and did a
+      // run that died mid-install leave the tree behind. A tree already installed from this lockfile
+      // is skipped, so a retry after a failed build does not reinstall two dependency trees.
+      const hash = lockHash(lockfile);
+      if (installed[where || '.'] === hash) continue;
       try {
         log(`installing ${where || 'root'} dependencies`);
         // The unit runs with NODE_ENV=production for the build, and npm reads that as "omit dev".
@@ -288,23 +342,33 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
       } catch (error) {
         return fail('install', error);
       }
+      installed[where || '.'] = hash;
+      saveWork({ ...work, installed });
+    }
+
+    // A card can start while the install runs, and the build and restart below are the parts that
+    // disturb a served page, so the run record is read again before them.
+    const starting = runStatus(join(checkout, RUN_RECORD), now());
+    if (starting && !TERMINAL.has(starting)) {
+      log(`skipping: active-run (${starting}) started during the update`);
+      return { action: 'skip', code: 'active-run', reason: starting };
     }
 
     try {
       log('building the dashboard');
       await run('npm', ['run', 'build'], dir('dashboard'));
     } catch (error) {
-      return fail('build', error);
+      return fail('build', error, plan.target);
     }
 
     try {
       log(`restarting ${unit}`);
       await run('systemctl', ['--user', 'restart', unit], checkout);
     } catch (error) {
-      return fail('restart', error);
+      return fail('restart', error, plan.target);
     }
 
-    if (!(await waitForService(url, reach, log, healthMs))) return fail('health', `${url} did not answer`);
+    if (!(await waitForService(url, reach, log, healthMs))) return fail('health', `${url} did not answer`, plan.target);
 
     const record = { commit: plan.target, previous: head, updatedAt: now(), checkout };
     try {
@@ -312,6 +376,7 @@ export async function runUpdate(options: Options = {}): Promise<UpdateResult> {
     } catch (error) {
       return fail('record', error);
     }
+    saveWork({ installed, failed: null });
     log(`serving ${plan.target.slice(0, 7)}`);
     return { action: 'updated', commit: plan.target, previous: head, moved: plan.move };
   } finally {

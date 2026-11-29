@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -155,20 +155,25 @@ test('the regenerated graph does not block a move and is restored with it', asyn
 
 test('installs dependencies only where the lockfile changed', async t => {
   const repo = fixture(t);
-  const { run, calls } = stubbed();
+  // Nothing installed yet, so the first update installs both trees.
+  const first = stubbed();
   publish(repo, 'dashboard/app.txt', 'second\n', 'second');
-  const target = publish(repo, 'dashboard/package-lock.json', '{ "lockfileVersion": 3, "changed": true }\n', 'dashboard lockfile');
+  const landed = await runUpdate({ checkout: repo.checkout, run: first.run, reach: alive, log: quiet });
+  assert.equal(landed.action, 'updated');
+  assert.equal(first.calls.filter(call => call.startsWith('npm ci')).length, 2);
 
-  const result = await runUpdate({ checkout: repo.checkout, run, reach: alive, log: quiet });
+  const target = publish(repo, 'dashboard/package-lock.json', '{ "lockfileVersion": 3, "changed": true }\n', 'dashboard lockfile');
+  const second = stubbed();
+  const result = await runUpdate({ checkout: repo.checkout, run: second.run, reach: alive, log: quiet });
   assert.equal(result.action, 'updated');
   assert.equal(result.commit, target);
-  const installs = calls.filter(call => call.startsWith('npm ci'));
+  const installs = second.calls.filter(call => call.startsWith('npm ci'));
   assert.equal(installs.length, 1);
   assert.match(installs[0], /--include=dev/);
   assert.ok(installs[0].endsWith('/dashboard)'));
 });
 
-test('a failed build is named and keeps the old build serving', async t => {
+test('a failed build is named, written down, and not rebuilt until main moves', async t => {
   const repo = fixture(t);
   publish(repo, 'dashboard/app.txt', 'second\n', 'second');
   const run: Runner = async (command, args) => {
@@ -181,6 +186,23 @@ test('a failed build is named and keeps the old build serving', async t => {
   assert.equal(result.phase, 'build');
   assert.match(result.reason, /exited 1/);
   assert.equal(existsSync(join(repo.checkout, RECORD)), false);
+
+  // The build writes into the tree the service serves, so repeating it every five minutes would keep
+  // the page down and burn a build a cycle. The failure is a fact about that commit.
+  const calls: string[] = [];
+  const retry: Runner = async (command, args, cwd) => {
+    calls.push(`${command} ${args.join(' ')} (${cwd})`);
+    return '';
+  };
+  const again = await runUpdate({ checkout: repo.checkout, run: retry, reach: alive, log: quiet });
+  assert.deepEqual(again, { action: 'skip', code: 'build-failed', reason: 'failed at build' });
+  assert.deepEqual(calls.filter(call => call.startsWith('npm')), []);
+
+  // Main moving on clears the failure.
+  const moved = publish(repo, 'dashboard/app.txt', 'third\n', 'third');
+  const fixed = await runUpdate({ checkout: repo.checkout, run: retry, reach: alive, log: quiet });
+  assert.equal(fixed.action, 'updated');
+  assert.equal(fixed.commit, moved);
 });
 
 test('a service that does not answer after the restart fails the run', async t => {
@@ -241,4 +263,23 @@ test('a server that answers 404 is not a served page', async t => {
   const { port } = server.address() as AddressInfo;
 
   assert.equal(await reachable(`http://127.0.0.1:${port}/control`), false);
+});
+
+test('a symlinked entry point still runs, and importing it runs nothing', async t => {
+  const root = mkdtempSync(join(scratchDir, 'mission-control-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const link = join(root, 'update.ts');
+  symlinkSync(new URL('./update-mission-control.ts', import.meta.url).pathname, link);
+
+  // Node resolves the main module but leaves the link in argv[1], so a name comparison that ignores
+  // that turns every timer run into a silent no-op. A checkout that cannot be read is enough here:
+  // the run reaching its own log is what this proves.
+  const ran = spawnSync('node', [link], {
+    encoding: 'utf8',
+    env: { ...process.env, MISSION_CONTROL_CHECKOUT: join(root, 'nowhere') },
+  });
+  assert.match(ran.stdout ?? '', /\[update\] read failed/);
+
+  // Imported from this test above, so the same module ran without updating anything.
+  assert.equal(existsSync(join(root, 'nowhere', '.artifacts/mission-control-build.json')), false);
 });

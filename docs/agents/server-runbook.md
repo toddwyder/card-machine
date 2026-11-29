@@ -52,13 +52,13 @@ hand afterwards, and nobody pulls, builds or restarts anything by hand.
 `card-machine-update.timer` runs `scripts/update-mission-control.ts` from the checkout every five
 minutes, and 90 seconds after boot. The timer is installed once, by the commands below; after that
 nothing on the server needs a hand. The update fetches `origin/main`, detaches
-`/home/ubuntu/card-machine` onto it, installs only where a lockfile changed, builds `dashboard/`,
-restarts `card-machine-run-view.service`, and only then records the commit it is serving in
-`.artifacts/mission-control-build.json` (`commit`, `previous`, `updatedAt`, `checkout`). Squash merges are not
-descendants of the branch that landed them, so the update detaches onto the ref rather than asking
-git to fast-forward.
+`/home/ubuntu/card-machine` onto it, installs each dependency tree whose lockfile it has not
+already installed, builds `dashboard/`, restarts `card-machine-run-view.service`, and only then
+records the commit it is serving in `.artifacts/mission-control-build.json` (`commit`, `previous`,
+`updatedAt`, `checkout`). Squash merges are not descendants of the branch that landed them, so the
+update detaches onto the ref rather than asking git to fast-forward.
 
-Four facts about that update:
+Five facts about that update:
 
 - It skips while a card is starting or running, reading liveness the way Start does: a record
   whose heartbeat is 30 seconds old or more belongs to a card that is no longer there, so a killed
@@ -72,9 +72,16 @@ Four facts about that update:
 - It installs dependencies with `npm ci --include=dev`. The unit runs with `NODE_ENV=production`
   for the build, and npm reads that as "omit dev" — but the dashboard cannot build without
   `typescript`, and a card run imports `@mastra/code-sdk`, both of which are dev dependencies.
+  `.artifacts/mission-control-work.json` keeps the fingerprint of the lockfile each tree was
+  installed from, so a tree already installed is skipped, including on a retry after a failed
+  build. It reads the run record again before building and restarting, so a card that starts
+  during the install still stops the update before the page is touched.
 - A run that fails names its phase in `journalctl --user -u card-machine-update.service` (`read`,
-  `fetch`, `move`, `install`, `build`, `restart`, `health`, `record`). A failed build or restart
-  leaves the old build serving, and no record is written, so the next timer run tries again.
+  `fetch`, `move`, `install`, `build`, `restart`, `health`, `record`). `npm run build` writes into
+  the same `dashboard/.next` the service serves, so a failed build leaves the Run view down; the
+  updater writes that commit and phase into the work file and every later run skips that merge
+  instead of rebuilding a broken page every five minutes. A merge that fixes main clears it, and
+  the journal names the phase that failed until then.
 - It answers "which commit is the Run view serving" with
   `cat .artifacts/mission-control-build.json`. There is no `/api/health` route; the update reads
   `http://127.0.0.1:4314/control` once the service is back and calls the run failed unless it gets
