@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { execFile, execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { evaluateServerState, formatDryRun, formatReport, IN_USE_SPEC, type ServerSnapshot } from './server-in-use.ts';
 
@@ -37,12 +39,16 @@ def du_entries(base):
         items.append({'name': name, 'path': path, 'diskMb': mb, 'isDir': os.path.isdir(path)})
     return items
 
+# The operator's home, as the account running this check sees it. The check describes this
+# machine's home, not a path copied from the one where it was written.
+HOME = os.path.expanduser('~')
+
 active_cards = []
 runs_list = []
 session_known = False
 session_error = None
-session_dir = os.environ.get('RUN_VIEW_SESSION_DIR', '/home/ubuntu/card-machine/.artifacts/run-view')
-old_run_dir = os.environ.get('OLD_RUN_DIR', '/home/ubuntu/card-machine/.artifacts/flow')
+session_dir = os.environ.get('RUN_VIEW_SESSION_DIR', os.path.join(HOME, 'card-machine', '.artifacts', 'run-view'))
+old_run_dir = os.environ.get('OLD_RUN_DIR', os.path.join(HOME, 'card-machine', '.artifacts', 'flow'))
 record_path = os.path.join(session_dir, 'run.json')
 LIVE_WITHIN_MS = 30000
 try:
@@ -108,7 +114,7 @@ for line in run(['ps', '-u', 'ubuntu', '-o', 'pid=,ppid=,rss=,args=']).splitline
     if re.search(r'\\bop daemon\\b', cmd):
         try:
             cwd = os.readlink(f'/proc/{pid}/cwd')
-            in_use_op = cwd == '/home/ubuntu' or cwd == '/home/ubuntu/julia-builder'
+            in_use_op = cwd == HOME or cwd == os.path.join(HOME, 'julia-builder')
         except Exception:
             pass
     processes.append({'pid': pid, 'ppid': ppid, 'rssKb': rss_kb, 'cmd': cmd, 'serviceUnit': service_unit, 'inUseOpDaemon': in_use_op, 'isSelfOrAncestor': pid in ancestor_pids, 'attachedToTerminal': attached})
@@ -135,10 +141,10 @@ for proc in processes:
 checkouts = []
 worktrees = []
 seen_wt = set()
-for name in sorted(os.listdir('/home/ubuntu')):
+for name in sorted(os.listdir(HOME)):
     if not (name.startswith('julia-') or name.startswith('card-machine')):
         continue
-    p = os.path.join('/home/ubuntu', name)
+    p = os.path.join(HOME, name)
     if os.path.isdir(p):
         out = run(['du', '-sm', p]).strip()
         mb = int(out.split()[0]) if out else 0
@@ -154,13 +160,13 @@ for name in sorted(os.listdir('/home/ubuntu')):
 
 home_extras = []
 for name in ('dist', '%ln'):
-    p = os.path.join('/home/ubuntu', name)
+    p = os.path.join(HOME, name)
     if os.path.exists(p):
         out = run(['du', '-sm', p]).strip()
         mb = int(out.split()[0]) if out else 0
         home_extras.append({'name': name, 'path': p, 'diskMb': mb})
 
-UNIT_DIRS = ('/home/ubuntu/.config/systemd/user', '/etc/systemd/user', '/etc/systemd/system',
+UNIT_DIRS = (os.path.join(HOME, '.config/systemd/user'), '/etc/systemd/user', '/etc/systemd/system',
              '/usr/lib/systemd/system', '/lib/systemd/system', '/usr/lib/systemd/user')
 unit_files = {}
 for unit_dir in UNIT_DIRS:
@@ -232,12 +238,12 @@ print(json.dumps({
     'processes': processes,
     'checkouts': checkouts,
     'worktrees': worktrees,
-    'scratchEntries': du_entries('/home/ubuntu/.local/state/julia-scratch'),
-    'scratchCards': du_entries('/home/ubuntu/.local/state/julia-scratch/cards'),
-    'builderArtifacts': du_entries('/home/ubuntu/julia-builder/.artifacts'),
+    'scratchEntries': du_entries(os.path.join(HOME, '.local/state/julia-scratch')),
+    'scratchCards': du_entries(os.path.join(HOME, '.local/state/julia-scratch/cards')),
+    'builderArtifacts': du_entries(os.path.join(HOME, 'julia-builder/.artifacts')),
     'oldRunDir': old_run_dir,
     'oldRunEntries': du_entries(old_run_dir),
-    'mastracodeEntries': du_entries('/home/ubuntu/.local/share/mastracode'),
+    'mastracodeEntries': du_entries(os.path.join(HOME, '.local/share/mastracode')),
     'homeExtras': home_extras,
 }))
 PY`;
@@ -335,8 +341,9 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
 // A unit file outside this account's own folder belongs to root, so the file needs sudo
   // while the user session is still the one that has to let go of the unit.
   const removeUserUnitFile = (item: CleanupLeftover): string => {
-    const file = item.file ?? `/home/ubuntu/.config/systemd/user/${item.name}`;
-    const sudo = item.file && !item.file.startsWith('/home/ubuntu/.config/systemd/user/') ? 'sudo -n ' : '';
+    const userUnitDir = join(homedir(), '.config', 'systemd', 'user');
+    const file = item.file ?? join(userUnitDir, item.name);
+    const sudo = item.file && !item.file.startsWith(`${userUnitDir}/`) ? 'sudo -n ' : '';
     return `${sudo}rm -f ${shellQuote(file)} 2>/dev/null || true`;
   };
 
