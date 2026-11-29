@@ -62,7 +62,7 @@ test('a file an entry point imports passes the guard', () => {
 test('a file the entry reaches through a second file passes the guard', () => {
   inScaffold(
     {
-      'machine/card-run.mjs': "import './runner/turn.mjs';\n",
+      'machine/card-run.ts': "import './runner/turn.mjs';\n",
       'machine/runner/turn.mjs': "import './record.mjs';\n",
       'machine/runner/record.mjs': 'export const record = true;\n',
     },
@@ -78,7 +78,7 @@ test('an imported npm package absent from package.json fails the guard and names
     {
       'node_modules/undeclared-pkg/package.json': JSON.stringify({ name: 'undeclared-pkg', version: '1.0.0', main: 'index.js' }),
       'node_modules/undeclared-pkg/index.js': 'export const x = 1;\n',
-      'machine/card-run.mjs': "import 'undeclared-pkg';\n",
+      'machine/card-run.ts': "import 'undeclared-pkg';\n",
     },
     (root) => {
       const result = cruise(root);

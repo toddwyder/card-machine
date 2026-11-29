@@ -1,4 +1,4 @@
-import { startCard } from '../../../lib/card-session.mjs';
+import { startCard } from '../../../lib/card-session.ts';
 import { getCard } from '../../../lib/linear.js';
 import { readSettings } from '../../../lib/model-settings.ts';
 

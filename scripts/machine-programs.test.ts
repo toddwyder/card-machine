@@ -29,10 +29,10 @@ test('a list that matches the programs passes', () => {
 
 test('a listed program that changes fails until the list is written again', () => {
   const root = plant();
-  writeFileSync(join(root, 'machine/card-run.mjs'), 'changed\n');
+  writeFileSync(join(root, 'machine/card-run.ts'), 'changed\n');
   const failures = checkPrograms(root);
   assert.equal(failures.length, 1);
-  assert.match(failures[0], /machine\/card-run\.mjs changed/);
+  assert.match(failures[0], /machine\/card-run\.ts changed/);
   assert.match(failures[0], /--write/);
   rmSync(root, { recursive: true, force: true });
 });
@@ -48,9 +48,9 @@ test('a new program in the machine folder fails until the list names it', () => 
 
 test('a listed program that is gone fails', () => {
   const root = plant();
-  rmSync(join(root, 'machine/card-run.mjs'));
+  rmSync(join(root, 'machine/card-run.ts'));
   const failures = checkPrograms(root);
   assert.equal(failures.length, 1);
-  assert.match(failures[0], /machine\/card-run\.mjs, which no longer exists/);
+  assert.match(failures[0], /machine\/card-run\.ts, which no longer exists/);
   rmSync(root, { recursive: true, force: true });
 });

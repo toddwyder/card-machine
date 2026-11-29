@@ -3,7 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildFixture, FLOW_DIR, NOW, READY_FILE, SUBSCRIPTIONS_FILE } from './flow-fixture.mjs';
+import { buildFixture, FLOW_DIR, NOW, READY_FILE, SUBSCRIPTIONS_FILE } from './flow-fixture.ts';
 
 const PORT = Number(process.env.PORT ?? 4314);
 const URL_UNDER_TEST = `http://127.0.0.1:${PORT}/control`;
@@ -31,7 +31,7 @@ const app = spawn('npx', ['next', 'start', '--hostname', '127.0.0.1', '--port', 
 
 app.on('exit', code => process.exit(code ?? 0));
 
-const ready = async () => {
+const ready = async (): Promise<void> => {
   for (let tryCount = 0; tryCount < 120; tryCount += 1) {
     try {
       const response = await fetch(URL_UNDER_TEST, { redirect: 'manual' });

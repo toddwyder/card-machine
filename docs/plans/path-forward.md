@@ -20,20 +20,21 @@ Working document. Each line is a decision Todd agreed in conversation.
 - **Advisor**: checks evidence against what Todd actually uses, helps Todd think, keeps retro notes. Instructions to the planner agent are fixed one-liners.
 
 ## Flow of a card
-Revised 30 Oct 2026; the details are in [30 October decisions](#30-october-decisions-todd-the-connected-path).
+Revised 29 Nov 2026; the details are in [29 November decisions](#29-november-decisions-todd-one-press-runs-the-card) and [30 October decisions](#30-october-decisions-todd-the-connected-path).
 
 | Step | What happens | Who |
 |---|---|---|
 | Idea | Talk it through with `wayfinder` (big work), `grill-with-docs` (sharpen a plan; writes glossary) or `triage` (writes the card, including its UAT steps); `/recall` first to catch up on past attempts | Todd + planner agent |
 | Settle | Todd reads the card and says "settled"; it moves to Ready | Todd |
-| Build | One pstack session builds, reviews code (`/interrogate`, whose adversaries must prove each finding by running it) and runs Prove It Works against the card's UAT steps, then opens the PR | Machine |
-| Shipping | Independent per-criterion verdict on the Prove It Works evidence; a FAIL goes to Remediation | Machine (Shipping model) |
+| Start | Todd presses Start on the card; that press is the operator's go, and the run is Autopilot-full as pstack writes it | Todd |
+| Build, verify, merge | One Autopilot-full run carries the card to its end: owners build each pull request in its own worktree, independent verifiers give per-criterion verdicts, and an owner merges once the verdicts pass against the current main. The Run view names the playbook's own stage and step the whole way | Machine |
 | Preview | The candidate runs at its own address | Machine |
 | Smoke test | The whole regression suite runs on the preview | Machine |
-| Merge | Shipping merges once its PASS covers the current code; nothing waits on Todd | Machine |
 | Live check | The live address serves the merged commit and the regression suite passes there; the card goes Complete | Machine |
 | UAT | Todd follows the card's UAT steps on what is live | Todd |
 | Retro | Retro on every card; `/correct` when the card went wrong; metrics recorded; clean-up | Machine |
+
+A run that cannot finish stops and names the check it stopped on, on the Run view and on the card. Nothing waits on Todd unless the run stopped (Todd, 29 Nov 2026).
 
 ## Pre-plan retired (11:17)
 - Retired as a skill: its parts are covered by `wayfinder` / `grill-with-docs` / `triage` at the Idea step, by pstack at build (`how`, `architect`, prototype, prove-it-works, formal verification), and by learning tests in CI.
@@ -124,7 +125,7 @@ The clean-up is built by the planner agent in a fresh session. From card 5 on, t
 - **Harness.** Mastra Code's stock coding agent and stock subagents. No custom agents.
 - **pstack source.** pstack comes from the `backnotprop/pstack` mirror at commit `fad8d01` (version 0.15.32), not Cursor's copy, because the mirror's harness rewrites are what let pstack run outside Cursor.
 - **Models for pstack.** Paid models for all pstack roles and panels, configured in `dashboard/config/roles.json` and by running `/setup-pstack` during the hand run, not written by hand. Budget: medium.
-- **At setup.** Accept the generated verification skill, which replaces `verify-julia`. Decline formal verification; JUL-271 owes it. Setup's changes reach `main` through a pull request using pstack's Opening a PR and Babysit; pstack's Shipping lands it. The proof is the generator's end-to-end proof plus a screenshot of the home page taken on the server.
+- **At setup.** Accept the generated verification skill, which replaces `verify-julia`. Decline formal verification; JUL-271 owes it. Setup's changes reach `main` through a pull request using pstack's Opening a PR and Babysit; pstack's Autopilot-full lands it. The proof is the generator's end-to-end proof plus a screenshot of the home page taken on the server.
 - **JUL-252 is canceled as superseded.** The evidence-review instruction agreed earlier on 25 October is superseded and must not be sent.
 
 ## 26 October decisions (Todd)
@@ -163,3 +164,12 @@ These override earlier lines in this file where they differ. Every step below st
 - **Memory model.** Observational memory (observer and reflector) moves out of `price-corrections.json`'s `freeModels` list onto its own `Memory` line in the model picker (`dashboard/config/roles.json`, saved in `~/.config/julia/lead-role-models.md`). Its chosen paid model lives in `dashboard/config/roles.json`, picked after a side-by-side test against two free models on a 33,825-token slice of JUL-362/build-1.
 - **Task tools and task list enforcement.** A card's Lead always carries its task tools. During a build, if the Lead starts working without opening a task list, the machine reminds it within its first few steps and stops the card if it still keeps none.
 - **Memory failure.** Mastra's `failurePolicy` default (`abort`) stays as installed. When the memory model fails after Mastra's retries, the card stops and its stop report names the memory model and the failure.
+
+## 29 November decisions (Todd): one press runs the card
+
+These override earlier lines in this file where they differ (Todd, 29 Nov 2026).
+- **Start runs stock Autopilot-full.** Pressing Start on a prepared card begins pstack's Autopilot-full playbook as that card's whole queue, and the press is the operator's go, so the run never stops to ask who authorised it. No rule is added on top of the playbook; every deviation the harness forces is named in the pull request that caused it.
+- **The run works in its own checkout.** Start gives each card run a git worktree off `main`, so mission control's own checkout stays on `main` and clean while the run and its owners work. The worktree is removed when the run ends with nothing unsaved in it; otherwise it stays, and the run's record names its path.
+- **The Run view speaks pstack's names.** The stage is the playbook the press began, Autopilot-full, from the first frame, and the steps are the session's own to-do list in the playbook's words.
+- **A stop names its check.** A run that stops records the check it stopped on, the Run view says so in the run's own words, and the same words are commented on the card in Linear. This supersedes the 30 October **Merge** line: Shipping no longer merges by itself; Autopilot-full's owner merges once the verifiers' verdicts pass against the current main.
+- **Every verdict says who gave it.** A verdict names the agent and the model behind it, apart from the writer's, so Todd can tell a fresh verifier from the hand that wrote the code.

@@ -3,9 +3,10 @@
 // test can pin every state and every warning without a browser or a run.
 //
 // The stage is the playbook the session is following, and the steps are the session's own to-do
-// list. The stage is read from the words of the items: pstack writes the steps in its own words,
-// so the id it gives them says nothing reliable. Each item votes for the playbook whose step it
-// matches best; the step in hand decides, and failing that the last step written, which is how a
+// list. Start records the playbook it began, and that name holds for the whole run. Otherwise the
+// stage is read from the words of the items: pstack writes the steps in its own words, so the id
+// it gives them says nothing reliable. Each item votes for the playbook whose step it matches
+// best; the step in hand decides, and failing that the last step written, which is how a
 // session's list reads when it appends the next playbook instead of rewriting.
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -13,9 +14,94 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readingReason } from './reading-reasons.mjs';
 
+export type StepStatus = 'pending' | 'in_progress' | 'completed';
+
+// One line of a playbook, with the two readings a to-do item is matched against.
+export type PlaybookStep = { text: string; index: number; nameWords: Set<string>; words: Set<string> };
+
+export type Playbook = { id: string; steps: PlaybookStep[] };
+
+// A to-do item as the session wrote it. Its fields are read as they arrive, so they are unknown.
+export type Task = { id?: string; content?: unknown; status?: unknown };
+
+export type Step = { id: string; title: string; short: string; status: StepStatus; playbook: string };
+
+export type Steps = {
+  list: Step[];
+  index: number | null;
+  total: number;
+  current: Step | null;
+  stage: string;
+};
+
+export type Warning = { kind: string; title: string; text: string; subscription?: string };
+
+// A subscription's reading as a caller offers it. Whatever it carries that is not a known short
+// reason is replaced, so this stays a boundary type rather than something the screen redraws.
+export type WindowReading = { window?: unknown; percentLeft?: unknown; resetsAt?: unknown };
+
+export type SubscriptionReading = {
+  id?: unknown;
+  name?: unknown;
+  status?: unknown;
+  readAt?: unknown;
+  reason?: unknown;
+  windows?: WindowReading[];
+};
+
+export type FoldedSubscription = {
+  id: string;
+  name: string;
+  status: 'fresh' | 'unknown';
+  readAt: number | null;
+  reason?: string;
+  windows?: { window: 'weekly' | 'five_hour'; percentLeft: number; resetsAt: number | null; low: boolean }[];
+};
+
+export type RunViewSettings = {
+  stuckAfterMs: number;
+  quotaLowPercent: number;
+  burningFastTokensPerMinute: number;
+};
+
+// The record Start wrote and the session kept current, as read back from disk.
+export type SessionRecord = {
+  card?: unknown;
+  title?: unknown;
+  status?: string;
+  startedAt?: unknown;
+  endedAt?: unknown;
+  lastActivityAt?: unknown;
+  tokens?: unknown;
+  tasks?: Task[] | null;
+  playbook?: string | null;
+  failure?: { check?: unknown } | null;
+};
+
+export type Run = {
+  card: unknown;
+  title: string;
+  status: string;
+  ended: null;
+  startedAt: number | null;
+  runningMs: number | null;
+  stage: string;
+  step: string | null;
+  steps: Steps;
+  usage: { tokens: number; dollarsEstimate: null };
+};
+
+export type RunViewSnapshot = {
+  observedAt: number;
+  run: Run | null;
+  lastResult: { status: string; at: number | null } | null;
+  subscriptions: FoldedSubscription[];
+  warnings: Warning[];
+};
+
 // A run is in one of these at a time. The table is the only place a state becomes a word or a
 // warning, so nothing downstream re-decides what "stuck" means.
-export const RUN_STATES = Object.freeze({
+export const RUN_STATES: Readonly<Record<string, string>> = Object.freeze({
   running: 'Running',
   waiting_for_you: 'Waiting for you',
   stuck: 'Stuck',
@@ -24,7 +110,7 @@ export const RUN_STATES = Object.freeze({
   ended_unknown: 'Ended, result unknown',
 });
 
-export const WARNING_TITLES = Object.freeze({
+export const WARNING_TITLES: Readonly<Record<string, string>> = Object.freeze({
   stopped: 'Stopped',
   stuck: 'Stuck',
   ended_unknown: 'Ended without a result',
@@ -32,11 +118,11 @@ export const WARNING_TITLES = Object.freeze({
   burning_fast: 'Burning tokens fast',
 });
 
-export const WINDOW_LABELS = Object.freeze({ five_hour: '5-hour window', weekly: 'week' });
+export const WINDOW_LABELS: Readonly<Record<string, string>> = Object.freeze({ five_hour: '5-hour window', weekly: 'week' });
 
 // A playbook's kebab-case name as a person reads it. The short words keep their own shape,
 // because "Opens a PR" is not how anyone writes it.
-const PLAYBOOK_NAMES = Object.freeze({
+const PLAYBOOK_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'bug-fix': 'Bug fix',
   'figure-it-out': 'Figure it out',
   'opening-a-pr': 'Opening a PR',
@@ -54,18 +140,18 @@ const PLAYBOOK_NAMES = Object.freeze({
   'authoring-a-skill': 'Authoring a skill',
 });
 
-export function playbookName(playbook) {
+export function playbookName(playbook: unknown): string {
   const id = String(playbook ?? '');
   if (!id) return '';
   if (PLAYBOOK_NAMES[id]) return PLAYBOOK_NAMES[id];
   return id.split('-').filter(Boolean).map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
 }
 
-const number = value => (Number.isFinite(Number(value)) ? Number(value) : 0);
+const number = (value: unknown): number => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
 const STEP_PILL_CHARS = 42;
 
-const STEP_STATUS = Object.freeze({ pending: 'pending', in_progress: 'in_progress', completed: 'completed' });
+const STEP_STATUS: Readonly<Record<string, StepStatus>> = Object.freeze({ pending: 'pending', in_progress: 'in_progress', completed: 'completed' });
 
 // Playbooks live in the skill, one file each, and are read once when this module loads. A stage
 // word and a step's words must be compared the same way every time, so the reading is a constant.
@@ -83,7 +169,7 @@ const STOP_WORDS = new Set([
   'each', 'every', 'any', 'all', 'own', 'use', 'uses', 'via', 'per',
 ]);
 
-const words = text => new Set(
+const words = (text: unknown): Set<string> => new Set(
   String(text ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length > 1 && !STOP_WORDS.has(word)),
 );
 
@@ -93,21 +179,21 @@ const BULLET = /^[-*]\s+(.*)$/;
 const NOT_A_STEP = /^\*\*Reply:\*\*/;
 
 // A markdown line with its emphasis and code marks taken out, so matching compares words.
-const plain = line => line.replace(/[`*_]/g, '').trim();
+const plain = (line: string): string => line.replace(/[`*_]/g, '').trim();
 
-const firstSentence = text => String(text ?? '').split(/(?<=[.!?])\s/)[0];
+const firstSentence = (text: unknown): string => String(text ?? '').split(/(?<=[.!?])\s/)[0] ?? '';
 
 /**
  * The steps of one playbook file, as a person reads them: its numbered list if it has one, else
  * its top-level bullets, else the sentences of its prose. Continuation lines belong to the step
  * above them, because a step's detail follows its first line.
  */
-export function playbookSteps(text) {
+export function playbookSteps(text: unknown): string[] {
   const raw = String(text ?? '').split('\n');
-  const numbered = [];
-  const bullets = [];
-  const paragraphs = [];
-  let paragraph = [];
+  const numbered: string[][] = [];
+  const bullets: string[][] = [];
+  const paragraphs: string[][] = [];
+  let paragraph: string[] = [];
 
   for (const line of raw) {
     if (HEADING.test(line) || NOT_A_STEP.test(line.trim())) continue;
@@ -136,7 +222,7 @@ export function playbookSteps(text) {
   }
   if (paragraph.length) paragraphs.push(paragraph);
 
-  const joinSteps = list => list.map(parts => parts.join(' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const joinSteps = (list: string[][]): string[] => list.map(parts => parts.join(' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
   if (numbered.length) return joinSteps(numbered);
   if (bullets.length) return joinSteps(bullets);
   return paragraphs
@@ -145,7 +231,7 @@ export function playbookSteps(text) {
     .filter(sentence => sentence.split(/\s+/).filter(Boolean).length >= 2);
 }
 
-export function readPlaybooks(dir = PLAYBOOKS_DIR) {
+export function readPlaybooks(dir: string = PLAYBOOKS_DIR): Playbook[] {
   return readdirSync(dir)
     .filter(name => name.endsWith('.md'))
     .map(name => name.slice(0, -3))
@@ -172,15 +258,17 @@ const MATCH_SCORE = 1;
 const MATCH_WORDS = 2;
 const EPSILON = 1e-9;
 
-const sharedWords = (a, b) => {
+type Match = { playbook: string; score: number };
+
+const sharedWords = (a: Set<string>, b: Set<string>): number => {
   let shared = 0;
   for (const word of a) if (b.has(word)) shared += 1;
   return shared;
 };
 
 // A word in a to-do item that only one playbook writes says which playbook the item is about.
-function wordOwners(playbooks) {
-  const owners = new Map();
+function wordOwners(playbooks: Playbook[]): Map<string, Set<string>> {
+  const owners = new Map<string, Set<string>>();
   for (const playbook of playbooks) {
     for (const step of playbook.steps) {
       for (const word of step.words) {
@@ -204,11 +292,11 @@ function wordOwners(playbooks) {
  * A step that several playbooks carry ("Run Opening a PR") gives its vote to each of them, so it
  * can never take a vote away from the playbook the rest of the list points at.
  */
-function bestSteps(itemWords, playbooks) {
-  const matches = [];
+function bestSteps(itemWords: Set<string>, playbooks: Playbook[]): Match[] {
+  const matches: Match[] = [];
   let bestScore = 0;
   for (const playbook of playbooks) {
-    let best = null;
+    let best: { step: PlaybookStep; score: number } | null = null;
     for (const step of playbook.steps) {
       const inName = sharedWords(itemWords, step.nameWords);
       const inWhole = sharedWords(itemWords, step.words);
@@ -224,14 +312,15 @@ function bestSteps(itemWords, playbooks) {
 }
 
 // A one-word item ("Do it less.") is matched only by a word no other playbook writes.
-function thinMatches(itemWords, playbooks, owners) {
+function thinMatches(itemWords: Set<string>, _playbooks: Playbook[], owners: Map<string, Set<string>>): Match[] {
   const word = [...itemWords][0];
-  if (!word || owners.get(word)?.size !== 1) return [];
-  return [{ playbook: [...owners.get(word)][0], score: 1 }];
+  const owned = word ? owners.get(word) : undefined;
+  if (!word || !owned || owned.size !== 1) return [];
+  return [{ playbook: [...owned][0] as string, score: 1 }];
 }
 
 // A pill holds the first sentence of the step, cut at a word boundary when that is still long.
-function pillText(text) {
+function pillText(text: string): string {
   const sentence = text.split(/(?<=[.!?])\s/)[0].replace(/\.$/, '');
   if (sentence.length <= STEP_PILL_CHARS) return sentence;
   const head = sentence.slice(0, STEP_PILL_CHARS);
@@ -247,19 +336,29 @@ function pillText(text) {
  * list is the winning playbook's items in the winning playbook's order, so an item the session
  * appended (rather than replaced) cannot drag its old playbook's steps back onto the screen.
  */
-export function runSteps(tasks, playbooks = PLAYBOOKS) {
+type Item = {
+  position: number;
+  title: string;
+  status: StepStatus;
+  itemWords: Set<string>;
+  playbooks?: Set<string>;
+};
+
+type Vote = { playbook: string; count: number; lastPosition: number };
+
+export function runSteps(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS, declared: string | null = null): Steps {
   const owners = wordOwners(playbooks);
-  const items = (tasks ?? []).map((task, position) => {
+  const items: Item[] = (tasks ?? []).map((task, position) => {
     const title = String(task.content ?? '').trim();
     return {
       position,
       title,
-      status: STEP_STATUS[task.status] ?? 'pending',
+      status: STEP_STATUS[String(task.status)] ?? 'pending',
       itemWords: words(title),
     };
   }).filter(item => item.title && item.itemWords.size > 0);
 
-  const votes = new Map();
+  const votes = new Map<string, Vote>();
   for (const item of items) {
     const matches = item.itemWords.size < MATCH_WORDS
       ? thinMatches(item.itemWords, playbooks, owners)
@@ -274,7 +373,7 @@ export function runSteps(tasks, playbooks = PLAYBOOKS) {
     }
   }
 
-  const mostVotes = (a, b) => {
+  const mostVotes = (a: Vote, b: Vote): number => {
     if (a.count !== b.count) return b.count - a.count;
     if (a.lastPosition !== b.lastPosition) return b.lastPosition - a.lastPosition;
     return a.playbook.localeCompare(b.playbook);
@@ -285,42 +384,63 @@ export function runSteps(tasks, playbooks = PLAYBOOKS) {
   const inHand = items.findLast(item => item.status === 'in_progress' && item.playbooks?.size);
   const written = items.findLast(item => item.playbooks?.size);
   const focus = inHand ?? written;
-  const winner = focus
-    ? [...focus.playbooks].map(id => votes.get(id)).toSorted(mostVotes)[0]
+  const wrote: Vote | undefined = focus
+    ? ([...focus.playbooks ?? []].map(id => votes.get(id)).filter((vote): vote is Vote => Boolean(vote)).toSorted(mostVotes)[0])
     : [...votes.values()].toSorted(mostVotes)[0];
+  // Start records the playbook its press began, and stock Autopilot-full runs the whole card as
+  // that queue. A declared playbook is the stage until the run ends, even before the session has
+  // written any step, so the screen never shows a blank stage or another playbook's name.
+  const declaredPlaybook = declared && playbooks.some(playbook => playbook.id === declared) ? declared : null;
+  const winner = declaredPlaybook ? { playbook: declaredPlaybook } : wrote;
 
   // The list is the session's own order, which is the order it wrote the steps in. A step it wrote
   // in words no playbook uses still belongs to the run, so it stays; a step that points at another
-  // playbook is one it has moved on from, so it goes.
-  const list = winner
-    ? items.filter(item => !item.playbooks || item.playbooks.has(winner.playbook)).map(item => ({
-      id: String(tasks[item.position]?.id ?? ''),
-      title: item.title,
-      short: pillText(item.title),
-      status: item.status,
-      playbook: winner.playbook,
-    }))
+  // playbook is one it has moved on from, so it goes. A run with a declared playbook is one queue,
+  // so every step the session writes stays and the stage keeps its declared name.
+  let list: Step[] = winner
+    ? items
+      .filter(item => declaredPlaybook || !item.playbooks || item.playbooks.has(winner.playbook))
+      .map(item => ({
+        id: String((tasks ?? [])[item.position]?.id ?? ''),
+        title: item.title,
+        short: pillText(item.title),
+        status: item.status,
+        playbook: winner.playbook,
+      }))
     : [];
+  // A run whose session has not written a step yet still shows the playbook it is on: its own
+  // steps, all pending, in pstack's own words.
+  if (winner && list.length === 0) {
+    const playbook = playbooks.find(entry => entry.id === winner.playbook);
+    list = (playbook?.steps ?? []).map((step, position) => ({
+      id: `${winner.playbook}-${position + 1}`,
+      title: step.text,
+      short: pillText(step.text),
+      status: 'pending',
+      playbook: winner.playbook,
+    }));
+  }
   const runningIndex = list.findIndex(step => step.status === 'in_progress');
   const passed = list.filter(step => step.status === 'completed').length;
   // With nothing in hand, the run is on the next step it has not passed, so a fresh run reads
   // "step 1 of 8" and a finished one reads its last step rather than none.
   const index = list.length === 0 ? null : runningIndex >= 0 ? runningIndex + 1 : Math.min(list.length, passed + 1);
-  const current = list[index - 1] ?? null;
-  const stage = current ? playbookName(current.playbook) : '';
+  const current: Step | null = index === null ? null : list[index - 1] ?? null;
+  const stage = playbookName(declaredPlaybook ?? current?.playbook ?? '');
   return { list, index, total: list.length, current, stage };
 }
 
-function foldSubscriptions(subscriptions, settings) {
+function foldSubscriptions(subscriptions: SubscriptionReading[] | null | undefined, settings: RunViewSettings): FoldedSubscription[] {
   return (subscriptions ?? []).map(subscription => {
-    const base = { id: String(subscription.id ?? ''), name: String(subscription.name ?? subscription.id ?? 'Subscription'), status: subscription.status === 'fresh' ? 'fresh' : 'unknown', readAt: number(subscription.readAt) || null };
+    const base: FoldedSubscription = { id: String(subscription.id ?? ''), name: String(subscription.name ?? subscription.id ?? 'Subscription'), status: subscription.status === 'fresh' ? 'fresh' : 'unknown', readAt: number(subscription.readAt) || null };
     // An unknown reading says why, in one of the four short reasons. Anything else a caller
     // offers (an error message, a status code) becomes "reading failed", so no provider text
     // can reach the browser through this field.
     if (base.status === 'unknown') return { ...base, reason: readingReason(subscription.reason) };
+    const windows = Array.isArray(subscription.windows) ? subscription.windows : [];
     return {
       ...base,
-      windows: (subscription.windows ?? []).map(window => ({
+      windows: windows.map(window => ({
         window: window.window === 'weekly' ? 'weekly' : 'five_hour',
         percentLeft: Math.round(number(window.percentLeft)),
         resetsAt: Number.isFinite(Number(window.resetsAt)) ? Number(window.resetsAt) : null,
@@ -332,19 +452,33 @@ function foldSubscriptions(subscriptions, settings) {
 
 // The warning measures what the whole run spends, not one call: a run's cost is the sum of many
 // calls, and one large call on a long run is not the thing to catch.
-function tokensPerMinute(tokens, runMs) {
+function tokensPerMinute(tokens: number, runMs: number): number {
   if (!Number.isFinite(tokens) || tokens <= 0) return 0;
   const minutes = Math.max(1, (Number.isFinite(runMs) ? runMs : 0) / 60000);
   return Math.round(tokens / minutes);
 }
 
-function deriveWarnings({ state, steps, tokens = 0, runMs = 0, idleMs, subscriptions, settings }) {
-  const warnings = [];
+type WarningArgs = {
+  state: string | null;
+  steps: { current: Step | null };
+  failure?: { check?: unknown } | null;
+  tokens?: number;
+  runMs?: number;
+  idleMs?: number | null;
+  subscriptions: FoldedSubscription[];
+  settings: RunViewSettings;
+};
+
+function deriveWarnings({ state, steps, failure = null, tokens = 0, runMs = 0, idleMs, subscriptions, settings }: WarningArgs): Warning[] {
+  const warnings: Warning[] = [];
   if (state === 'stopped') {
+    const check = String(failure?.check ?? '').trim();
     warnings.push({
       kind: 'stopped',
       title: WARNING_TITLES.stopped,
-      text: steps.current ? `The run stopped at “${steps.current.short}”.` : 'The run stopped before it finished.',
+      text: check
+        ? `The run stopped at “${check}”.`
+        : steps.current ? `The run stopped at “${steps.current.short}”.` : 'The run stopped before it finished.',
     });
   }
   if (state === 'ended_unknown') {
@@ -360,13 +494,13 @@ function deriveWarnings({ state, steps, tokens = 0, runMs = 0, idleMs, subscript
   }
   for (const subscription of subscriptions) {
     if (subscription.status !== 'fresh') continue;
-    for (const window of subscription.windows) {
+    for (const window of subscription.windows ?? []) {
       if (!window.low) continue;
       warnings.push({
         kind: 'quota_low',
         title: WARNING_TITLES.quota_low,
         subscription: subscription.name,
-        text: `${subscription.name}: ${window.percentLeft}% of this ${WINDOW_LABELS[window.window]} left.`,
+        text: `${subscription.name}: ${window.percentLeft}% of this ${WINDOW_LABELS[String(window.window)]} left.`,
       });
     }
   }
@@ -381,7 +515,7 @@ function deriveWarnings({ state, steps, tokens = 0, runMs = 0, idleMs, subscript
   return warnings;
 }
 
-export function runState({ status = 'running', idleMs = null, settings }) {
+export function runState({ status = 'running', idleMs = null, settings }: { status?: string; idleMs?: number | null; settings: RunViewSettings }): string {
   if (status === 'finished') return 'finished';
   if (status === 'stopped') return 'stopped';
   if (status === 'unknown') return 'ended_unknown';
@@ -394,7 +528,7 @@ export function runState({ status = 'running', idleMs = null, settings }) {
  * `session` is null when no card has been started, and the record of the last run otherwise.
  * Its `status` is 'running' while the run is live, then 'finished', 'stopped' or 'unknown'.
  */
-export function foldRunView({ session = null, subscriptions = [], settings, now = Date.now() }) {
+export function foldRunView({ session = null, subscriptions = [], settings, now = Date.now() }: { session?: SessionRecord | null; subscriptions?: SubscriptionReading[]; settings: RunViewSettings; now?: number }): RunViewSnapshot {
   const foldedSubscriptions = foldSubscriptions(subscriptions, settings);
   if (!session) {
     return { observedAt: now, run: null, lastResult: null, subscriptions: foldedSubscriptions, warnings: deriveWarnings({ state: null, steps: { current: null }, tokens: 0, runMs: 0, idleMs: null, subscriptions: foldedSubscriptions, settings }) };
@@ -407,13 +541,13 @@ export function foldRunView({ session = null, subscriptions = [], settings, now 
     ? number(session.lastActivityAt)
     : startedAt;
   const idleMs = lastActivityAt === null ? null : Math.max(0, now - lastActivityAt);
-  const steps = runSteps(session.tasks);
+  const steps = runSteps(session.tasks, PLAYBOOKS, session.playbook);
   const live = !session.endedAt && session.status === 'running';
   const state = runState({ status: live ? 'running' : session.status, idleMs, settings });
   // The rate covers the run's whole life so far, which is what the screen's token count shows.
   const tokens = number(session.tokens);
   const runMs = startedAt === null ? 0 : Math.max(0, now - startedAt);
-  const warnings = deriveWarnings({ state, steps, tokens, runMs, idleMs, subscriptions: foldedSubscriptions, settings });
+  const warnings = deriveWarnings({ state, steps, failure: session.failure, tokens, runMs, idleMs, subscriptions: foldedSubscriptions, settings });
   const endedAt = number(session.endedAt) || null;
 
   if (!live) {

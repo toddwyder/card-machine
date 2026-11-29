@@ -4,8 +4,8 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expect } from 'e2e';
 import type { Screen } from 'e2e';
-import { NOW, RUN_FILE, STATE_FILE, prepare, recordSpend } from '../dashboard/tests/flow-fixture.mjs';
-import { readPlaybooks } from '../dashboard/lib/run-view.mjs';
+import { NOW, RUN_FILE, STATE_FILE, prepare, recordSpend } from '../dashboard/tests/flow-fixture.ts';
+import { readPlaybooks } from '../dashboard/lib/run-view.ts';
 
 // What `/control/api/run-view` answers, as far as these tests read it.
 type RunSteps = { index: number; total: number; list: readonly { short: string }[] };

@@ -1,28 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { foldRunView, playbookName, readPlaybooks, runSteps } from './run-view.mjs';
+import { foldRunView, playbookName, readPlaybooks, runSteps } from './run-view.ts';
+import type { Playbook, RunViewSettings, RunViewSnapshot, SessionRecord, Task } from './run-view.ts';
 
-const settings = { stuckAfterMs: 420000, quotaLowPercent: 20, burningFastTokensPerMinute: 25000 };
+const settings: RunViewSettings = { stuckAfterMs: 420000, quotaLowPercent: 20, burningFastTokensPerMinute: 25000 };
 const now = Date.parse('2026-11-27T12:00:00Z');
 
 // The steps are read from the skill itself, because that is what the screen compares a session's
 // to-do list against. A fixture that invented its own step text would prove nothing.
-const playbooks = readPlaybooks();
-const stepsOf = playbook => playbooks.find(candidate => candidate.id === playbook).steps.map(step => step.text);
+const playbooks: Playbook[] = readPlaybooks();
+const stepsOf = (playbook: string): string[] => playbooks.find(candidate => candidate.id === playbook)!.steps.map(step => step.text);
 
 // A to-do list as a session writes it: a playbook's own steps, in order, with one status each.
 // The ids say nothing a playbook can be read from: what a session calls its own steps is not
 // something the screen can lean on.
-const listOf = (playbook, statuses, detail = () => '') => stepsOf(playbook).map((text, index) => ({
+const listOf = (playbook: string, statuses: string[], detail: (index: number) => string = () => ''): Task[] => stepsOf(playbook).map((text, index) => ({
   id: `step-${playbook}-${index + 1}`,
   content: `${text}${detail(index)}`,
   status: statuses[index] ?? 'pending',
 }));
 
 // One item, on one step of a playbook: `step('feature', 2, 'in_progress')`.
-const step = (playbook, order, status, content = stepsOf(playbook)[order - 1]) => ({ id: `step-${playbook}-${order}`, content, status });
+const step = (playbook: string, order: number, status: string, content: string = stepsOf(playbook)[order - 1]): Task => ({ id: `step-${playbook}-${order}`, content, status });
 
-const session = (overrides = {}) => ({
+type SessionOverrides = Partial<SessionRecord>;
+
+const session = (overrides: SessionOverrides = {}) => ({
   card: 'JUL-419',
   title: 'Todd presses Start on a card',
   startedAt: now - 60000,
@@ -35,7 +38,7 @@ const session = (overrides = {}) => ({
   ...overrides,
 });
 
-const fold = overrides => foldRunView({ session: session(overrides), subscriptions: [], settings, now });
+const fold = (overrides: SessionOverrides = {}): RunViewSnapshot => foldRunView({ session: session(overrides), subscriptions: [], settings, now });
 
 test('every playbook names itself as the stage when its own steps are on the list', () => {
   assert.ok(playbooks.length >= 20, 'the playbooks were found');
@@ -44,7 +47,7 @@ test('every playbook names itself as the stage when its own steps are on the lis
     assert.equal(steps.stage, playbookName(playbook.id), `${playbook.id} names itself`);
     assert.equal(steps.total, playbook.steps.length, `${playbook.id} shows every step it has`);
     assert.equal(steps.index, 1, `${playbook.id} starts on its first step`);
-    assert.equal(steps.current.title, playbook.steps[0].text);
+    assert.equal(steps.current!.title, playbook.steps[0].text);
   }
 });
 
@@ -56,7 +59,7 @@ test('the stage is the playbook of the step the run is on', () => {
   assert.equal(steps.stage, 'Feature');
   assert.equal(steps.index, 2);
   assert.equal(steps.total, 8);
-  assert.equal(steps.current.title, stepsOf('feature')[1]);
+  assert.equal(steps.current!.title, stepsOf('feature')[1]);
 });
 
 test('a session that writes its own detail after a step still lands on that step', () => {
@@ -67,7 +70,7 @@ test('a session that writes its own detail after a step still lands on that step
   assert.equal(steps.stage, 'Feature');
   assert.equal(steps.total, 8);
   assert.equal(steps.index, 5);
-  assert.equal(steps.current.title, tasks[4].content);
+  assert.equal(steps.current!.title, tasks[4].content);
 });
 
 test('the run follows the session into the playbook it appended after its own', () => {
@@ -109,13 +112,40 @@ test('a finished list reads its last step, and a list no playbook writes reads n
   assert.deepEqual(runSteps([{ id: 'card-branch', content: 'Branch', status: 'pending' }]).list, []);
 });
 
+test('a declared playbook names the stage and its own steps before the session writes any', () => {
+  // Start records the playbook it began, so the screen has a stage from the first frame rather
+  // than waiting for the session to write a to-do item the playbooks can be read from.
+  const declared = runSteps([], playbooks, 'autopilot-full');
+  assert.equal(declared.stage, 'Autopilot-full');
+  assert.equal(declared.total, stepsOf('autopilot-full').length);
+  assert.equal(declared.index, 1);
+  assert.equal(declared.current!.title, stepsOf('autopilot-full')[0]);
+  assert.deepEqual(declared.list.map(entry => entry.status), Array(declared.total).fill('pending'));
+
+  const run = fold({ playbook: 'autopilot-full' }).run!;
+  assert.equal(run.stage, 'Autopilot-full');
+  assert.equal(run.steps.index, 1);
+  assert.equal(run.steps.total, stepsOf('autopilot-full').length);
+});
+
+test('a declared playbook keeps its name while the session writes the work its own steps', () => {
+  // Autopilot-full carries the card, and the root session names the work it hands out. The stage
+  // stays the playbook Start began; the step in hand moves with the session's list.
+  const tasks = listOf('feature', []);
+  tasks[2].status = 'in_progress';
+  const steps = runSteps(tasks, playbooks, 'autopilot-full');
+  assert.equal(steps.stage, 'Autopilot-full');
+  assert.equal(steps.total, 8);
+  assert.equal(steps.index, 3);
+});
+
 test('only a live session is drawn as a run', () => {
-  const run = fold({ tasks: listOf('feature', ['in_progress']) }).run;
+  const run = fold({ tasks: listOf('feature', ['in_progress']) }).run!;
   assert.equal(run.status, 'running');
   assert.equal(run.card, 'JUL-419');
   assert.equal(run.runningMs, 60000);
   assert.equal(run.stage, 'Feature');
-  assert.ok(stepsOf('feature')[0].startsWith(run.step), 'the step on screen names the step in hand');
+  assert.ok(stepsOf('feature')[0].startsWith(run.step!), 'the step on screen names the step in hand');
   assert.equal(run.steps.total, 8);
   assert.equal(run.usage.dollarsEstimate, null);
 });
@@ -124,8 +154,8 @@ test('an ended session leaves the quiet screen with its result', () => {
   for (const [status, expected] of [['finished', 'finished'], ['stopped', 'stopped'], ['unknown', 'ended_unknown']]) {
     const snapshot = fold({ status, endedAt: now - 1000, tasks: [step('feature', 1, 'completed')] });
     assert.equal(snapshot.run, null);
-    assert.equal(snapshot.lastResult.status, expected);
-    assert.equal(snapshot.lastResult.at, now - 1000);
+    assert.equal(snapshot.lastResult!.status, expected);
+    assert.equal(snapshot.lastResult!.at, now - 1000);
   }
   assert.equal(foldRunView({ session: null, subscriptions: [], settings, now }).lastResult, null);
 });
@@ -134,19 +164,27 @@ test('a session that has gone quiet is stuck, and a stopped one says where it st
   const tasks = listOf('feature', []);
   tasks[4].status = 'in_progress';
   const quiet = fold({ lastActivityAt: now - 8 * 60000, tasks });
-  assert.equal(quiet.run.status, 'stuck');
-  assert.equal(quiet.warnings.find(x => x.kind === 'stuck').text, 'Nothing has happened in the run for 8 minutes.');
+  assert.equal(quiet.run!.status, 'stuck');
+  assert.equal(quiet.warnings.find(x => x.kind === 'stuck')!.text, 'Nothing has happened in the run for 8 minutes.');
 
   const stopped = fold({ status: 'stopped', endedAt: now - 1000, tasks });
-  const text = stopped.warnings.find(x => x.kind === 'stopped').text;
+  const text = stopped.warnings.find(x => x.kind === 'stopped')!.text;
   assert.ok(text.startsWith('The run stopped at “Verify on the matching surface'), text);
+  // A run that stopped says which check failed, in the words of the check, not the step it sat on.
+  const failed = fold({
+    status: 'stopped',
+    endedAt: now - 1000,
+    playbook: 'autopilot-full',
+    failure: { check: 'Swarm-verify: the verifiers re-ran the gates' },
+  }).warnings.find(x => x.kind === 'stopped')!.text;
+  assert.equal(failed, 'The run stopped at “Swarm-verify: the verifiers re-ran the gates”.');
   assert.deepEqual(fold({ status: 'unknown', endedAt: now }).warnings.map(x => x.kind), ['ended_unknown']);
 });
 
 test('a run that spends faster than the limit is a burning warning, naming the rate', () => {
   // 300,000 tokens in ten minutes is 30,000 a minute.
   const burning = fold({ startedAt: now - 10 * 60000, tokens: 300000 }).warnings;
-  assert.equal(burning.find(x => x.kind === 'burning_fast').text, 'The run is using 30,000 tokens a minute.');
+  assert.equal(burning.find(x => x.kind === 'burning_fast')!.text, 'The run is using 30,000 tokens a minute.');
   assert.equal(fold({ startedAt: now - 10 * 60000, tokens: 200000 }).warnings.length, 0);
 });
 
@@ -164,7 +202,7 @@ test('a subscription under the limit names itself and its window', () => {
   const snapshot = foldRunView({ session: null, subscriptions, settings, now });
   assert.deepEqual(snapshot.warnings.map(x => x.kind), ['quota_low']);
   assert.equal(snapshot.warnings[0].text, 'Claude: 12% of this week left.');
-  assert.equal(snapshot.subscriptions[0].windows[0].low, true);
+  assert.equal(snapshot.subscriptions[0].windows![0].low, true);
 });
 
 test('a reading that failed says so in one of the four short reasons', () => {

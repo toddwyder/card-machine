@@ -11,7 +11,7 @@ export default {
         url: process.env.APP_URL ?? `http://127.0.0.1:${port}/control/`,
         command: {
           executable: 'node',
-          args: ['dashboard/tests/start-server.mjs'],
+          args: ['dashboard/tests/start-server.ts'],
           env: { PORT: String(port) },
           log: '.e2e/logs/app.log',
         },
