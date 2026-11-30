@@ -31,14 +31,14 @@ test('new tests inherit the nearest locked dependency owner and server execution
   f.owner('ops/new-owner');
   f.write('ops/new-owner/test/unlisted.test.mjs', '');
   f.write('ops/new-owner/test/server/live.test.mjs', '');
-  f.write('.agents/skills/verify-julia/own.test.mjs', '');
+  f.write('.agents/skills/verify-card-machine/own.test.mjs', '');
   let result = f.run('--plan');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).owners, [
-    { directory: '.', lockfile: 'package-lock.json', runtime: 'node', tests: { local: ['.agents/skills/verify-julia/own.test.mjs'], server: [], browser: [] } },
+    { directory: '.', lockfile: 'package-lock.json', runtime: 'node', tests: { local: ['.agents/skills/verify-card-machine/own.test.mjs'], server: [], browser: [] } },
     { directory: 'ops/new-owner', lockfile: 'ops/new-owner/package-lock.json', runtime: 'node', tests: { local: ['ops/new-owner/test/unlisted.test.mjs'], server: ['ops/new-owner/test/server/live.test.mjs'], browser: [] } },
   ]);
-  rmSync(join(f.root, '.agents/skills/verify-julia'), { recursive: true });
+  rmSync(join(f.root, '.agents/skills/verify-card-machine'), { recursive: true });
   result = f.run('--plan');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).owners[0].tests.local, []);

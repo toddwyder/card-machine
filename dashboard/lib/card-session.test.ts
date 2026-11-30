@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,10 +12,14 @@ import { confirmLaunched, detachedCommand, launcherEnv, readCardSession, startCa
 import { sessionConfig, sessionSettings } from '../../machine/card-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SKILL = readFileSync(join(REPO_ROOT, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8');
+const HOME = mkdtempSync(join(tmpdir(), 'card-home-'));
+const SKILL = '# poteto-mode\n\nFollow the playbooks.\n';
+mkdirSync(join(HOME, '.agents', 'skills', 'poteto-mode'), { recursive: true });
+writeFileSync(join(HOME, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), SKILL);
+test.after(() => rmSync(HOME, { recursive: true, force: true }));
 
 test('the session carries pstack as standing instructions', () => {
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: REPO_ROOT });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: HOME });
   assert.equal(
     config.hostInstructions,
     SKILL,
@@ -24,14 +28,14 @@ test('the session carries pstack as standing instructions', () => {
 });
 
 test('the session cannot ask a question or wait on an approval', () => {
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: REPO_ROOT });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: HOME });
   assert.deepEqual(config.disableBuiltinTools, ['ask_user', 'submit_plan']);
   assert.equal(config.planApprovalStartsGoal, false);
 });
 
 test('every helper call runs on the model the run itself runs on', () => {
   const model = 'commandcode/deepseek/deepseek-v4.1-flash';
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], model, homeRoot: REPO_ROOT });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], model, homeRoot: HOME });
   assert.equal(
     config.initialState?.subagentModelId,
     model,

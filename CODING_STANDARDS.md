@@ -14,7 +14,7 @@ give the reason.
 
 ## Build
 
-Build test-first with `.agents/skills/tdd/SKILL.md`.
+Build test-first with [the tdd skill](/home/ubuntu/home/.agents/skills/tdd/SKILL.md).
 
 ## Reviewer checks
 

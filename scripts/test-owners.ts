@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratchDir } from './scratch-dir.mjs';
-import { JULIA_SKILLS } from './check-pstack-pin.mjs';
 
 type TestEnvironment = 'local' | 'server' | 'browser';
 
@@ -31,9 +30,11 @@ interface ExecuteOptions {
   timeout?: number;
 }
 
+const OWN_SKILLS = new Set(['adversarial-review', 'verify-card-machine']);
+
 function vendored(path: string) {
   if (!path.startsWith('.agents/')) return false;
-  return !JULIA_SKILLS.has(path.split('/')[2]);
+  return !OWN_SKILLS.has(path.split('/')[2]);
 }
 
 export function testOwners(root = process.cwd()): TestPlan {
@@ -96,7 +97,7 @@ function reportFailures(report: string, root: string, cwd: string) {
 }
 
 function execute(command: string, args: string[], cwd: string, { report, root = cwd, environment = {}, timeout }: ExecuteOptions = {}) {
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT' && !key.startsWith('GIT_'))), ...environment };
+  const env = { NODE_ENV: process.env.NODE_ENV ?? 'test', ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT' && !key.startsWith('GIT_'))), ...environment };
   const result = spawnSync(command, args, { cwd, env, stdio: 'inherit', timeout });
   if (report && existsSync(report)) reportFailures(readFileSync(report, 'utf8'), root, cwd);
   if (result.error) throw result.error;
@@ -119,6 +120,7 @@ function installChromium(cwd: string) {
 
 export function runOwnedTests(environment: string, { root = process.cwd(), plan = testOwners(root) }: { root?: string; plan?: TestPlan } = {}) {
   if (!['local', 'server', 'browser'].includes(environment)) throw new Error('Test environment must be local, server, or browser');
+  const playbookFixture = join(root, 'scripts', 'fixtures', 'pstack', 'playbooks');
   for (const owner of plan.owners) {
     const files = owner.tests[environment as TestEnvironment];
     if (!files.length) continue;
@@ -132,8 +134,8 @@ export function runOwnedTests(environment: string, { root = process.cwd(), plan 
         const reporter = fileURLToPath(new URL('./test-owners-playwright.ts', import.meta.url));
         execute('npx', ['--no-install', 'playwright', 'test', `--reporter=line,${reporter}`, ...files.map(path => relative(cwd, resolve(root, path)))], cwd, { environment: { TEST_OWNERS_ROOT: root } });
       }
-      else if (owner.runtime === 'bun') execute('bun', ['test', '--reporter=junit', `--reporter-outfile=${report}`, ...files.map(path => `./${path}`)], root, { report, environment: { GITHUB_ACTIONS: '' } });
-      else execute(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit', `--test-reporter-destination=${report}`, ...files], root, { report });
+      else if (owner.runtime === 'bun') execute('bun', ['test', '--reporter=junit', `--reporter-outfile=${report}`, ...files.map(path => `./${path}`)], root, { report, environment: { GITHUB_ACTIONS: '', CARD_PLAYBOOKS_DIR: playbookFixture } });
+      else execute(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit', `--test-reporter-destination=${report}`, ...files], root, { report, environment: { CARD_PLAYBOOKS_DIR: playbookFixture } });
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }
 }

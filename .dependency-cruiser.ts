@@ -31,8 +31,6 @@ const SERVER_SERVICES_AND_TIMERS = [
 
 const CI = [
   '^scripts/check-skill-names\\.mjs$',
-  '^scripts/check-skill-versions\\.mjs$',
-  '^scripts/check-pstack-pin\\.mjs$',
   '^scripts/check-agent-links\\.mjs$',
   '^scripts/check-no-adr-folder\\.mjs$',
   '^scripts/check-doc-models\\.mjs$',

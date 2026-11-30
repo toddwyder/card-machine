@@ -10,8 +10,7 @@
 // run never reported is not progress a screen may claim.
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { readingReason } from './reading-reasons.mjs';
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
@@ -179,11 +178,10 @@ const STEP_PILL_CHARS = 42;
 
 const STEP_STATUS: Readonly<Record<string, StepStatus>> = Object.freeze({ pending: 'pending', in_progress: 'in_progress', completed: 'completed' });
 
-// Playbooks live in the skill, one file each, and are read once when this module loads. A stage
-// word and a step's words must be compared the same way every time, so the reading is a constant.
-// The folder is joined by hand rather than written as `new URL(..., import.meta.url)`: the build
-// reads that form as an asset to bundle, and a folder of markdown is not one.
-export const PLAYBOOKS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '.agents', 'skills', 'poteto-mode', 'playbooks');
+// Playbooks live in the shared skill under home, one file each, and are read once when this module
+// loads. A stage word and a step's words must be compared the same way every time, so the reading
+// is a constant. Tests point CARD_PLAYBOOKS_DIR at their own fixture so they do not need home.
+export const PLAYBOOKS_DIR = process.env.CARD_PLAYBOOKS_DIR ?? '/home/ubuntu/home/.agents/skills/poteto-mode/playbooks';
 
 // Words that carry no meaning on their own are kept: the comparison is on whole names, so a word
 // removed here would be a word a run's copy of the step still carries.

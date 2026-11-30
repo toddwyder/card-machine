@@ -12,8 +12,6 @@ type Check = { name: string; command: string; args: string[] };
 
 const CHECKS: Check[] = [
   { name: 'Skill names are unique', command: 'node', args: ['scripts/check-skill-names.mjs'] },
-  { name: 'Skill version records agree', command: 'node', args: ['scripts/check-skill-versions.mjs'] },
-  { name: 'The installed pstack matches its pinned commit', command: 'node', args: ['scripts/check-pstack-pin.mjs'] },
   { name: 'Agent-read files point at paths that exist', command: 'node', args: ['scripts/check-agent-links.mjs'] },
   { name: 'The ADR folder stays retired', command: 'node', args: ['scripts/check-no-adr-folder.mjs'] },
   { name: 'Agent-facing docs name kinds of model only', command: 'node', args: ['scripts/check-doc-models.mjs'] },
