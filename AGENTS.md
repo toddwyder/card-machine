@@ -6,7 +6,7 @@ Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file hol
 - A card begins when Todd presses Start on it in mission control's Run view, and nowhere else; no script starts one. [docs/agents/machine-programs.md](docs/agents/machine-programs.md) names every program that begins a card or carries a stage.
 - A specific model lives in the pstack models file or settings (`dashboard/config/roles.json`); `node scripts/check-agent-brief.ts` flags a criterion that names one.
 - `check-branch-pr` fails any branch that is pushed without a pull request. Run `npm run check:before-push` before a branch's first push. It runs every CI check this machine can run without a network account, in CI's order.
-- Card runs read pstack from this repo's `.agents/skills` until they start in home. Skills live in `.agents/skills/` and `.claude/skills/`; edit a skill in the folder it lives in.
+- Card runs read shared skills, pstack included, from `/home/ubuntu/home`; this repo's own skills live in `.agents/skills/` and `.claude/skills/` and are read from the checkout. Edit a skill in the folder it lives in.
 
 ## Graphify
 This repository has two knowledge graphs built with [Graphify](https://docs.graphify.com).
