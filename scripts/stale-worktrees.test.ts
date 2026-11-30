@@ -36,13 +36,13 @@ function fixture() {
 }
 
 test('a card worktree nobody has touched for a week is found and removed', () => {
-  const { repo, scratch, stale, fresh, cleanup } = fixture();
+  const { root, repo, scratch, stale, fresh, cleanup } = fixture();
   try {
     const found = findStaleWorktrees({ root: scratch, maxAgeMs: SCRATCH_MAX_AGE_MS });
     assert.deepEqual(found.map(worktree => worktree.name), ['card-jul-1-100']);
     assert.equal(found[0].repo, repo);
 
-    const { removed, failed } = removeStaleWorktrees(found);
+    const { removed, failed } = removeStaleWorktrees(found, undefined, { logPath: join(root, 'deletions.log') });
     assert.deepEqual(failed, []);
     assert.equal(removed.length, 1);
     assert.equal(existsSync(stale), false, 'the stale worktree is gone');

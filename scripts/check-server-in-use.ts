@@ -321,7 +321,7 @@ type CollectOptions = {
   extraActiveCards?: string[];
 };
 
-type CleanOptions = { local?: boolean; sshHost?: string };
+type CleanOptions = { local?: boolean; sshHost?: string; logPath?: string };
 
 // A cleanup script reads only these fields; an evaluation passed whole is accepted as it is.
 type CleanupLeftover = {
@@ -412,7 +412,7 @@ const LOG_DELETION_SCRIPT = [
   '            newest=max(newest or 0,int(os.stat(item).st_mtime*1000))',
   '        except OSError:',
   '            pass',
-  'log=os.path.expanduser("~/.local/state/julia-disk-check/deletions.log")',
+  'log=sys.argv[3] if len(sys.argv)>3 and sys.argv[3] else os.path.expanduser("~/.local/state/julia-disk-check/deletions.log")',
   'os.makedirs(os.path.dirname(log),exist_ok=True)',
   'stamp=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())',
   'changed=None if newest is None else time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(newest/1000))',
@@ -423,10 +423,10 @@ const LOG_DELETION_SCRIPT = [
   'print(line)',
 ].join('\n');
 
-const logDeletionCommand = (path: string, owner: string): string =>
-  `python3 -c ${shellQuote(LOG_DELETION_SCRIPT)} ${shellQuote(path)} ${shellQuote(owner)} 2>/dev/null || true`;
+const logDeletionCommand = (path: string, owner: string, logPath?: string): string =>
+  `python3 -c ${shellQuote(LOG_DELETION_SCRIPT)} ${shellQuote(path)} ${shellQuote(owner)} ${shellQuote(logPath ?? '')} 2>/dev/null || true`;
 
-export function buildCleanScript(evaluation: CleanupTarget): string {
+export function buildCleanScript(evaluation: CleanupTarget, options: { logPath?: string } = {}): string {
   // Only a readable session record counts. A state that cannot say which card is running is not
   // a licence to delete.
   if (evaluation.sessionKnown !== true) {
@@ -518,14 +518,16 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
 
   // The same folder can be found by two scans (a worktree that is also a card copy); it is removed once.
   const unique = [...new Set(commands)];
-  const logged = [...new Set(loggedFolders)].map(path => logDeletionCommand(path, folderOwner(path)));
+  const logged = [...new Set(loggedFolders)].map(path =>
+    logDeletionCommand(path, folderOwner(path), options.logPath),
+  );
   return [...logged, ...unique].join('\n');
 }
 
 export function cleanLeftovers(evaluation: CleanupTarget, options: CleanOptions = {}): void {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const script = buildCleanScript(evaluation);
+  const script = buildCleanScript(evaluation, { logPath: options.logPath });
   if (!script) return;
   runTarget(script, { local, sshHost });
 }
@@ -533,7 +535,7 @@ export function cleanLeftovers(evaluation: CleanupTarget, options: CleanOptions 
 export async function cleanLeftoversAsync(evaluation: CleanupTarget, options: CleanOptions = {}): Promise<void> {
   const local = options.local ?? process.platform === 'linux';
   const sshHost = options.sshHost ?? 'ovh';
-  const script = buildCleanScript(evaluation);
+  const script = buildCleanScript(evaluation, { logPath: options.logPath });
   if (!script) return;
   await runTargetAsync(script, { local, sshHost });
 }

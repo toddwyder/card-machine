@@ -44,13 +44,24 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
         { kind: 'process' as const, name: `${dead.pid} sleep 300`, pid: dead.pid, rssMb: 0, diskMb: 0, reason: 'Ended run' },
       ],
     } as unknown as Parameters<typeof cleanLeftovers>[0],
-    { local: true },
+    { local: true, logPath: join(root, 'deletions.log') },
   );
 
   assert.deepEqual(
     leftovers.filter(path => existsSync(path)),
     [],
     'every planted leftover of the ended run is gone',
+  );
+
+  const logged = readFileSync(join(root, 'deletions.log'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.deepEqual(
+    logged.map((entry: { path: string }) => entry.path).sort(),
+    [...leftovers].sort(),
+    'each removed folder is logged with its path',
+  );
+  assert.ok(
+    logged.every((entry: { owner: string; sizeMb: number }) => typeof entry.owner === 'string' && entry.sizeMb >= 0),
+    'each line records a size and what the folder belonged to',
   );
   assert.ok(existsSync(join(card, 'repo', 'work.mjs')), 'the waiting card keeps its work');
   assert.ok(existsSync(join(card, 'notes', 'plan.md')), 'the waiting card keeps its notes');
@@ -80,7 +91,7 @@ test('a cleanup leaves every planted file alone while the session record cannot 
       kept: [],
       leftovers: planted.map(path => ({ kind: 'scratch' as const, name: path, rssMb: 0, diskMb: 1, reason: 'Leftover' })),
     } as unknown as Parameters<typeof cleanLeftovers>[0],
-    { local: true },
+    { local: true, logPath: join(root, 'deletions.log') },
   );
 
   assert.deepEqual(
@@ -88,6 +99,7 @@ test('a cleanup leaves every planted file alone while the session record cannot 
     [],
     'nothing is removed while the session record cannot be read',
   );
+  assert.equal(existsSync(join(root, 'deletions.log')), false, 'nothing is logged when nothing is removed');
 
   rmSync(root, { recursive: true, force: true });
 });
@@ -129,9 +141,10 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
   assert.deepEqual(evaluation.leftovers.map((item: { name: string }) => item.name), [finished]);
   assert.ok(evaluation.kept.some((item: { name: string }) => item.name === waiting));
 
-  cleanLeftovers(evaluation, { local: true });
+  cleanLeftovers(evaluation, { local: true, logPath: join(root, 'deletions.log') });
 
   assert.equal(existsSync(finished), false, 'the finished card folder is removed');
+  assert.match(readFileSync(join(root, 'deletions.log'), 'utf8'), /JUL-387/, 'the removal names the card it belonged to');
   assert.ok(existsSync(join(waiting, 'notes', 'plan.md')), 'the waiting card keeps its notes');
   rmSync(root, { recursive: true, force: true });
 });
