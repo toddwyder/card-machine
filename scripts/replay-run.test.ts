@@ -21,8 +21,26 @@ const frameNear = (frames: ReturnType<typeof framesOf>, iso: string) =>
   frames.find((frame) => frame.at >= at(iso)) ?? frames.at(-1)!;
 
 test('the pull requests are the ones GitHub records, at the times it records them', () => {
-  const pr45 = prs.find((pr) => pr.number === 45);
-  assert.equal(pr45?.createdAt, at('2026-11-29T22:03:38Z'));
+  // Every pull request opened on 29 November, as `gh pr list` reported it. A fixture that drifts is
+  // a replay that proves nothing, so the whole day is checked rather than the one the card turns on.
+  const recorded: [number, string][] = [
+    [35, '2026-11-29T01:01:40Z'],
+    [36, '2026-11-29T02:25:07Z'],
+    [37, '2026-11-29T06:13:55Z'],
+    [38, '2026-11-29T06:14:05Z'],
+    [39, '2026-11-29T06:14:22Z'],
+    [40, '2026-11-29T16:12:46Z'],
+    [41, '2026-11-29T16:33:52Z'],
+    [42, '2026-11-29T18:33:56Z'],
+    [43, '2026-11-29T19:56:16Z'],
+    [44, '2026-11-29T20:38:11Z'],
+    [45, '2026-11-29T22:03:38Z'],
+    [46, '2026-11-29T22:54:19Z'],
+  ];
+  assert.deepEqual(
+    prs.map((pr) => [pr.number, pr.createdAt]),
+    recorded.map(([number, iso]) => [number, at(iso)]),
+  );
 });
 
 test('the 21:27 run reports Autopilot-full step 1 and stays on it', () => {
@@ -59,8 +77,19 @@ test('PR 45 opening while step 1 of 7 is reported shows a disagreement and the r
   const opened = frameNear(frames, '2026-11-29T22:03:38Z');
   assert.equal(opened.state, 'running');
   assert.match(opened.disagreement ?? '', /opened a pull request at 22:03 UTC/);
-  assert.match(opened.disagreement ?? '', /Autopilot-full/);
+  assert.match(opened.disagreement ?? '', /step 1 of 7/);
+  assert.match(opened.disagreement ?? '', /not a report of opening one/);
   assert.ok(changes(frames).some((frame) => frame.disagreement !== null && frame.index === 1));
+});
+
+test('the 21:27 run ends on the step its last word left in hand', () => {
+  const recording = readRecording(kept('a1653eb6.json'));
+  const frames = framesOf(recording, prs, settings);
+  const ended = frameNear(frames, '2026-11-29T22:54:33Z');
+  // The last list reported steps 1 to 4 done and step 5 in hand. Step 5's wording that day no longer
+  // names today's step 5, so the record credits the run with the last step it did name, not step 1.
+  assert.equal(ended.index, 4);
+  assert.equal(ended.total, 7);
 });
 
 test('the 15:15 run never named a playbook, so a pull request is work its steps cannot account for', () => {

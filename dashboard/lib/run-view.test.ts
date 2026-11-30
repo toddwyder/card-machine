@@ -84,8 +84,25 @@ test('an action never moves the step: only a report does', () => {
   }).run!;
   assert.equal(opened.steps.index, 1, 'the screen keeps the step the run reported');
   assert.equal(opened.disagreement!.summary, 'PR 45');
-  assert.ok(opened.disagreement!.text.includes('Autopilot-full'), opened.disagreement!.text);
-  assert.ok(opened.disagreement!.text.includes('cannot account for it'), opened.disagreement!.text);
+  assert.ok(opened.disagreement!.text.includes('step 1 of 7'), opened.disagreement!.text);
+  assert.ok(opened.disagreement!.text.includes('not a report of opening one'), opened.disagreement!.text);
+});
+
+test('a step left in hand earlier does not outrank the later word that finished it', () => {
+  // The end of the recorded 29 Nov run: the first list said step 1 was in hand, and the last word
+  // said steps 1 to 4 were done and step 5 was in hand. The screen must show step 5, not step 1.
+  const steps = runSteps([
+    report('autopilot-full', 1, now - 86 * 60000),
+    report('autopilot-full', 1, now, 'completed'),
+    report('autopilot-full', 2, now, 'completed'),
+    report('autopilot-full', 3, now, 'completed'),
+    report('autopilot-full', 4, now, 'completed'),
+    report('autopilot-full', 5, now),
+  ]);
+  assert.equal(steps.index, 5);
+  assert.equal(steps.list[0].status, 'completed');
+  assert.equal(steps.list[4].status, 'in_progress');
+  assert.equal(steps.since, now, 'the clock runs from the word that put the run on step 5');
 });
 
 test('time on the step measures from the first report at that step', () => {
@@ -189,7 +206,11 @@ test('a playbook of standing rules cannot account for a pull request at any step
     actions: [{ at: now - 20000, kind: 'pull_request', summary: 'PR 46' }],
   });
   assert.ok(mismatch, 'a standing rule is not progress towards a pull request');
-  assert.ok(mismatch!.text.includes('None of them opens a pull request'), mismatch!.text);
+  // The sentence names the step the run reported and says what is true of it, because a claim about
+  // the whole playbook would be refutable: a standing rule can mention pull requests without being
+  // the step that opens one.
+  assert.ok(mismatch!.text.includes('step 7 of 7'), mismatch!.text);
+  assert.ok(mismatch!.text.includes('not a report of opening one'), mismatch!.text);
 });
 
 test('a pull request the reported step does account for is no disagreement', () => {

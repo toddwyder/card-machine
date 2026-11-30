@@ -360,9 +360,15 @@ export function stepsOutsideThePlaybook(tasks: Task[] | null | undefined, playbo
  */
 // The step a run last said it was working on. A written list carries every step at once, most of
 // them not started, so the last line in the file is usually the last step rather than the one in
-// hand; only when nothing is in hand does the newest report name the step.
-const inHand = (reports: StepReport[]): StepReport | null =>
-  reports.filter(report => (STEP_STATUS[String(report.status)] ?? 'in_progress') === 'in_progress').at(-1) ?? reports.at(-1) ?? null;
+// hand. Only the newest word about the list counts: an older step left in hand is history once the
+// run has reported later steps as done, and a word with nothing in hand is the highest step it
+// reached.
+const inHand = (reports: StepReport[]): StepReport | null => {
+  const newest = Math.max(...reports.map(report => report.at));
+  const block = reports.filter(report => report.at === newest);
+  const working = block.filter(report => (STEP_STATUS[String(report.status)] ?? 'in_progress') === 'in_progress').at(-1);
+  return working ?? block.reduce<StepReport | null>((high, report) => (high === null || report.step > high.step ? report : high), null);
+};
 
 export function runSteps(reports: StepReport[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS, declared: string | null = null): Steps {
   // A report names a playbook and one of its steps. A step the playbook does not have is not a
@@ -439,7 +445,7 @@ export function disagreement(reports: StepReport[] | null | undefined, actions: 
       at: action.at,
       summary: action.summary,
       step: reported.step,
-      text: `The run opened a pull request at ${clockOf(action.at)} UTC, and the steps it reports are ${playbookName(playbook?.id)}'s. None of them opens a pull request, so the record cannot account for it.`,
+      text: `The run opened a pull request at ${clockOf(action.at)} UTC while its last step report was step ${reported.step} of ${steps.length}, “${pillText(steps[reported.step - 1]?.text ?? reported.text)}”, which is not a report of opening one.`,
     };
   }
   if (!reported) {
