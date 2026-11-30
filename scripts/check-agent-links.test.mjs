@@ -42,7 +42,7 @@ test('relative links, duplicate headings and source paths are checked without tr
   const f = fixture(t);
   mkdirSync(join(f.root, 'docs'));
   f.write('docs/guide.md', '# A guide\n# A guide\n');
-  f.write('AGENTS.md', '[Guide](docs/guide.md#a-guide-1)\nhttps://example.com/missing/\n`node_modules/next/dist/docs/`\n`docs/agents/<card>/`\n');
+  f.write('AGENTS.md', '[Guide](docs/guide.md#a-guide-1)\nhttps://example.com/missing/\n`node_modules/next/dist/docs/`\n`docs/agents/<card>/`\n`/home/ubuntu/home/.agents/skills/tdd/SKILL.md`\n');
   assert.equal(f.run().status, 0);
   f.write('CODING_STANDARDS.md', 'Run `scripts/missing.mjs`.\n');
   assert.equal(f.run().status, 1);
