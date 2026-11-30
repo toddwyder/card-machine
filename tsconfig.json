@@ -23,6 +23,8 @@
   "include": [
     "e2e.config.ts",
     "dashboard/app/page.tsx",
+    "dashboard/app/run-view.tsx",
+    "dashboard/types/css-modules.d.ts",
     "dashboard/app/api/run-view/route.ts",
     "dashboard/lib/card-session.ts",
     "dashboard/lib/card-session.test.ts",

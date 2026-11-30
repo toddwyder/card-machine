@@ -15,7 +15,8 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BEAT_MS, readJson, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
+import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
+import { disagreementIn, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
 import { postComment } from '../scripts/linear-cli.mjs';
@@ -43,6 +44,9 @@ type RunRecord = {
   tokens: number;
   lastActivityAt: number | null;
   heartbeatAt: number;
+  // The disagreement the run's own actions showed, written once so the Run view and the card say
+  // the same sentence. A run carries on through it; it never changes the result.
+  disagreement?: Disagreement | null;
 };
 type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string };
 
@@ -64,7 +68,9 @@ async function writeSessionSettings(dir: string): Promise<string> {
 }
 
 // Start is the operator's go, and stock pstack runs a card as one queue. The order says which
-// playbook that go began, so the session does not have to infer it from the card's text.
+// playbook that go began, so the session does not have to infer it from the card's text. It also
+// says how to report progress: Autopilot-full's items are standing rules, so the run reports each
+// piece of work by writing that piece's own playbook's steps as its to-do list.
 function order(card: Card): string {
   return [
     `Follow pstack on ${card.identifier} with Autopilot-full: ${card.title}`,
@@ -74,6 +80,11 @@ function order(card: Card): string {
     '',
     'Todd pressed Start on this card, so that press is the operator\'s go: run Autopilot-full as the card\'s whole queue.',
     'You are running alone. Do not end your turn to wait for anything, and do not ask a question.',
+    '',
+    'Todd watches this card on the Run view, which shows the steps of the playbook you report and how long you have been on each.',
+    'So as you take each piece of work, write that piece\'s own playbook\'s steps as your to-do list, word for word, one item per step, and move the step you are on to in_progress.',
+    'A piece of work with no playbook of its own is a step you report yourself: keep one item naming each step as you reach it.',
+    'Autopilot-full\'s own items are standing rules, not progress, so do not write them as your to-do list.',
   ].filter(line => line !== '').join('\n');
 }
 
@@ -151,8 +162,10 @@ export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT
 async function bootSession(dir: string, model: string, repo: string) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
-  // The hook refuses a to-do item that names no step of the playbook the run follows.
+  // The hooks read the playbook Start declared and write each accepted step report and each action
+  // into the session's own folder, which is where the Run view reads them back.
   process.env.RUN_PLAYBOOK = PLAYBOOK;
+  process.env.RUN_DIR = dir;
   process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
   const { bootLocalAgentController, builtinSubagents, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
   const booted = await bootLocalAgentController(sessionConfig({
@@ -208,9 +221,27 @@ export async function main() {
     playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
   };
+  // A run's actions can outrun its report: a pull request opens while the reported step is still
+  // earlier. The Run view and the card then say the same sentence, once, and the run carries on.
+  let told = false;
+  const noteDisagreement = async (): Promise<void> => {
+    if (told || record.disagreement) return;
+    const reports = (await readLines(join(dir, STEPS))) as StepReport[];
+    const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
+    const mismatch = disagreementIn({ reports, actions, playbook: record.playbook });
+    if (!mismatch) return;
+    told = true;
+    record.disagreement = mismatch;
+    try {
+      await postComment(card.identifier, mismatch.text);
+    } catch (error) {
+      console.error('[card]', (error as Error)?.message ?? error);
+    }
+  };
+
   const beat = setInterval(() => {
     record.heartbeatAt = Date.now();
-    void writeRecord(dir, record);
+    void noteDisagreement().then(() => writeRecord(dir, record));
   }, BEAT_MS);
   await writeRecord(dir, record);
 

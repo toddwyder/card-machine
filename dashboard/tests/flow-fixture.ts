@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readPlaybooks } from '../lib/run-view.ts';
-import type { StepStatus, SubscriptionReading, Task } from '../lib/run-view.ts';
+import type { RunAction, StepReport, StepStatus, SubscriptionReading, Task } from '../lib/run-view.ts';
 
 const here = new URL('.', import.meta.url);
 
@@ -18,6 +18,8 @@ const here = new URL('.', import.meta.url);
 export const FLOW_DIR = fileURLToPath(new URL('./test-results/flow', here));
 export const RUN_FILE = join(FLOW_DIR, 'run.json');
 export const STATE_FILE = join(FLOW_DIR, 'state.db');
+export const REPORTS_FILE = join(FLOW_DIR, 'steps.jsonl');
+export const ACTIONS_FILE = join(FLOW_DIR, 'actions.jsonl');
 export const SUBSCRIPTIONS_FILE = join(FLOW_DIR, 'subscriptions.json');
 export const READY_FILE = join(FLOW_DIR, 'ready.json');
 
@@ -78,6 +80,20 @@ const stepsOf = (playbook: string): string[] =>
 const tasks = (playbook: string, statuses: StepStatus[]): Task[] =>
   stepsOf(playbook).map((content, index) => ({ id: `step-${index + 1}`, content, status: statuses[index] ?? 'pending' }));
 
+// What the run wrote down as it worked, one line per step of the playbook it is in. A run writes
+// its whole list in one go, so every line of a write carries that write's instant; the screen reads
+// the step in hand from these, never from the to-do list's ids.
+const reports = (playbook: string, statuses: StepStatus[], at: number): StepReport[] =>
+  stepsOf(playbook).map((text, index) => ({
+    at,
+    playbook,
+    step: index + 1,
+    text,
+    status: statuses[index] ?? 'pending',
+  }));
+
+const PR_OPENED: (at: number) => RunAction = at => ({ at, kind: 'pull_request', summary: 'gh pr create --fill' });
+
 const FEATURE = tasks('feature', ['completed', 'in_progress']);
 
 const SHIPPING = tasks('shipping', ['completed', 'completed', 'in_progress']);
@@ -112,31 +128,71 @@ type RunRecord = {
 // The times a scene may set on a live record; the rest come from `baseRecord`.
 type RecordOverrides = { startedAt?: number; tokens?: number; lastActivityAt?: number };
 
-type Scene = { tasks: Task[] | null; record: RunRecord | null };
+// Every scene carries what the run wrote down as it worked: the to-do list, the step reports the
+// step hook wrote beside it, and the pull requests the action hook saw it open.
+type Scene = { tasks: Task[] | null; reports: StepReport[]; actions: RunAction[]; record: RunRecord | null };
 
 // Each scene is the record a real run would leave plus its to-do list. A live scene beats at the
 // moment `prepare()` runs because the liveness check uses the machine's real clock, not the
 // pinned one the screen folds at.
 const SCENES: Record<string, (now: number) => Scene> = {
   // A live run halfway through Feature, with its step in hand.
-  running: now => ({ tasks: FEATURE, record: liveRecord(now, { startedAt: now - 6 * minutes }) }),
+  running: now => ({
+    tasks: FEATURE,
+    reports: reports('feature', ['completed', 'in_progress'], now - 5 * minutes),
+    actions: [],
+    record: liveRecord(now, { startedAt: now - 6 * minutes }),
+  }),
   // The session has opened but has not written its to-do list yet, so it has no playbook name.
-  'no-todo': now => ({ tasks: null, record: liveRecord(now, { startedAt: now - 2 * minutes }) }),
-  // The session moved on to another playbook: the stage and the count follow its list.
-  shipping: now => ({ tasks: SHIPPING, record: liveRecord(now, { startedAt: now - 9 * minutes }) }),
-  // A live session whose last activity is older than the quiet limit.
-  stuck: now => ({ tasks: FEATURE, record: liveRecord(now, { startedAt: now - 12 * minutes, lastActivityAt: now - 8 * minutes }) }),
+  'no-todo': now => ({ tasks: null, reports: [], actions: [], record: liveRecord(now, { startedAt: now - 2 * minutes }) }),
+  // The session moved on to another playbook: the stage and the count follow its reports.
+  shipping: now => ({
+    tasks: SHIPPING,
+    reports: reports('shipping', ['completed', 'completed', 'in_progress'], now - 8 * minutes),
+    actions: [],
+    record: liveRecord(now, { startedAt: now - 9 * minutes }),
+  }),
+  // A live session whose last activity is older than the quiet limit: the step it reported has not
+  // changed either, so the screen can say how long it has been on it.
+  stuck: now => ({
+    tasks: FEATURE,
+    reports: reports('feature', ['completed', 'in_progress'], now - 9 * minutes),
+    actions: [],
+    record: liveRecord(now, { startedAt: now - 12 * minutes, lastActivityAt: now - 8 * minutes }),
+  }),
   // A run whose spend rate is over the burning limit.
-  burning: now => ({ tasks: FEATURE, record: liveRecord(now, { startedAt: now - 7 * minutes, tokens: 264000 }) }),
+  burning: now => ({
+    tasks: FEATURE,
+    reports: reports('feature', ['completed', 'in_progress'], now - 6 * minutes),
+    actions: [],
+    record: liveRecord(now, { startedAt: now - 7 * minutes, tokens: 264000 }),
+  }),
+  // A pull request opened while the run's last report was step 2 of 8: the run carries on, and the
+  // screen shows the action beside the step it reported instead of moving the step for it.
+  disagree: now => ({
+    tasks: FEATURE,
+    reports: reports('feature', ['completed', 'in_progress'], now - 5 * minutes),
+    actions: [PR_OPENED(now - 2 * minutes)],
+    record: liveRecord(now, { startedAt: now - 6 * minutes }),
+  }),
   // Ended runs: the record carries the end and the session's own result.
-  finished: now => ({ tasks: FINISHED_FEATURE, record: endedRecord(now, 'finished') }),
+  finished: now => ({
+    tasks: FINISHED_FEATURE,
+    reports: reports('feature', ['completed'], now - 4 * minutes),
+    actions: [PR_OPENED(now - 4 * minutes)],
+    record: endedRecord(now, 'finished'),
+  }),
   stopped: now => ({
     tasks: STOPPED_FEATURE,
+    reports: reports('feature', ['completed', 'completed', 'completed', 'in_progress'], now - 3 * minutes),
+    actions: [],
     record: { ...endedRecord(now, 'stopped'), failure: { check: FAILED_VERIFIER } },
   }),
   // A record whose process stopped beating without writing an end: shown as ended, result unknown.
   'ended-unknown': now => ({
     tasks: FEATURE,
+    reports: reports('feature', ['completed', 'in_progress'], now - 20 * minutes),
+    actions: [],
     record: {
       ...baseRecord(now, { startedAt: now - 60 * minutes }),
       status: 'running',
@@ -145,11 +201,11 @@ const SCENES: Record<string, (now: number) => Scene> = {
     },
   }),
   // No session at all: the idle screen offers the Ready cards.
-  idle: () => ({ tasks: null, record: null }),
+  idle: () => ({ tasks: null, reports: [], actions: [], record: null }),
   // No session and an empty queue.
-  empty: () => ({ tasks: null, record: null }),
+  empty: () => ({ tasks: null, reports: [], actions: [], record: null }),
   // No session and a Ready list the app cannot read.
-  unreadable: () => ({ tasks: null, record: null }),
+  unreadable: () => ({ tasks: null, reports: [], actions: [], record: null }),
 };
 
 function baseRecord(now: number, { startedAt = now - 6 * minutes, tokens = 84000, lastActivityAt = now - 30 * 1000 }: RecordOverrides = {}): RunRecord {
@@ -217,9 +273,13 @@ export function prepare({ scene = 'running', readings = 'normal', now = NOW, rea
   rmSync(FLOW_DIR, { recursive: true, force: true });
   mkdirSync(FLOW_DIR, { recursive: true });
 
-  const { tasks, record } = build(now);
+  const { tasks, reports, actions, record } = build(now);
   if (record) writeFileSync(RUN_FILE, `${JSON.stringify(record, null, 2)}\n`);
   writeState(tasks, now);
+  // The run's own record of what it reported and what it did, one JSON object per line, the way
+  // the hooks append them. An empty file is the honest shape for a run that has not reported yet.
+  writeFileSync(REPORTS_FILE, reports.map(line => `${JSON.stringify(line)}\n`).join(''));
+  writeFileSync(ACTIONS_FILE, actions.map(line => `${JSON.stringify(line)}\n`).join(''));
   writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify(READINGS[readings](now), null, 2));
   writeReady(ready);
   return FLOW_DIR;

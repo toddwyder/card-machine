@@ -22,13 +22,13 @@ type SnapshotSubscription =
   | { id: string; status: 'fresh'; windows: SnapshotWindow[] }
   | { id: string; status: 'unknown'; reason: string };
 
-type SnapshotRun = { stage: string; step: string; steps: Steps };
+type SnapshotRun = { status: string; stage: string; step: string; steps: Steps };
 
 type Snapshot = {
   observedAt: number;
   run: SnapshotRun | null;
   subscriptions: SnapshotSubscription[];
-  warnings: { kind: string; text: string }[];
+  warnings: { kind: string; title: string; text: string }[];
   readyCards: { cards: unknown[] };
 };
 
@@ -120,6 +120,12 @@ test.describe('the Run view on a laptop', () => {
     // Feature's last step is the playbook's final act.
     await expect(row.getByRole('listitem').last()).toContainText('Opening a PR');
 
+    // How long the run has been on the step it reported, and the last thing it did.
+    const now = panel.locator('[data-on-step-ms]');
+    await expect(now).toContainText('On this step for 5 min');
+    await expect(now).toContainText('No action recorded yet');
+    await expect(panel.locator('[role="status"]')).toHaveCount(0);
+
     // Start cannot appear on a screen that is already running a card.
     await expect(page.getByRole('button', { name: 'Start' })).toHaveCount(0);
     expect(read.readyCards.cards).toEqual([]);
@@ -163,6 +169,38 @@ test.describe('the Run view on a laptop', () => {
     expect(read.run!.steps.index).toBe(shippingNumber);
 
     await shot(page, 'shipping');
+  });
+
+  test('shows a pull request beside the step the run reported, and does not move the step for it', async ({ page }) => {
+    await prepare({ scene: 'disagree' });
+    await openRunView(page);
+
+    const panel = page.getByRole('region', { name: 'The running card' });
+    const read = await snapshot(page);
+    const { steps } = read.run!;
+
+    // The screen still reads the run's own report: step 2 of 8, whatever the pull request proves.
+    expect(read.run!.stage).toBe('Feature');
+    expect(steps.index).toBe(2);
+    expect(steps.total).toBe(8);
+    await expect(panel.getByText(`step 2 of 8`, { exact: true })).toBeVisible();
+
+    // The action stands beside the steps, with its age, and the disagreement says why.
+    const now = panel.locator('[data-on-step-ms]');
+    await expect(now).toContainText('Last action 2 min ago: gh pr create --fill');
+    const disagreement = panel.locator('[role="status"]');
+    await expect(disagreement).toBeVisible();
+    await expect(disagreement).toContainText('opened a pull request');
+    await expect(disagreement).toContainText(steps.list[1].short);
+    await expect(disagreement).toContainText('Opening a PR');
+    expect(await borderTopStyle(disagreement)).toBe('dashed');
+
+    // It is a disagreement, not a stop: the run is still running and nothing names a failed check.
+    await expect(panel.getByText(/Running · /)).toBeVisible();
+    expect(read.run!.status).toBe('running');
+    expect(read.warnings.map(entry => entry.kind)).toEqual(['disagree']);
+
+    await shot(page, 'disagreement');
   });
 
   test('shows every ended run as quiet, with its last result and its Ready cards back', async ({ page }) => {
@@ -214,12 +252,16 @@ test.describe('the Run view on a laptop', () => {
     const stuck = warning(page, 'stuck');
     await expect(stuck).toBeVisible();
     expect(await borderTopStyle(stuck)).toBe('dashed');
+    await expect(stuck).toContainText('Possibly stuck');
     await expect(stuck).toContainText('Nothing has happened in the run for 8 minutes.');
     await expect(page.locator('svg[data-state="stuck"]').first()).toBeVisible();
 
     const panel = page.getByRole('region', { name: 'The running card' });
     await expect(panel.getByText(/Stuck · /)).toBeVisible();
     await expect(panel.getByRole('heading', { name: 'Feature', exact: true })).toBeVisible();
+    // The step it reported is still the step it is on, and it has been on it longer than the quiet
+    // limit: the time on the step and the warning agree about the same stretch of silence.
+    await expect(panel.locator('[data-on-step-ms]')).toContainText('On this step for 9 min');
 
     await shot(page, 'stuck');
   });

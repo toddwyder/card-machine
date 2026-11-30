@@ -5,7 +5,7 @@
 // pull request's base commit.
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 
@@ -37,6 +37,17 @@ const changes = (base: string): Change[] => {
   return parsed;
 };
 
+// A type check of a changed file alone still needs the repository's own ambient declarations, the
+// way the whole-program check sees them: a file that imports a stylesheet resolves its class names
+// only if the declaration that names them is in the program too.
+const SKIP_DIRECTORIES = new Set(['node_modules', '.git', '.next', '.artifacts']);
+
+const declarations = (directory: string): string[] =>
+  readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    if (entry.isDirectory()) return SKIP_DIRECTORIES.has(entry.name) ? [] : declarations(join(directory, entry.name));
+    return entry.name.endsWith('.d.ts') ? [join(directory, entry.name)] : [];
+  });
+
 const root = process.cwd();
 const base = resolveBase();
 const changed = changes(base);
@@ -63,7 +74,7 @@ if (typescript.length > 0) {
         extends: join(root, 'tsconfig.json'),
         compilerOptions: { typeRoots: [join(root, 'node_modules', '@types')] },
         include: [],
-        files: typescript.map(change => resolve(root, change.path)),
+        files: [...typescript.map(change => resolve(root, change.path)), ...declarations(root)],
       }),
     );
     console.log(`strict type check: ${typescript.length} file(s)`);

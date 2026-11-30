@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Watches a Run view while a card runs and checks it against the session the run reads: on every
-// tick the stage, the step and the card on screen must equal the ones the session's own to-do list
-// names at that same moment. A disagreement fails the watch. It keeps watching through a mission
-// control restart, so the log shows whether the run survived.
+// Watches a Run view while a card runs and checks it against the run's own record: on every tick
+// the stage, the step, the time on that step, the last action and any disagreement on screen must
+// equal what the record's step reports and action lines say at that same moment. A disagreement
+// fails the watch. It keeps watching through a mission control restart, so the log shows whether
+// the run survived.
 //
-// The expectation is this script's own reading of the session's list and the playbook files. It
-// never calls the code that draws the page, because a page whose stage logic is wrong would then
-// agree with itself and pass. To prove the failing path, break the page and watch this fail.
+// The expectation here is read from the record's raw lines and the playbook files. It never calls
+// the code that draws the page, so a page whose step logic is wrong cannot agree with itself. To
+// prove the failing path, break the page and watch this fail.
 //
 // Screenshots are opt-in and exist only as proof: `--shots` captures one frame per distinct
 // disagreement. With no flags the watch never launches a browser and lists zero shots.
@@ -39,7 +40,14 @@ type Session = {
   lastActivityAt?: number;
   playbook?: string | null;
   failure?: { check?: string } | null;
+  reports?: Report[] | null;
+  actions?: RecordedAction[] | null;
 };
+
+// A line the run's hook appended when it reported a step, and a line it appended when it acted.
+type Report = { at?: number; playbook?: string; step?: number };
+
+type RecordedAction = { at?: number; kind?: string; summary?: string };
 
 type Steps = {
   list: { short: string }[];
@@ -55,6 +63,9 @@ type Run = {
   stage: string;
   step?: string;
   steps: Steps;
+  onStepMs?: number | null;
+  lastAction?: { summary: string; at: number; ageMs: number } | null;
+  disagreement?: { at: number; text: string } | null;
   usage: { tokens: number };
   status?: string;
 };
@@ -108,136 +119,77 @@ const readSession = async (): Promise<Session | null> => {
   }
 };
 
-// The expectation below is this script's own reading of the session. It uses the to-do list the
-// session wrote and the playbook files, and never the code that draws the page. A page that names
-// the wrong stage must therefore disagree with it, instead of agreeing with itself.
-const NOISE = new Set([
-  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'into',
-  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those',
-  'as', 'if', 'then', 'than', 'so', 'but', 'not', 'no', 'do', 'does', 'did', 'can', 'will', 'must',
-  'you', 'your', 'we', 'our', 'they', 'their', 'he', 'she', 'his', 'her', 'them', 'us', 'me', 'my',
-  'each', 'every', 'any', 'all', 'own', 'use', 'uses', 'via', 'per',
-]);
-
-const wordsOf = (text: unknown): Set<string> =>
-  new Set(
-    String(text ?? '')
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((word) => word.length > 1 && !NOISE.has(word)),
-  );
-
-const indexed = playbooks.map((playbook) => ({
-  id: playbook.id,
-  steps: playbook.steps.map((step) => ({ step, words: wordsOf(step.text) })),
-}));
-
-const sharedWords = (left: Set<string>, right: Set<string>): number => {
-  let count = 0;
-  for (const word of left) if (right.has(word)) count += 1;
-  return count;
-};
-
-// How much of the shorter side two texts share, so a long to-do item still reads as a short step.
-const coverage = (item: Set<string>, step: Set<string>): number => {
-  const smaller = Math.min(item.size, step.size);
-  return smaller === 0 ? 0 : sharedWords(item, step) / smaller;
-};
-
-const STEP_MATCH = 0.5;
-const MATCH_WORDS = 3;
-
 // A stage name is the playbook's own name, however the page punctuates it.
 const flat = (text: unknown): string => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-// A step's own words, whatever punctuation the file uses, so an item written as that step's name
-// can be recognised as the step itself rather than only as a pile of shared words.
-const normalised = (text: unknown): string =>
-  String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const books = new Map(playbooks.map((playbook) => [playbook.id, playbook]));
 
-// Two playbooks can both cover an item word for word: one names the item, another mentions its
-// words inside a longer step. The one whose step the item is wins.
-const nearer = (left: Match, right: Match): boolean =>
-  left.score > right.score + 1e-9 || (Math.abs(left.score - right.score) <= 1e-9 && left.exact && !right.exact);
+// A playbook step that opens a pull request, read from the step's name rather than its detail: a
+// step about owners may mention opening one without being where a pull request is opened.
+const opensAPullRequest = (text: string): boolean => /\bopen(ing|s)?\b[^,]*\b(pr|pull requests?)\b|\bpr\b[^,]*\bopen(ing|s)?\b/i.test(text);
 
-type Match = { playbook: string; step: number; score: number; exact: boolean };
-
-// Which playbooks one to-do item reads as, and the best step in each. A live session writes the
-// steps in its own words, so this matches by shared words rather than by text.
-const matchesOf = (content: unknown): Match[] => {
-  const words = wordsOf(content);
-  const text = normalised(content);
-  const found: Match[] = [];
-  for (const playbook of indexed) {
-    let best: Match | null = null;
-    for (const { step, words: stepWords } of playbook.steps) {
-      const score = coverage(words, stepWords);
-      const exact = words.size >= MATCH_WORDS && normalised(step.text).includes(text);
-      if (score < STEP_MATCH) continue;
-      const match: Match = { playbook: playbook.id, step: step.index, score, exact };
-      if (!best || nearer(match, best)) best = match;
-    }
-    if (best) found.push(best);
-  }
-  return found;
+const nameOf = (text: string): string => {
+  const cut = text.split(/[:;(,—]|\.\s|\.$|,/)[0] ?? text;
+  return cut.trim();
 };
 
-type Expectation = { stage: string; index: number; total: number; outside: string[] };
+type Expectation = {
+  stage: string;
+  index: number;
+  total: number;
+  since: number | null;
+  lastAction: RecordedAction | null;
+  disagreement: boolean;
+};
 
-// What the session's to-do list says the run should show at this moment. A to-do item is a report
-// about a step, not a step of its own, so this reads the list the same way the page must: the stage
-// is the playbook the run follows, the steps are that playbook's own steps, and an item that names
-// no step of it is a disagreement rather than something to count. A run with a declared playbook is
-// one queue begun by Start: the stage keeps that playbook's name until the run ends.
+// What the record says the run last did, and what the screen must therefore show. The record is the
+// run's own words: each accepted step report and each action it took, with the time it happened. A
+// report that names a playbook or step the playbook files do not carry is not progress, so it is
+// ignored here exactly as the page ignores it.
 const expectation = (session: Session): Expectation | null => {
-  const tasks = (session.tasks ?? []).filter((task) => wordsOf(task.content).size > 0);
-  const declared = indexed.find((playbook) => playbook.id === session.playbook) ?? null;
-  const stepsOf = (playbook: string): number[][] =>
-    tasks.map((task) => matchesOf(task.content).filter((match) => match.playbook === playbook).map((match) => match.step + 1));
-  const outsideOf = (steps: number[][]): string[] =>
-    tasks.map((task, at) => (steps[at].length === 0 ? String(task.content ?? '') : '')).filter(Boolean);
-  // The step the run is on: the last one in hand, else the first never passed, else the last of the
-  // ones it passed. Mirrors what the page must show, from the playbook's own numbered steps.
-  const stepAt = (steps: number[][], total: number): number => {
-    const reported = tasks.map((_, at) => at).filter((at) => steps[at].length > 0);
-    if (reported.length === 0) return 1;
-    const inHand = reported.filter((at) => tasks[at].status === 'in_progress').at(-1);
-    const next = reported.find((at) => tasks[at].status !== 'completed');
-    const passed = new Set(reported.filter((at) => tasks[at].status === 'completed').flatMap((at) => steps[at]));
-    if (inHand !== undefined) return Math.min(...steps[inHand]);
-    if (next !== undefined) return Math.min(...steps[next]);
-    return Math.min(total, passed.size + 1);
-  };
+  const reports = (session.reports ?? []).filter(
+    (report) => Number.isFinite(report.at) && books.has(String(report.playbook)) && Number(report.step) >= 1
+      && Number(report.step) <= (books.get(String(report.playbook))?.steps.length ?? 0),
+  );
+  if (reports.length === 0) return null;
+  const last = reports[reports.length - 1];
+  const playbook = books.get(String(last.playbook))!;
+  const total = playbook.steps.length;
+  const index = Number(last.step);
 
-  if (declared) {
-    const steps = stepsOf(declared.id);
-    return { stage: declared.id, index: stepAt(steps, declared.steps.length), total: declared.steps.length, outside: outsideOf(steps) };
+  // Time on the step is measured from the first report at that step, so re-reporting the same step
+  // does not restart it.
+  let since: number | null = null;
+  for (let at = reports.length - 1; at >= 0; at -= 1) {
+    const report = reports[at];
+    if (Number(report.step) !== index || String(report.playbook) !== String(last.playbook)) break;
+    since = Number(report.at);
   }
 
-  if (tasks.length === 0) return null;
-  const named = tasks.map((task) => matchesOf(task.content));
-  const outside = tasks.map((task, at) => (named[at].length === 0 ? String(task.content ?? '') : '')).filter(Boolean);
-  const reported = tasks.map((_, at) => at).filter((at) => named[at].length > 0);
-  if (reported.length === 0) return null;
-  // A session that appends the next playbook's steps can leave two items in progress; the one it
-  // started last is the one the run is on.
-  const position = reported.filter((at) => tasks[at].status === 'in_progress').at(-1) ?? reported.at(-1)!;
-  const votes = new Map<string, number>();
-  for (const matches of named) for (const match of matches) votes.set(match.playbook, (votes.get(match.playbook) ?? 0) + 1);
-  const own = [...named[position]]
-    .map((match) => ({ match, votes: votes.get(match.playbook) ?? 0 }))
-    .sort((left, right) => right.votes - left.votes || (nearer(right.match, left.match) ? 1 : nearer(left.match, right.match) ? -1 : 0))[0];
-  const winner = own?.match.playbook ?? [...votes].sort((left, right) => right[1] - left[1])[0]?.[0] ?? null;
-  const book = indexed.find((playbook) => playbook.id === winner);
-  if (!book) return null;
-  const steps = stepsOf(book.id);
-  return { stage: book.id, index: stepAt(steps, book.steps.length), total: book.steps.length, outside };
+  const actions = (session.actions ?? []).filter((action) => Number.isFinite(action.at));
+  const prAction = actions.filter((action) => action.kind === 'pull_request').at(-1) ?? null;
+  let disagreement = false;
+  if (prAction) {
+    const opens = playbook.steps.find((step) => opensAPullRequest(nameOf(step.text)));
+    if (!opens) {
+      disagreement = true;
+    } else {
+      const before = reports.filter((report) => Number(report.at) <= Number(prAction.at)).at(-1) ?? null;
+      disagreement = !before || Number(before.step) < opens.index + 1;
+    }
+  }
+
+  return { stage: playbook.id, index, total, since, lastAction: actions.at(-1) ?? null, disagreement };
 };
 
 // Two reads of the session folder with the same answer mean the list did not move underneath
 // the read of the Run view, so the comparison is of one instant rather than of two.
 const listKey = (session: Session): string =>
-  JSON.stringify([session.threadId ?? null, session.tasks ?? null]);
+  JSON.stringify([session.threadId ?? null, session.tasks ?? null, session.reports ?? null, session.actions ?? null]);
+
+// Two reads of the same record land within a poll of each other; a screen further out than this is
+// not measuring the record.
+const SLACK_MS = 60_000;
 
 type Comparison = { disagreements: string[]; expected: Expectation | null };
 
@@ -261,10 +213,25 @@ const compare = (run: Run, session: Session): Comparison => {
         `step: view=${run.steps?.index ?? '?'}/${run.steps?.total ?? '?'} session=${expected.index}/${expected.total}`,
       );
     }
-    // An item that names no step of the playbook in play is the failure this watch exists to catch:
-    // the page must not draw it, and a session that wrote it is a run reporting something else.
-    if (expected.outside.length > 0) {
-      disagreements.push(`steps outside ${expected.stage}: ${expected.outside.map((item) => `"${item}"`).join(', ')}`);
+    // The screen's clock runs off the record, so its own numbers must agree with the record's
+    // within a tick: the time on this step, and how long ago the last action was.
+    const now = Date.now();
+    const shown = run.onStepMs;
+    const wanted = expected.since === null ? null : now - expected.since;
+    if (wanted === null ? shown !== null : typeof shown !== 'number' || Math.abs(shown - wanted) > SLACK_MS) {
+      disagreements.push(`on step: view=${shown ?? 'none'} session=${wanted ?? 'none'}`);
+    }
+    const lastAction = run.lastAction ?? null;
+    if (expected.lastAction === null ? lastAction !== null : !lastAction || lastAction.at !== expected.lastAction.at) {
+      disagreements.push(
+        `last action: view=${lastAction ? new Date(lastAction.at).toISOString() : 'none'} session=${expected.lastAction ? new Date(Number(expected.lastAction.at)).toISOString() : 'none'}`,
+      );
+    }
+    // An action that proves more than the run reported is drawn beside the steps, never in place of
+    // them; a record with one and a screen without one is the failure this watch catches.
+    const shownMismatch = Boolean(run.disagreement);
+    if (shownMismatch !== expected.disagreement) {
+      disagreements.push(`disagreement: view=${shownMismatch ? 'shown' : 'none'} session=${expected.disagreement ? 'due' : 'none'}`);
     }
   }
   return { disagreements, expected };
@@ -467,7 +434,7 @@ while (Date.now() < deadline) {
     // live session may be doing something the playbooks do not describe.
     if (!saidNoExpectation) {
       saidNoExpectation = true;
-      console.log(clock(), 'NO EXPECTATION', `the to-do list in ${sessionDir} names no playbook step`);
+      console.log(clock(), 'NO EXPECTATION', `no step report in ${sessionDir} names a playbook step`);
     }
   } else {
     comparisons += 1;

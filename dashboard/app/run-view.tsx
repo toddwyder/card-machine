@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type SVGProps } from 'react';
 import { BASE_PATH } from '../lib/base-path.mjs';
+import type { Disagreement, FoldedSubscription, Steps, Warning } from '../lib/run-view.ts';
+import type { RunViewFullSnapshot, RunViewReady } from '../lib/run-view-server.ts';
 import styles from './run-view.module.css';
 
 const POLL_MS = 2000;
 
-const STATE_WORDS = {
+const STATE_WORDS: Record<string, string> = {
   running: 'Running',
   waiting_for_you: 'Waiting for you',
   stuck: 'Stuck',
@@ -17,11 +19,11 @@ const STATE_WORDS = {
 
 // Which mark each state and warning draws. The table is the one place a state becomes a shape,
 // so the screen cannot show a live ring beside a run that is over.
-const MARK_OF_STATE = { running: 'working', waiting_for_you: 'working', stuck: 'stuck', stopped: 'failed', ended_unknown: 'stuck' };
-const MARK_OF_WARNING = { stopped: 'failed', burning_fast: 'failed', stuck: 'stuck', ended_unknown: 'stuck' };
+const MARK_OF_STATE: Record<string, MarkState> = { running: 'working', waiting_for_you: 'working', stuck: 'stuck', stopped: 'failed', ended_unknown: 'stuck' };
+const MARK_OF_WARNING: Record<string, MarkState> = { stopped: 'failed', burning_fast: 'failed', stuck: 'stuck', ended_unknown: 'stuck', disagree: 'working' };
 
-function duration(ms) {
-  if (!Number.isFinite(ms) || ms === null) return 'time unknown';
+function duration(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return 'time unknown';
   const minutes = Math.round(ms / 60000);
   if (minutes < 1) return 'under a minute';
   const hours = Math.floor(minutes / 60);
@@ -29,29 +31,32 @@ function duration(ms) {
   return hours ? `${hours} h ${rest} min` : `${rest} min`;
 }
 
-function tokenCount(tokens) {
+function tokenCount(tokens: number): string {
   if (!tokens) return 'no tokens yet';
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)} M tokens`;
   if (tokens >= 1000) return `${Math.round(tokens / 1000)} k tokens`;
   return `${tokens} tokens`;
 }
 
-function money(dollars) {
+function money(dollars: number | null | undefined): string {
   if (dollars === null || dollars === undefined) return 'not priced yet';
   return `about $${dollars.toFixed(2)}, estimate`;
 }
 
-function resetDay(resetsAt) {
+function resetDay(resetsAt: number | null): string {
   if (!resetsAt) return 'no reset date yet';
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(new Date(resetsAt));
 }
 
+type MarkState = 'done' | 'working' | 'in_progress' | 'stuck' | 'skipped' | 'failed' | 'pending';
+
 // Every state is drawn as a shape as well as a colour: a tick, a ring, a pause, a cross, a dot.
-function Mark({ state }) {
-  const frame = { width: 15, height: 15, viewBox: '0 0 15 15', 'aria-hidden': 'true', className: styles.mark, 'data-state': state };
+function Mark({ state }: { state: MarkState | string }) {
+  const frame: SVGProps<SVGSVGElement> = { width: 15, height: 15, viewBox: '0 0 15 15', 'aria-hidden': true, className: styles.mark };
+  const which: Record<string, string> = { 'data-state': state };
   if (state === 'done') {
     return (
-      <svg {...frame}>
+      <svg {...frame} {...which}>
         <circle cx="7.5" cy="7.5" r="6.6" className={styles.markFill} />
         <path d="M4.3 7.7 6.4 9.8 10.7 5.4" className={styles.markStroke} fill="none" />
       </svg>
@@ -59,7 +64,7 @@ function Mark({ state }) {
   }
   if (state === 'working' || state === 'in_progress') {
     return (
-      <svg {...frame}>
+      <svg {...frame} {...which}>
         <circle cx="7.5" cy="7.5" r="5.5" className={styles.markRing} />
         <circle cx="7.5" cy="7.5" r="2.2" className={styles.markFill} />
       </svg>
@@ -67,7 +72,7 @@ function Mark({ state }) {
   }
   if (state === 'stuck') {
     return (
-      <svg {...frame}>
+      <svg {...frame} {...which}>
         <rect x="1.4" y="1.4" width="12.2" height="12.2" rx="3.4" className={styles.markDashed} />
         <rect x="4.7" y="4.6" width="1.9" height="5.8" className={styles.markFill} />
         <rect x="8.4" y="4.6" width="1.9" height="5.8" className={styles.markFill} />
@@ -76,7 +81,7 @@ function Mark({ state }) {
   }
   if (state === 'skipped') {
     return (
-      <svg {...frame}>
+      <svg {...frame} {...which}>
         <circle cx="7.5" cy="7.5" r="5.5" className={styles.markRing} />
         <path d="M3.9 11.1 11.1 3.9" className={styles.markRing} />
       </svg>
@@ -84,20 +89,20 @@ function Mark({ state }) {
   }
   if (state === 'failed') {
     return (
-      <svg {...frame}>
+      <svg {...frame} {...which}>
         <circle cx="7.5" cy="7.5" r="6.6" className={styles.markFill} />
         <path d="M4.8 4.8 10.2 10.2M10.2 4.8 4.8 10.2" className={styles.markStroke} fill="none" />
       </svg>
     );
   }
   return (
-    <svg {...frame}>
+    <svg {...frame} {...which}>
       <circle cx="7.5" cy="7.5" r="5.4" className={styles.markRing} />
     </svg>
   );
 }
 
-function Warnings({ warnings }) {
+function Warnings({ warnings }: { warnings: Warning[] }) {
   if (!warnings.length) return null;
   return (
     <ul className={styles.warnings}>
@@ -115,7 +120,7 @@ function Warnings({ warnings }) {
 }
 
 // The run's steps in one row, the one it is on filled in, and the count in words beside them.
-function StepRow({ steps }) {
+function StepRow({ steps }: { steps: Steps }) {
   if (!steps || !steps.list.length) return null;
   return (
     <div className={styles.stepStrip}>
@@ -133,34 +138,74 @@ function StepRow({ steps }) {
           </li>
         ))}
       </ol>
-      <p className={styles.stepCount} data-index={steps.index} data-total={steps.total}>
+      <p className={styles.stepCount} data-index={steps.index ?? ''} data-total={steps.total}>
         step <b>{steps.index}</b> of <b>{steps.total}</b>
       </p>
     </div>
   );
 }
 
-// The stage is the name of the playbook the session follows; the steps under it are that
-// playbook's steps from the session's own to-do list.
-function Stage({ stage, step, steps }) {
+type LastAction = { summary: string; at: number; ageMs: number } | null;
+
+// When the run last reported a step, and what it last did. Both are read from the run's own record,
+// so the screen shows the run's clock rather than the browser's guess.
+function Now({ onStepMs, lastAction }: { onStepMs: number | null; lastAction: LastAction }) {
+  const onStep = onStepMs === null ? 'Not on a step yet' : `On this step for ${duration(onStepMs)}`;
+  const action = lastAction
+    ? `Last action ${duration(lastAction.ageMs)} ago: ${lastAction.summary}`
+    : 'No action recorded yet';
+  return (
+    <p className={styles.nowLine} data-on-step-ms={onStepMs ?? ''}>
+      <span>{onStep}</span>
+      <span className={styles.dot}>·</span>
+      <span className={styles.lastAction}>{action}</span>
+    </p>
+  );
+}
+
+// The stage is the name of the playbook the run reports; the steps under it are that playbook's own
+// steps. A disagreement is drawn beside them, never in place of them: the run is still running.
+function Stage({
+  stage,
+  step,
+  steps,
+  onStepMs,
+  lastAction,
+  disagreement,
+}: {
+  stage: string;
+  step: string | null;
+  steps: Steps;
+  onStepMs: number | null;
+  lastAction: LastAction;
+  disagreement: Disagreement | null;
+}) {
   if (!stage) return <p className={styles.stageWaiting}>The session has not named its playbook yet.</p>;
   return (
     <div className={styles.stageBlock}>
       <h2 className={styles.stageName}>{stage}</h2>
       {step ? <p className={styles.nowStep}>{step}</p> : null}
+      <Now onStepMs={onStepMs} lastAction={lastAction} />
       <StepRow steps={steps} />
+      {disagreement ? (
+        <p className={styles.disagreement} role="status" data-at={disagreement.at}>
+          {disagreement.text}
+        </p>
+      ) : null}
     </div>
   );
 }
 
+type ReadyCard = { id: string; identifier: string; title: string };
+
 // The cards Start can begin. Start shows only while nothing is running, and it goes away as soon
 // as the run it began appears.
-function ReadyCards({ ready, onStart, starting }) {
+function ReadyCards({ ready, onStart, starting }: { ready: RunViewReady; onStart: (identifier: string) => void; starting: string | null }) {
   if (ready.error) return <p className={styles.readyNote}>{ready.error}</p>;
   if (!ready.cards.length) return <p className={styles.readyNote}>No card is Ready right now.</p>;
   return (
     <ul className={styles.readyList}>
-      {ready.cards.map(card => (
+      {(ready.cards as ReadyCard[]).map(card => (
         <li key={card.id} className={styles.readyCard}>
           <div className={styles.readyHead}>
             <span className={styles.readyIdentifier}>{card.identifier}</span>
@@ -180,18 +225,18 @@ function ReadyCards({ ready, onStart, starting }) {
   );
 }
 
-const WINDOW_WORDS = { five_hour: '5-hour window', weekly: 'week' };
+const WINDOW_WORDS: Record<string, string> = { five_hour: '5-hour window', weekly: 'week' };
 
 // Why a subscription reads "unknown", in Todd's words. The reason is one of four short values
 // the server picked; anything it does not recognise still names a caption.
-const UNKNOWN_REASONS = {
+const UNKNOWN_REASONS: Record<string, string> = {
   'no stored sign-in': 'No sign-in is stored for this subscription.',
   'sign-in expired': 'The stored sign-in has expired.',
   'reading failed': 'The server could not read this subscription.',
   'timed out': 'The reading took too long to answer.',
 };
 
-function QuotaBar({ subscription }) {
+function QuotaBar({ subscription }: { subscription: FoldedSubscription }) {
   if (subscription.status !== 'fresh') {
     const reason = subscription.reason ?? 'reading failed';
     return (
@@ -232,11 +277,11 @@ function QuotaBar({ subscription }) {
   );
 }
 
-export function RunView({ initialSnapshot }) {
-  const [snapshot, setSnapshot] = useState(initialSnapshot);
+export function RunView({ initialSnapshot }: { initialSnapshot: RunViewFullSnapshot }) {
+  const [snapshot, setSnapshot] = useState<RunViewFullSnapshot>(initialSnapshot);
   const [offline, setOffline] = useState(false);
-  const [starting, setStarting] = useState(null);
-  const [startError, setStartError] = useState(null);
+  const [starting, setStarting] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const busy = useRef(false);
 
   useEffect(() => {
@@ -247,7 +292,7 @@ export function RunView({ initialSnapshot }) {
       try {
         const response = await fetch(`${BASE_PATH}/api/run-view`, { cache: 'no-store' });
         if (!response.ok) throw new Error(String(response.status));
-        const next = await response.json();
+        const next = (await response.json()) as RunViewFullSnapshot;
         if (!stopped) {
           setSnapshot(next);
           setOffline(false);
@@ -265,7 +310,7 @@ export function RunView({ initialSnapshot }) {
     };
   }, []);
 
-  async function start(identifier) {
+  async function start(identifier: string) {
     setStarting(identifier);
     setStartError(null);
     try {
@@ -276,12 +321,12 @@ export function RunView({ initialSnapshot }) {
         body: JSON.stringify({ identifier }),
       });
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
         setStartError(body.error ?? 'The card did not start.');
       }
       // Read the screen again straight away, so the run appears without waiting for the next tick.
       const next = await fetch(`${BASE_PATH}/api/run-view`, { cache: 'no-store' });
-      if (next.ok) setSnapshot(await next.json());
+      if (next.ok) setSnapshot((await next.json()) as RunViewFullSnapshot);
     } catch {
       setStartError('The card did not start.');
     } finally {
@@ -289,7 +334,7 @@ export function RunView({ initialSnapshot }) {
     }
   }
 
-  const { run, subscriptions, warnings, readyCards } = snapshot;
+  const { run, subscriptions, warnings, readyCards, lastResult } = snapshot;
 
   return (
     <div className={styles.page}>
@@ -319,17 +364,24 @@ export function RunView({ initialSnapshot }) {
                 {money(run.usage.dollarsEstimate)}
               </p>
             </div>
-            <Stage stage={run.stage} step={run.step} steps={run.steps} />
+            <Stage
+              stage={run.stage}
+              step={run.step}
+              steps={run.steps}
+              onStepMs={run.onStepMs}
+              lastAction={run.lastAction}
+              disagreement={run.disagreement}
+            />
           </section>
         ) : (
           <section className={styles.quiet} aria-label="Nothing running">
             <h1 className={styles.quietTitle}>Nothing is running right now</h1>
             <p className={styles.quietText}>
-              {snapshot.lastResult
-                ? `The last run ${snapshot.lastResult.status === 'finished' ? 'finished' : snapshot.lastResult.status}.`
+              {lastResult
+                ? `The last run ${lastResult.status === 'finished' ? 'finished' : lastResult.status}.`
                 : 'The machine is idle. Start a Ready card and its run appears here by itself.'}
             </p>
-            <ReadyCards ready={readyCards ?? { cards: [], error: null }} onStart={start} starting={starting} />
+            <ReadyCards ready={readyCards ?? { cards: [], error: undefined }} onStart={start} starting={starting} />
             {startError ? (
               <p className={styles.readyNote} role="alert">
                 {startError}
