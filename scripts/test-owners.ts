@@ -30,7 +30,7 @@ interface ExecuteOptions {
   timeout?: number;
 }
 
-const OWN_SKILLS = new Set(['adversarial-review', 'verify-card-machine']);
+const OWN_SKILLS = new Set(['verify-card-machine']);
 
 function vendored(path: string) {
   if (!path.startsWith('.agents/')) return false;
