@@ -146,3 +146,254 @@ for (const tracked of [false, true]) {
     else assert.ok(!existsSync(join(worktree, '.mastracode')));
   });
 }
+
+import {
+  cardApprovalPolicy,
+  cardSubagents,
+  executeCardRun,
+  expectedHelperKickoffLine,
+  hasValidHelperKickoff,
+  HELPERS_FILE,
+  HOME_ROOT,
+  PLAYBOOK,
+  readCardRunSettings,
+  stopListReason,
+} from './card-run.ts';
+import { foldRunView } from '../dashboard/lib/run-view.ts';
+import { readRunViewSettings } from '../dashboard/lib/run-view-settings.mjs';
+import { runMC } from '@mastra/code-sdk';
+import type { MCRun, RunMCResult } from '@mastra/code-sdk';
+import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+
+function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun & { aborted: boolean } {
+  let aborted = false;
+  return {
+    get aborted() {
+      return aborted;
+    },
+    abort() {
+      aborted = true;
+    },
+    async *[Symbol.asyncIterator]() {
+      for (const event of events) {
+        if (aborted) break;
+        yield event;
+      }
+    },
+    result: Promise.resolve({
+      status: 'completed',
+      text: '',
+      toolCalls: [],
+      toolResults: [],
+      exitCode: 0,
+      ...finalResult,
+    } as RunMCResult),
+  };
+}
+
+test('card-run settings file defines 2-hour timeLimitMs and maxTurns within Mastra Code step limit', () => {
+  const settings = readCardRunSettings();
+  assert.equal(settings.timeLimitMs, 2 * 60 * 60 * 1000);
+  assert.ok(settings.maxTurns > 0 && settings.maxTurns <= 1000);
+});
+
+test('time limit and turn limit stop the run and name the limit in record and Run view', async t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-limits-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const settings = { timeLimitMs: 7_200_000, maxTurns: 200 };
+  const viewSettings = readRunViewSettings();
+
+  const timedOut = await executeCardRun({
+    run: fakeRun([], { status: 'timeout', exitCode: 2 }),
+    dir,
+    card: { identifier: 'JUL-999', title: 'Timeout test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings,
+  });
+  assert.equal(timedOut.status, 'stopped');
+  assert.equal(timedOut.playbook, PLAYBOOK);
+  assert.equal(timedOut.failure?.check, 'Card run time limit reached');
+  const timeoutView = foldRunView({ session: { ...timedOut, endedAt: 2000 }, settings: viewSettings, now: 2000 });
+  assert.equal(timeoutView.lastResult?.status, 'stopped');
+  assert.match(timeoutView.warnings[0]?.text ?? '', /Card run time limit reached/);
+
+  const maxTurns = await executeCardRun({
+    run: fakeRun([], { status: 'max_turns', exitCode: 1 }),
+    dir,
+    card: { identifier: 'JUL-999', title: 'Max turns test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings,
+  });
+  assert.equal(maxTurns.status, 'stopped');
+  assert.equal(maxTurns.failure?.check, 'Card run turn limit reached');
+  const turnsView = foldRunView({ session: { ...maxTurns, endedAt: 2000 }, settings: viewSettings, now: 2000 });
+  assert.match(turnsView.warnings[0]?.text ?? '', /Card run turn limit reached/);
+});
+
+test('runMC itself enforces timeoutMs and maxTurns without a model call', async () => {
+  const listeners = new Set<(event: AgentControllerEvent) => void>();
+  let abortedCount = 0;
+  const fakeSession = {
+    thread: { getId: () => 'thread-1', list: async () => [], create: async () => {} },
+    identity: { getResourceId: () => 'res-1' },
+    mode: { get: () => 'build' },
+    displayState: { get: () => ({ pendingSuspensions: new Map() }) },
+    subscribe(fn: (event: AgentControllerEvent) => void) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    abort() {
+      abortedCount += 1;
+      for (const fn of listeners) fn({ type: 'agent_end', reason: 'aborted' } as AgentControllerEvent);
+    },
+    async sendMessage() {
+      // Simulate 2 assistant turns immediately for maxTurns test
+      for (const fn of listeners) {
+        fn({ type: 'message_start', message: { id: 'm1', role: 'assistant' } } as AgentControllerEvent);
+        fn({ type: 'message_end', id: 'm1' } as AgentControllerEvent);
+      }
+    },
+  };
+  const turnRun = runMC({
+    controller: {} as never,
+    session: fakeSession as never,
+    prompt: 'test',
+    maxTurns: 1,
+  });
+  const turnResult = await turnRun.result;
+  assert.equal(turnResult.status, 'max_turns');
+  assert.equal(abortedCount, 1);
+
+  const quietSession = {
+    ...fakeSession,
+    async sendMessage() {
+      await new Promise(() => {});
+    },
+  };
+  const timeoutRun = runMC({
+    controller: {} as never,
+    session: quietSession as never,
+    prompt: 'test',
+    timeoutMs: 25,
+  });
+  const timeoutResult = await timeoutRun.result;
+  assert.equal(timeoutResult.status, 'timeout');
+});
+
+test('helpers use poteto-agent from home and record kickoff and return value', async t => {
+  const agents = cardSubagents(HOME_ROOT);
+  assert.deepEqual(agents.map(a => a.id), ['poteto-agent']);
+  assert.ok(agents[0].instructions);
+
+  const dir = mkdtempSync(join(scratchDir, 'card-run-helpers-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const kickoff = `${expectedHelperKickoffLine(HOME_ROOT)}\nImplement the slice.`;
+  assert.equal(hasValidHelperKickoff(kickoff, HOME_ROOT), true);
+  assert.equal(hasValidHelperKickoff('Implement the slice without reading worker.md', HOME_ROOT), false);
+
+  const run = fakeRun([
+    { type: 'subagent_start', toolCallId: 'tc-1', agentType: 'poteto-agent', task: kickoff, modelId: 'm' },
+    { type: 'subagent_end', toolCallId: 'tc-1', agentType: 'poteto-agent', result: 'Slice done', isError: false, durationMs: 42 },
+  ], { status: 'completed' });
+
+  const record = await executeCardRun({
+    run,
+    dir,
+    card: { identifier: 'JUL-999', title: 'Helper test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+  });
+  assert.equal(record.status, 'finished');
+  assert.equal(record.playbook, PLAYBOOK);
+  assert.equal(record.helpers?.length, 1);
+  assert.equal(record.helpers?.[0].kickoff, kickoff);
+  assert.equal(record.helpers?.[0].result, 'Slice done');
+
+  const lines = readFileSync(join(dir, HELPERS_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].kickoff, kickoff);
+  assert.equal(lines[0].result, 'Slice done');
+});
+
+test('a helper started without worker.md first line stops the run and names it in record and Run view', async t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-bad-helper-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const viewSettings = readRunViewSettings();
+  const run = fakeRun([
+    { type: 'subagent_start', toolCallId: 'tc-bad', agentType: 'poteto-agent', task: 'Do work without worker.md', modelId: 'm' },
+  ], { status: 'aborted', exitCode: 1 });
+
+  const record = await executeCardRun({
+    run,
+    dir,
+    card: { identifier: 'JUL-999', title: 'Bad helper test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+  });
+  assert.equal(run.aborted, true);
+  assert.equal(record.status, 'stopped');
+  assert.equal(record.failure?.check, 'Helper started without required worker.md kickoff');
+  const view = foldRunView({ session: { ...record, endedAt: 2000 }, settings: viewSettings, now: 2000 });
+  assert.match(view.warnings[0]?.text ?? '', /Helper started without required worker\.md kickoff/);
+});
+
+test('tool approvals approve ordinary work and stop on worker.md stop-list actions', async t => {
+  assert.equal(stopListReason('execute_command', { command: 'npm test' }), null);
+  assert.equal(stopListReason('execute_command', { command: 'git push -u origin feat/my-slice' }), null);
+
+  const stops: Array<{ check: string | null; detail?: string }> = [];
+  const policy = cardApprovalPolicy({
+    onStop: failure => stops.push(failure),
+    basePolicy: { onToolApproval: () => 'approve', onSuspension: () => ({ abort: true }) },
+  });
+
+  assert.equal(policy.onToolApproval({ type: 'tool_approval_required', toolCallId: '1', toolName: 'execute_command', args: { command: 'npm test' } }), 'approve');
+  assert.equal(stops.length, 0);
+
+  const blockedCases = [
+    { command: 'vercel --prod', expected: 'a deploy' },
+    { command: 'firebase firestore:delete --all-collections', expected: 'deleting data' },
+    { command: 'git push --force origin main', expected: 'a force-push to a shared branch' },
+    { command: 'curl -X POST https://hooks.slack.com/services/T/B/X -d "{}"', expected: 'a message to someone outside the run' },
+  ];
+
+  for (const [index, item] of blockedCases.entries()) {
+    const decision = policy.onToolApproval({
+      type: 'tool_approval_required',
+      toolCallId: String(index + 10),
+      toolName: 'execute_command',
+      args: { command: item.command },
+    });
+    assert.equal(decision, 'deny');
+    assert.match(stops.at(-1)?.check ?? '', new RegExp(item.expected));
+  }
+
+  const dir = mkdtempSync(join(scratchDir, 'card-run-stoplist-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const viewSettings = readRunViewSettings();
+  const run = fakeRun([
+    { type: 'tool_start', toolCallId: 'tc-stop', toolName: 'execute_command', args: { command: 'git push --force origin main' } },
+  ], { status: 'aborted', exitCode: 1 });
+  const record = await executeCardRun({
+    run,
+    dir,
+    card: { identifier: 'JUL-999', title: 'Stop list test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+  });
+  assert.equal(run.aborted, true);
+  assert.equal(record.status, 'stopped');
+  assert.match(record.failure?.check ?? '', /Stop-list action blocked: a force-push to a shared branch/);
+  const view = foldRunView({ session: { ...record, endedAt: 2000 }, settings: viewSettings, now: 2000 });
+  assert.match(view.warnings[0]?.text ?? '', /Stop-list action blocked: a force-push to a shared branch/);
+});
