@@ -15,7 +15,7 @@ const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
   '^dashboard/app/api/run-view/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
-  '^dashboard/app/run-view\\.jsx$',
+  '^dashboard/app/run-view\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
   '^machine/card-run\\.ts$',
@@ -62,9 +62,11 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
-  // Named by `.mastracode/hooks.json`, which Mastra runs as a command before a card session's
-  // to-do list is written.
-  '^machine/refuse-a-step-outside-the-playbook\\.ts$',
+  // Named by `.mastracode/hooks.json`, which Mastra runs around a card session: the step report
+  // reads and writes the run's record before and after its to-do list is written, and the action
+  // record writes the pull requests the session opens.
+  '^machine/record-a-step\\.ts$',
+  '^machine/record-an-action\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
 ];
 
@@ -84,6 +86,11 @@ export const liveEntries = [
 
 const plantedFixtures = '^machine/guards/fixtures/';
 
+// A declaration file is types the compiler reads, never code that runs, so a live path cannot
+// reach it the way it reaches a module. `dashboard/types/css-modules.d.ts` names a stylesheet's
+// class names for the component that imports it.
+const declarations = '\\.d\\.ts$';
+
 export default {
   forbidden: [
     {
@@ -95,7 +102,7 @@ export default {
       to: {
         path: '\\.(?:mjs|js|jsx|ts|tsx)$',
         // An entry point is the start of a live path, not a stop along one.
-        pathNot: [plantedFixtures, '^node_modules/', ...liveEntries],
+        pathNot: [plantedFixtures, declarations, '^node_modules/', ...liveEntries],
         reachable: false,
       },
     },

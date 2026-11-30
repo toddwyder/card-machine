@@ -1,5 +1,5 @@
 import { readRunViewSnapshot } from '../lib/run-view-server.ts';
-import { RunView } from './run-view.jsx';
+import { RunView } from './run-view.tsx';
 
 // The run moves while the page is open, so every visit is read fresh.
 export const dynamic = 'force-dynamic';

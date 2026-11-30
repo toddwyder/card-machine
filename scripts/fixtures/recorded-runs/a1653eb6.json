@@ -1,0 +1,196 @@
+{
+  "thread": "a1653eb6-5d71-4bbc-8d45-0dbbb873b6c7",
+  "card": "JUL-426",
+  "title": "JUL-426 Todd presses Start and Autopilot-full carries the card to its end on the Run view",
+  "startedAt": 1795987626381,
+  "endedAt": 1795992879206,
+  "activity": [
+    1795987626711,
+    1795987631079,
+    1795987640026,
+    1795987657007,
+    1795987694573,
+    1795987695453,
+    1795987698183,
+    1795987732409,
+    1795987757783,
+    1795987770821,
+    1795987773569,
+    1795987804157,
+    1795987808332,
+    1795987844185,
+    1795987876283,
+    1795987909385,
+    1795987922903,
+    1795987936547,
+    1795987950322,
+    1795987954301,
+    1795987996441,
+    1795988035334,
+    1795988075508,
+    1795988158978,
+    1795988171069,
+    1795988179863,
+    1795988195695,
+    1795988198366,
+    1795989738473,
+    1795989793428,
+    1795990356534,
+    1795990393645,
+    1795990406131,
+    1795990414964,
+    1795990424190,
+    1795990495750,
+    1795991013879,
+    1795991028027,
+    1795991032229,
+    1795991053106,
+    1795991097447,
+    1795991128103,
+    1795991724355,
+    1795991753275,
+    1795991772443,
+    1795991776034,
+    1795992502405,
+    1795992532263,
+    1795992639673,
+    1795992860514,
+    1795992873083,
+    1795992873728,
+    1795992879166
+  ],
+  "calls": [
+    {
+      "at": 1795987657007,
+      "tool": "task_write",
+      "tasks": [
+        {
+          "id": "survey",
+          "content": "Verify current state of bugs 1-7 on main; map each to its root cause",
+          "status": "in_progress",
+          "activeForm": "Surveying bugs against main"
+        },
+        {
+          "id": "bug3",
+          "content": "Fix bug 3: a verifier FAIL ends the card stopped with the failed check named",
+          "status": "pending",
+          "activeForm": "Fixing verifier-fail ending"
+        },
+        {
+          "id": "bug6",
+          "content": "Fix bug 6: Start worktree bases on GitHub main, not stale local main",
+          "status": "pending",
+          "activeForm": "Fixing stale main base"
+        },
+        {
+          "id": "bug7",
+          "content": "Fix bug 7: mission control serves a build of the merged main with no hand restart",
+          "status": "pending",
+          "activeForm": "Fixing stale served build"
+        },
+        {
+          "id": "bug4",
+          "content": "Fix bug 4: merge refuses without an independent verifier verdict",
+          "status": "pending",
+          "activeForm": "Fixing missing independent verdict"
+        },
+        {
+          "id": "bug5",
+          "content": "Fix bug 5: retro PR stops at merge-ready until Todd releases it",
+          "status": "pending",
+          "activeForm": "Fixing retro auto-merge"
+        },
+        {
+          "id": "prove",
+          "content": "Prove each fix on the server after its merge, comment on JUL-426",
+          "status": "pending",
+          "activeForm": "Proving fixes on server"
+        }
+      ]
+    },
+    {
+      "at": 1795987694573,
+      "tool": "task_write",
+      "tasks": [
+        {
+          "activeForm": "Holding the operator's gates",
+          "content": "The operator's gates come first. The grant covers only the queue's items, so items the operator names as theirs and PRs outside the queue stop at merge-ready. A request to state the plan is not a go.",
+          "id": "s1",
+          "status": "in_progress"
+        },
+        {
+          "activeForm": "Spawning one owner per PR",
+          "content": "Spawn one owner per PR, and keep its work where a replacement can find it. Resolve the forge once for the program. GitHub CLI (gh) is the default. If command -v origin succeeds and Origin can resolve the repository, use origin pr for every PR operation. Otherwise stay on gh and record the fallback. Never require Graphite (gt). Each owner is a Cursor cloud agent that builds, opens its PR per playbooks/opening-a-pr.md, proves the change on the real artifact, babysits to green per playbooks/babysit.md, and merges once steps 4 and 5 clear it. Where that playbook says to report a rebase, the owner rebases its own branch and publishes it with git push --force-with-lease.",
+          "id": "s2",
+          "status": "pending"
+        },
+        {
+          "activeForm": "Running owners in parallel",
+          "content": "Run owners in parallel off trunk, never stacked, so each PR lands on its own.",
+          "id": "s3",
+          "status": "pending"
+        },
+        {
+          "activeForm": "Swarm-verifying once",
+          "content": "Swarm-verify once. A full swarm runs once, at the code-ready head. Another full swarm runs only for new behavior, a redesign, or a large new diff. A rebase, a merge-conflict resolution, or a minor fix gets a single verifier at the new head, and a wording-only change gets none. Fan out independent verifiers at the code-ready SHA per the swarm skill. They re-run the gates, prove the load-bearing behavior live on the real surface through its control skill (such as control-ui or control-cli from cursor-team-kit) or a named driver, and audit the diff. The verdict is not clean without the live lane, or before you audit the merge-ready report's receipts, because no lane trusts a claim it has not checked.",
+          "id": "s4",
+          "status": "pending"
+        },
+        {
+          "activeForm": "Merging only what is verified",
+          "content": "The owner merges only what you verified, tested on the trunk it lands on. Green CI alone never authorizes a merge. Once the swarm's lanes have started, merge prep rebases onto current trunk, reports the new head, and waits for green CI.",
+          "id": "s5",
+          "status": "pending"
+        },
+        {
+          "activeForm": "Running the root layer",
+          "content": "Run the root layer. Anything that loosens a gate, such as a raised budget or an allowlist entry, needs a verifier's proof and then your fresh countersign, because the owner is the one who wants green. Under a grant that covers approvals, that countersign is the approval, and the owner's record of it points at your countersign for a lane to check. A disabled or soft-failed check always comes out, because it stops guarding every case. Never give or bypass an approval the forge enforces, because no countersign covers it.",
+          "id": "s6",
+          "status": "pending"
+        },
+        {
+          "activeForm": "Standing down on the operator's stop",
+          "content": "Stand down at once on the operator's stop. A hold reaches every owner as a zero-writes order. Each reports where it stands and keeps its brief until the operator releases it.",
+          "id": "s7",
+          "status": "pending"
+        }
+      ]
+    },
+    {
+      "at": 1795992873083,
+      "tool": "task_write",
+      "tasks": [
+        {
+          "id": "s1",
+          "content": "The operator's gates come first. The grant covers only the queue's items, so items the operator names as theirs and PRs outside the queue stop at merge-ready. A request to state the plan is not a go.",
+          "status": "completed",
+          "activeForm": "Honouring the operator's gates"
+        },
+        {
+          "id": "s2",
+          "content": "Spawn one owner per PR, and keep its work where a replacement can find it.",
+          "status": "completed",
+          "activeForm": "Owning PR 45"
+        },
+        {
+          "id": "s3",
+          "content": "Run owners in parallel off trunk, never stacked.",
+          "status": "completed",
+          "activeForm": "Working off trunk"
+        },
+        {
+          "id": "s4",
+          "content": "Swarm-verify once at the code-ready head, and audit the receipts.",
+          "status": "completed",
+          "activeForm": "Verifying at the code-ready head"
+        },
+        {
+          "id": "s5",
+          "content": "Merge only what was verified, on the trunk it lands on.",
+          "status": "in_progress",
+          "activeForm": "Holding PR 45 at merge-ready for Todd"
+        }
+      ]
+    }
+  ]
+}

@@ -161,6 +161,37 @@
   max-width: 60ch;
 }
 
+/* Time on the step the run reported, and what it last did with how long ago. Both come from the
+   run's record, so they move on their own while the screen only polls. */
+.nowLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.lastAction {
+  color: var(--ink-faint);
+  max-width: 70ch;
+}
+
+/* An action that proves more than the run has reported. Drawn beside the steps, never in place of
+   them, and shaped like the other notices so it reads without colour. */
+.disagreement {
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  border: 3px dashed var(--amber);
+  border-radius: 12px;
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  font-size: 0.92rem;
+  max-width: 70ch;
+}
+
 /* The run's steps: one pill each, the step in hand filled, the count in words beside them. A
    step the run was told to skip keeps a dotted edge and a struck name, the same shapes the rest
    of the screen uses, so the row reads without colour. */

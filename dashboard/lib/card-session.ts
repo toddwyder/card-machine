@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
-import type { Task } from './run-view.ts';
+import type { RunAction, StepReport, Task } from './run-view.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -23,6 +23,10 @@ export const SESSION_DIR = process.env.RUN_VIEW_SESSION_DIR ?? join(REPO_ROOT, '
 const RECORD = 'run.json';
 const PAYLOAD = 'run-payload.json';
 const STATE = 'state.db';
+// What the run itself says about the step it is on and the work it did, appended one line at a
+// time by the session's hooks (see machine/record-a-step.ts and machine/record-an-action.ts).
+export const STEPS = 'steps.jsonl';
+export const ACTIONS = 'actions.jsonl';
 
 // A record still counts as a live run only while the process running it keeps saying so. The
 // session writes a beat into the record every couple of seconds; a beat that has stopped means
@@ -131,6 +135,26 @@ export async function readJson(file: string): Promise<unknown> {
   }
 }
 
+/** One appended record per line, oldest first. A file that is not there yet is an empty record. */
+export async function readLines(file: string): Promise<unknown[]> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    return [];
+  }
+  return text.split('\n').filter(line => line.trim()).map(line => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return null;
+    }
+  }).filter(line => line !== null);
+}
+
+export const stepsPath = (dir: string = SESSION_DIR): string => join(dir, STEPS);
+export const actionsPath = (dir: string = SESSION_DIR): string => join(dir, ACTIONS);
+
 export async function writeRecord(dir: string, record: unknown): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(recordPath(dir), `${JSON.stringify(record, null, 2)}\n`);
@@ -166,6 +190,9 @@ export type CardSession = {
   worktree: string | null;
   threadId: string | null;
   tasks: Task[] | null;
+  // The run's own step reports and the actions it took, read from the lines its hooks appended.
+  reports: StepReport[];
+  actions: RunAction[];
   tokens: number;
   lastActivityAt: number | null;
 };
@@ -203,6 +230,8 @@ export async function readCardSession({ dir = SESSION_DIR, cause = causeOnce }: 
     worktree: typeof shown.worktree === 'string' ? shown.worktree : null,
     threadId: typeof shown.threadId === 'string' ? shown.threadId : null,
     tasks: await readThreadTasks(shown.threadId, dir) as Task[] | null,
+    reports: (await readLines(stepsPath(dir))) as StepReport[],
+    actions: (await readLines(actionsPath(dir))) as RunAction[],
     tokens: Number.isFinite(Number(shown.tokens)) ? Number(shown.tokens) : 0,
     lastActivityAt: Number.isFinite(Number(shown.lastActivityAt)) && shown.lastActivityAt !== null ? Number(shown.lastActivityAt) : null,
   };

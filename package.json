@@ -34,6 +34,8 @@
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/tap-runner": "10.1.1",
     "@types/node": "24.10.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "dependency-cruiser": "18.8.0",
     "e2e": "^0.24.0",
     "firebase-tools": "15.37.0",

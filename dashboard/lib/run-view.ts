@@ -2,14 +2,12 @@
 // Everything here is pure except reading the playbooks once at import. No clock, no network, so a
 // test can pin every state and every warning without a browser or a run.
 //
-// The stage is the playbook the session is following, and the steps are that playbook's own steps.
-// A to-do item is a report about a step, not a step of its own: the screen shows the step the item
-// lands on, in the playbook's words, and an item that lands on no step of the playbook in play is
-// not a step on screen at all. Start records the playbook it began, and that name holds for the
-// whole run. Otherwise the stage is read from the words of the items: pstack writes the steps in
-// its own words, so the id it gives them says nothing reliable. Each item votes for the playbook
-// whose step it matches best; the step in hand decides, and failing that the last step written,
-// which is how a session's list reads when it appends the next playbook instead of rewriting.
+// The run reports its own steps, and it is the only thing that says where the work stands. A report
+// is a to-do item that names a step in the playbook's own words; the playbook those items name is
+// the playbook in play, and the screen draws that playbook's steps with the step last reported as
+// the one the run is on. Nothing on screen is inferred from what else the run did: an action that
+// proves later work never moves the step, it stands beside it as a disagreement, because a step the
+// run never reported is not progress a screen may claim.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -18,8 +16,10 @@ import { readingReason } from './reading-reasons.mjs';
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
-// One line of a playbook, with the two readings a to-do item is matched against.
-export type PlaybookStep = { text: string; index: number; nameWords: Set<string>; words: Set<string> };
+// One line of a playbook, with the words a report has to name it by. A step's name is its opening
+// clause: the step goes on to give advice about itself, and a run that copies only the name is
+// still reporting that step, in the playbook's words.
+export type PlaybookStep = { text: string; index: number; name: string };
 
 export type Playbook = { id: string; steps: PlaybookStep[] };
 
@@ -34,7 +34,21 @@ export type Steps = {
   total: number;
   current: Step | null;
   stage: string;
+  // When the run last started reporting the step it is on, so the screen can say how long.
+  since: number | null;
 };
+
+// One report the run made about a step, with the moment it made it. The record keeps every one of
+// them, in order, so time on a step is read from what the run said rather than from when the
+// screen happened to look.
+// `step` is the step's number as a person reads it: 1 is the playbook's first step.
+export type StepReport = { at: number; playbook: string; step: number; text: string; status: StepStatus };
+
+// Something the run did that a person watching would want to see beside the step it reported.
+export type RunAction = { at: number; kind: string; summary: string };
+
+// An action that proves later work than the step the run last reported.
+export type Disagreement = { at: number; summary: string; step: number | null; text: string };
 
 export type Warning = { kind: string; title: string; text: string; subscription?: string };
 
@@ -76,6 +90,10 @@ export type SessionRecord = {
   lastActivityAt?: unknown;
   tokens?: unknown;
   tasks?: Task[] | null;
+  threadId?: string | null;
+  // The step reports and the actions the run's hooks wrote into the session folder, oldest first.
+  reports?: StepReport[];
+  actions?: RunAction[];
   playbook?: string | null;
   failure?: { check?: unknown; detail?: unknown } | null;
 };
@@ -90,6 +108,11 @@ export type Run = {
   stage: string;
   step: string | null;
   steps: Steps;
+  // How long the run has been reporting the step it is on.
+  onStepMs: number | null;
+  // The last thing the run did that the record kept, with how long ago it was.
+  lastAction: { summary: string; at: number; ageMs: number } | null;
+  disagreement: Disagreement | null;
   usage: { tokens: number; dollarsEstimate: null };
 };
 
@@ -114,10 +137,11 @@ export const RUN_STATES: Readonly<Record<string, string>> = Object.freeze({
 
 export const WARNING_TITLES: Readonly<Record<string, string>> = Object.freeze({
   stopped: 'Stopped',
-  stuck: 'Stuck',
+  stuck: 'Possibly stuck',
   ended_unknown: 'Ended without a result',
   quota_low: 'Quota low',
   burning_fast: 'Burning tokens fast',
+  disagree: 'Actions disagree with the step',
 });
 
 export const WINDOW_LABELS: Readonly<Record<string, string>> = Object.freeze({ five_hour: '5-hour window', weekly: 'week' });
@@ -161,19 +185,14 @@ const STEP_STATUS: Readonly<Record<string, StepStatus>> = Object.freeze({ pendin
 // reads that form as an asset to bundle, and a folder of markdown is not one.
 export const PLAYBOOKS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '.agents', 'skills', 'poteto-mode', 'playbooks');
 
-// Words that carry no meaning on their own. Dropping them lets an item written as "Plan the
-// slices" meet a playbook step that says "Plan the slices before building".
-const STOP_WORDS = new Set([
-  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'into',
-  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those',
-  'as', 'if', 'then', 'than', 'so', 'but', 'not', 'no', 'do', 'does', 'did', 'can', 'will', 'must',
-  'you', 'your', 'we', 'our', 'they', 'their', 'he', 'she', 'his', 'her', 'them', 'us', 'me', 'my',
-  'each', 'every', 'any', 'all', 'own', 'use', 'uses', 'via', 'per',
-]);
+// Words that carry no meaning on their own are kept: the comparison is on whole names, so a word
+// removed here would be a word a run's copy of the step still carries.
+const keyOf = (text: unknown): string => plain(String(text ?? '')).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-const words = (text: unknown): Set<string> => new Set(
-  String(text ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length > 1 && !STOP_WORDS.has(word)),
-);
+// A step's name is the clause before its first break; the rest of the step advises about it.
+const NAME_BREAK = /[:;(,—]|\.\s|\.$|,/;
+
+const nameOf = (text: string): string => keyOf(String(text).split(NAME_BREAK)[0]);
 
 const HEADING = /^#{1,6}\s/;
 const NUMBERED = /^\d+[.)]\s+(.*)$/;
@@ -182,8 +201,6 @@ const NOT_A_STEP = /^\*\*Reply:\*\*/;
 
 // A markdown line with its emphasis and code marks taken out, so matching compares words.
 const plain = (line: string): string => line.replace(/[`*_]/g, '').trim();
-
-const firstSentence = (text: unknown): string => String(text ?? '').split(/(?<=[.!?])\s/)[0] ?? '';
 
 /**
  * The steps of one playbook file, as a person reads them: its numbered list if it has one, else
@@ -243,85 +260,14 @@ export function readPlaybooks(dir: string = PLAYBOOKS_DIR): Playbook[] {
       steps: playbookSteps(readFileSync(join(dir, `${id}.md`), 'utf8')).map((text, index) => ({
         text,
         index,
-        // A step's name is its first sentence. The detail after it is advice about the step, and
-        // a to-do item that names the step must still match it.
-        nameWords: words(firstSentence(text)),
-        words: words(text),
+        // A step's name is its opening clause. The detail after it is advice about the step, and a
+        // report that copies the name, then adds its own note, still names that step.
+        name: nameOf(text),
       })),
     }));
 }
 
 const PLAYBOOKS = readPlaybooks();
-
-// A match scores on both readings at once: how much of the step's name the item carries, plus how
-// much of the item the step carries. An item that is a step's whole name scores 2; an item with a
-// session's own detail after it scores around 1. Half of one reading alone does not make a match.
-const MATCH_SCORE = 1;
-const MATCH_WORDS = 2;
-const EPSILON = 1e-9;
-
-type Match = { playbook: string; score: number; step: PlaybookStep | null };
-
-const sharedWords = (a: Set<string>, b: Set<string>): number => {
-  let shared = 0;
-  for (const word of a) if (b.has(word)) shared += 1;
-  return shared;
-};
-
-// A word in a to-do item that only one playbook writes says which playbook the item is about.
-function wordOwners(playbooks: Playbook[]): Map<string, Set<string>> {
-  const owners = new Map<string, Set<string>>();
-  for (const playbook of playbooks) {
-    for (const step of playbook.steps) {
-      for (const word of step.words) {
-        const set = owners.get(word) ?? new Set();
-        set.add(playbook.id);
-        owners.set(word, set);
-      }
-    }
-  }
-  return owners;
-}
-
-/**
- * The playbooks whose step this item is about, best first. Two readings of the same pair of texts
- * are both allowed to win, because a to-do item is written either as the step's name or as that
- * name plus the session's own detail:
- *  - the item as a whole sitting inside one step ("Delegate the slice to a subagent" in a step
- *    that says the same and then keeps going), and
- *  - a step's name, its first sentence, sitting whole inside the item ("Verify on the matching
- *    surface: a real run showing…").
- * A step that several playbooks carry ("Run Opening a PR") gives its vote to each of them, so it
- * can never take a vote away from the playbook the rest of the list points at.
- */
-function bestSteps(itemWords: Set<string>, playbooks: Playbook[]): Match[] {
-  const matches: Match[] = [];
-  let bestScore = 0;
-  for (const playbook of playbooks) {
-    let best: { step: PlaybookStep; score: number } | null = null;
-    for (const step of playbook.steps) {
-      const inName = sharedWords(itemWords, step.nameWords);
-      const inWhole = sharedWords(itemWords, step.words);
-      if (inWhole < MATCH_WORDS) continue;
-      const score = inName / step.nameWords.size + inWhole / itemWords.size;
-      if (!best || score > best.score) best = { step, score };
-    }
-    if (!best) continue;
-    matches.push({ playbook: playbook.id, score: best.score, step: best.step });
-    bestScore = Math.max(bestScore, best.score);
-  }
-  return matches.filter(match => match.score >= MATCH_SCORE && match.score >= bestScore - EPSILON);
-}
-
-// A one-word item ("Do it less.") is matched only by a word no other playbook writes.
-function thinMatches(itemWords: Set<string>, playbooks: Playbook[], owners: Map<string, Set<string>>): Match[] {
-  const word = [...itemWords][0];
-  const owned = word ? owners.get(word) : undefined;
-  if (!word || !owned || owned.size !== 1) return [];
-  const id = [...owned][0] as string;
-  const step = playbooks.find(playbook => playbook.id === id)?.steps.find(entry => entry.words.has(word)) ?? null;
-  return [{ playbook: id, score: 1, step }];
-}
 
 // A pill holds the first sentence of the step, cut at a word boundary when that is still long.
 function pillText(text: string): string {
@@ -340,41 +286,52 @@ export type Report = { title: string; status: StepStatus; playbook: string; step
 
 export type Reports = { reports: Report[]; loose: string[] };
 
-// A report is a session's word about a step, so the item has to be made of that step's words, not
-// merely share some with it: "Walk the dog and verify on the same surface" lands on a step that
-// says verify and the same surface, and it is not a report about that step. Nearly every word of
-// the shorter side has to be in the other, which is true of a step copied in the playbook's own
-// words, and of that text with a note added, but not of a sentence that only borrows a phrase.
-const NAMED_SHARE = 0.8;
-
-function names(itemWords: Set<string>, step: PlaybookStep): boolean {
-  const shorter = Math.min(itemWords.size, step.words.size);
-  if (shorter === 0) return false;
-  return sharedWords(itemWords, step.words) / shorter >= NAMED_SHARE;
+// A report names a step, in that step's own words. The run may copy the name and add a note of its
+// own after it, and it may put the playbook's emphasis back, but a sentence that only borrows a
+// phrase from the step ("walk the dog and verify on the same surface") names nothing: closeness is
+// not a report, and the screen must never credit a step the run did not say it reached.
+function namesStep(item: string, step: PlaybookStep): boolean {
+  const key = keyOf(item);
+  return key === step.name || key.startsWith(`${step.name} `);
 }
 
 export function reportsIn(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS): Reports {
-  const owners = wordOwners(playbooks);
   const reports: Report[] = [];
   const loose: string[] = [];
   (tasks ?? []).forEach((task, position) => {
     const title = String(task.content ?? '').trim();
-    const itemWords = words(title);
-    if (!title || itemWords.size === 0) return;
-    const matches = itemWords.size < MATCH_WORDS
-      ? thinMatches(itemWords, playbooks, owners)
-      : bestSteps(itemWords, playbooks);
-    const landed = matches.filter(match => match.step && names(itemWords, match.step));
+    if (!title) return;
+    // A step several playbooks carry ("Run Opening a PR") reports for each of them, so it can never
+    // take a vote away from the playbook the rest of the list points at.
+    const landed = playbooks.flatMap(playbook => (playbook.steps ?? [])
+      .filter(step => namesStep(title, step))
+      .map(step => ({ playbook: playbook.id, stepIndex: step.index })));
     if (landed.length === 0) {
       loose.push(title);
       return;
     }
     const status = STEP_STATUS[String(task.status)] ?? 'pending';
-    for (const match of landed) {
-      reports.push({ title, status, playbook: match.playbook, stepIndex: (match.step as PlaybookStep).index, position });
-    }
+    for (const match of landed) reports.push({ title, status, playbook: match.playbook, stepIndex: match.stepIndex, position });
   });
   return { reports, loose };
+}
+
+/**
+ * The playbook a written list reports, or null when its items name no playbook's steps. One item can
+ * name steps of two playbooks when they share a step, so the playbook named by the most items wins;
+ * the item last written decides a tie, because a session ends its list with the piece it is on.
+ */
+export function playbookInPlay(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS): string | null {
+  const { reports } = reportsIn(tasks, playbooks);
+  const covering = new Map<string, { playbook: string; count: number; lastPosition: number }>();
+  for (const report of reports) {
+    const entry = covering.get(report.playbook) ?? { playbook: report.playbook, count: 0, lastPosition: -1 };
+    entry.count += 1;
+    entry.lastPosition = Math.max(entry.lastPosition, report.position);
+    covering.set(report.playbook, entry);
+  }
+  const best = [...covering.values()].sort((a, b) => b.count - a.count || b.lastPosition - a.lastPosition || a.playbook.localeCompare(b.playbook))[0];
+  return best?.playbook ?? null;
 }
 
 /**
@@ -391,68 +348,134 @@ export function stepsOutsideThePlaybook(tasks: Task[] | null | undefined, playbo
     .map(item => item.title);
 }
 
-type Vote = { playbook: string; count: number; lastPosition: number };
-
 /**
- * The run's steps: the playbook the session is following, its own steps in pstack's words, and the
- * step the run is on. This is the only place a step becomes a number, a word or a pill, so the
+ * The run's steps: the playbook the run is reporting, its own steps in pstack's words, and the step
+ * the run last reported. This is the only place a step becomes a number, a word or a pill, so the
  * stage's name, the step's name and "step N of M" can never disagree.
  *
- * Each to-do item is a report about the step its words land on, and each report votes for that
- * step's playbook; the winner is the stage. The list is that playbook's own steps, so an item the
- * session wrote in its own words is never drawn as one, and the step in hand keeps the playbook's
- * name rather than the session's sentence about it.
+ * Only a report moves the step. The playbook in play is the one the last report named; until the run
+ * has reported anything, it is the playbook Start declared. A step the run called completed stays
+ * completed, a step before the current one is done, and a step after it has not started, so the list
+ * reads the way the run's own words read rather than the way an action elsewhere might imply.
  */
-export function runSteps(tasks: Task[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS, declared: string | null = null): Steps {
-  const { reports } = reportsIn(tasks, playbooks);
+// The step a run last said it was working on. A written list carries every step at once, most of
+// them not started, so the last line in the file is usually the last step rather than the one in
+// hand. Only the newest word about the list counts: an older step left in hand is history once the
+// run has reported later steps as done, and a word with nothing in hand is the highest step it
+// reached.
+const inHand = (reports: StepReport[]): StepReport | null => {
+  const newest = Math.max(...reports.map(report => report.at));
+  const block = reports.filter(report => report.at === newest);
+  const working = block.filter(report => (STEP_STATUS[String(report.status)] ?? 'in_progress') === 'in_progress').at(-1);
+  return working ?? block.reduce<StepReport | null>((high, report) => (high === null || report.step > high.step ? report : high), null);
+};
 
-  const votes = new Map<string, Vote>();
-  for (const report of reports) {
-    const vote = votes.get(report.playbook) ?? { playbook: report.playbook, count: 0, lastPosition: -1 };
-    vote.count += 1;
-    vote.lastPosition = Math.max(vote.lastPosition, report.position);
-    votes.set(report.playbook, vote);
+export function runSteps(reports: StepReport[] | null | undefined, playbooks: Playbook[] = PLAYBOOKS, declared: string | null = null): Steps {
+  // A report names a playbook and one of its steps. A step the playbook does not have is not a
+  // report about anything, and the record holds only reports the playbook can carry.
+  const said = (reports ?? []).filter((report) => {
+    if (!Number.isFinite(report?.at)) return false;
+    const playbook = playbooks.find(entry => entry.id === report?.playbook);
+    return Boolean(playbook) && report.step >= 1 && report.step <= playbook!.steps.length;
+  });
+  const declaredPlaybook = declared && playbooks.some(entry => entry.id === declared) ? declared : null;
+  const inPlay = said.at(-1)?.playbook ?? declaredPlaybook;
+  const playbook = inPlay ? playbooks.find(entry => entry.id === inPlay) : undefined;
+  const mine = said.filter(report => report.playbook === inPlay);
+
+  const saidAbout = new Map<number, StepStatus>();
+  for (const report of mine) saidAbout.set(report.step, STEP_STATUS[String(report.status)] ?? 'in_progress');
+
+  const working = inHand(mine);
+  const currentIndex: number | null = working?.step ?? null;
+  // The clock on the step starts when the run first began reporting it, not at its latest word
+  // about it: a run that says "still on step 3" has not started step 3 again. Reports written
+  // together are one word about the whole list, so a block of them is the unit that is walked back.
+  let since: number | null = null;
+  if (currentIndex !== null) {
+    const at_ = [...new Set(mine.map(report => report.at))].sort((left, right) => right - left);
+    for (const at of at_) {
+      const block = mine.filter(report => report.at === at);
+      if (!block.some(report => report.step === currentIndex)) break;
+      const onIt = block.some(report => report.step === currentIndex && (STEP_STATUS[String(report.status)] ?? 'in_progress') === 'in_progress');
+      if (!onIt && since !== null) break;
+      since = at;
+    }
   }
 
-  const mostVotes = (a: Vote, b: Vote): number => {
-    if (a.count !== b.count) return b.count - a.count;
-    if (a.lastPosition !== b.lastPosition) return b.lastPosition - a.lastPosition;
-    return a.playbook.localeCompare(b.playbook);
-  };
-  // The step in hand says which playbook the run is in. With nothing in hand, the last step the
-  // session wrote does, because a session appends the next playbook to its list rather than
-  // rewriting it. Only when neither is written does the count of votes decide.
-  const inHand = reports.findLast(report => report.status === 'in_progress');
-  const focus = inHand ?? reports.at(-1);
-  const wrote: Vote | undefined = focus
-    ? [...new Set(reports.filter(report => report.position === focus.position).map(report => report.playbook))]
-      .map(id => votes.get(id))
-      .filter((vote): vote is Vote => Boolean(vote))
-      .toSorted(mostVotes)[0]
-    : [...votes.values()].toSorted(mostVotes)[0];
-  // Start records the playbook its press began, and stock Autopilot-full runs the whole card as
-  // that queue. A declared playbook is the stage until the run ends, even before the session has
-  // written a step, so the screen never shows a blank stage or another playbook's name.
-  const declaredPlaybook = declared && playbooks.some(entry => entry.id === declared) ? declared : null;
-  const winner = declaredPlaybook ?? wrote?.playbook ?? null;
-  const playbook = winner ? playbooks.find(entry => entry.id === winner) : undefined;
-
-  const saidAbout = (index: number): StepStatus[] => reports
-    .filter(report => report.playbook === winner && report.stepIndex === index)
-    .map(report => report.status);
-  const list: Step[] = (playbook?.steps ?? []).map((entry, position) => {
-    const said = saidAbout(entry.index);
-    const status: StepStatus = said.includes('in_progress') ? 'in_progress' : said.includes('completed') ? 'completed' : 'pending';
-    return { id: `${playbook!.id}-${position + 1}`, title: entry.text, short: pillText(entry.text), status, playbook: playbook!.id };
+  const list: Step[] = (playbook?.steps ?? []).map(entry => {
+    const number = entry.index + 1;
+    const said = saidAbout.get(number);
+    const status: StepStatus = said
+      ?? (currentIndex !== null && number < currentIndex ? 'completed' : 'pending');
+    return { id: `${playbook!.id}-${number}`, title: entry.text, short: pillText(entry.text), status, playbook: playbook!.id };
   });
-  const runningIndex = list.findIndex(step => step.status === 'in_progress');
-  const passed = list.filter(step => step.status === 'completed').length;
-  // With nothing in hand, the run is on the next step it has not passed, so a fresh run reads
-  // "step 1 of 8" and a finished one reads its last step rather than none.
-  const index = list.length === 0 ? null : runningIndex >= 0 ? runningIndex + 1 : Math.min(list.length, passed + 1);
+  const index = currentIndex === null || list.length === 0 ? null : Math.min(list.length, currentIndex);
   const current: Step | null = index === null ? null : list[index - 1] ?? null;
-  const stage = playbookName(winner ?? '');
-  return { list, index, total: list.length, current, stage };
+  return { list, index, total: list.length, current, stage: playbookName(inPlay ?? ''), since };
+}
+
+// The step that opens a pull request, read from the step's own name rather than from its detail:
+// a step called "Spawn one owner per PR" is about owners, and its detail may mention opening one
+// without the step being where a pull request is opened. A playbook of standing rules has no such
+// step, and then a pull request is work its steps cannot account for.
+const PR_STEP = /\bopen(ing|s)?\b[^,]*\b(pr|pull requests?)\b|\bpr\b[^,]*\bopen(ing|s)?\b/i;
+
+const clockOf = (at: number): string => new Date(at).toISOString().slice(11, 16);
+
+/**
+ * The newest action that proves later work than the step the run last reported, or null. Opening a
+ * pull request is work at the playbook's pull-request step: when the run's last report before it
+ * named an earlier step, or named nothing, the record and the action tell different stories. The
+ * disagreement is shown beside the run and never stops it.
+ */
+export function disagreement(reports: StepReport[] | null | undefined, actions: RunAction[] | null | undefined, playbook: Playbook | undefined): Disagreement | null {
+  const opens = (actions ?? []).filter(action => action?.kind === 'pull_request' && Number.isFinite(action?.at));
+  const action = opens.at(-1);
+  if (!action) return null;
+
+  const said = (reports ?? []).filter(report => Number.isFinite(report?.at) && report.at <= action.at);
+  const reported = inHand(said);
+  const steps = playbook?.steps ?? [];
+  const prStep = steps.find(step => PR_STEP.test(step.name)) ?? null;
+
+  if (reported && prStep && reported.playbook === playbook?.id && reported.step >= prStep.index + 1) return null;
+  if (reported && !prStep && reported.playbook === playbook?.id) {
+    return {
+      at: action.at,
+      summary: action.summary,
+      step: reported.step,
+      text: `The run opened a pull request at ${clockOf(action.at)} UTC while its last step report was step ${reported.step} of ${steps.length}, “${pillText(steps[reported.step - 1]?.text ?? reported.text)}”, which is not a report of opening one.`,
+    };
+  }
+  if (!reported) {
+    return {
+      at: action.at,
+      summary: action.summary,
+      step: null,
+      text: `The run opened a pull request at ${clockOf(action.at)} UTC before reporting a step.`,
+    };
+  }
+  const current = steps[reported.step - 1];
+  return {
+    at: action.at,
+    summary: action.summary,
+    step: reported.step,
+    text: `The run opened a pull request at ${clockOf(action.at)} UTC while its last step report was step ${reported.step} of ${steps.length}, “${current ? pillText(current.text) : reported.text}”, and the step that opens one is “${prStep ? pillText(prStep.text) : ''}”.`,
+  };
+}
+
+/** The part of a run's record the disagreement is read from. */
+export type RecordedRun = { reports?: StepReport[] | null; actions?: RunAction[] | null; playbook?: string | null };
+
+/**
+ * The same disagreement for a record read off disk, with the playbook resolved here. The run's own
+ * heartbeat posts it to the card, and it must be the sentence the screen shows, so both call this.
+ */
+export function disagreementIn(session: RecordedRun | null | undefined): Disagreement | null {
+  const reports = session?.reports ?? [];
+  const playbookId = reports.at(-1)?.playbook ?? session?.playbook ?? null;
+  return disagreement(reports, session?.actions, PLAYBOOKS.find(entry => entry.id === playbookId));
 }
 
 function foldSubscriptions(subscriptions: SubscriptionReading[] | null | undefined, settings: RunViewSettings): FoldedSubscription[] {
@@ -492,9 +515,10 @@ type WarningArgs = {
   idleMs?: number | null;
   subscriptions: FoldedSubscription[];
   settings: RunViewSettings;
+  disagreement?: Disagreement | null;
 };
 
-function deriveWarnings({ state, steps, failure = null, tokens = 0, runMs = 0, idleMs, subscriptions, settings }: WarningArgs): Warning[] {
+function deriveWarnings({ state, steps, failure = null, tokens = 0, runMs = 0, idleMs, subscriptions, settings, disagreement: mismatch = null }: WarningArgs): Warning[] {
   const warnings: Warning[] = [];
   // A failure can carry the reason itself, read back from the dead process's journal. It is
   // appended rather than replacing the sentence, so the state still says what happened.
@@ -518,6 +542,9 @@ function deriveWarnings({ state, steps, failure = null, tokens = 0, runMs = 0, i
     const minutes = Math.max(1, Math.round((idleMs ?? settings.stuckAfterMs) / 60000));
     warnings.push({ kind: 'stuck', title: WARNING_TITLES.stuck, text: `Nothing has happened in the run for ${minutes} minutes.` });
   }
+  // A disagreement is not a warning about the run's health: it is the record and the actions
+  // telling different stories. It stays on screen without changing the run's state.
+  if (mismatch) warnings.push({ kind: 'disagree', title: WARNING_TITLES.disagree, text: mismatch.text });
   for (const subscription of subscriptions) {
     if (subscription.status !== 'fresh') continue;
     for (const window of subscription.windows ?? []) {
@@ -567,13 +594,17 @@ export function foldRunView({ session = null, subscriptions = [], settings, now 
     ? number(session.lastActivityAt)
     : startedAt;
   const idleMs = lastActivityAt === null ? null : Math.max(0, now - lastActivityAt);
-  const steps = runSteps(session.tasks, PLAYBOOKS, session.playbook);
+  const steps = runSteps(session.reports, PLAYBOOKS, session.playbook ?? null);
   const live = !session.endedAt && session.status === 'running';
   const state = runState({ status: live ? 'running' : session.status, idleMs, settings });
   // The rate covers the run's whole life so far, which is what the screen's token count shows.
   const tokens = number(session.tokens);
   const runMs = startedAt === null ? 0 : Math.max(0, now - startedAt);
-  const warnings = deriveWarnings({ state, steps, failure: session.failure, tokens, runMs, idleMs, subscriptions: foldedSubscriptions, settings });
+  const mismatch = disagreementIn(session);
+  const actions = (session.actions ?? []).filter(action => Number.isFinite(action?.at));
+  const newestAction = actions.at(-1) ?? null;
+  const onStepMs = steps.since === null ? null : Math.max(0, now - steps.since);
+  const warnings = deriveWarnings({ state, steps, failure: session.failure, tokens, runMs, idleMs, subscriptions: foldedSubscriptions, settings, disagreement: mismatch });
   const endedAt = number(session.endedAt) || null;
 
   if (!live) {
@@ -599,6 +630,9 @@ export function foldRunView({ session = null, subscriptions = [], settings, now 
       // The step's name and the count come from the same lookup, so they cannot disagree.
       step: steps.current ? steps.current.short : null,
       steps,
+      onStepMs,
+      lastAction: newestAction ? { summary: newestAction.summary, at: newestAction.at, ageMs: Math.max(0, now - newestAction.at) } : null,
+      disagreement: mismatch,
       usage: { tokens: number(session.tokens), dollarsEstimate: null },
     },
     lastResult: null,

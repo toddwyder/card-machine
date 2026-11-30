@@ -1,0 +1,210 @@
+{
+  "thread": "a3eed03a-f7c9-4b1b-824f-7a482f4668ae",
+  "card": "JUL-426",
+  "title": "JUL-426 Todd presses Start and Autopilot-full carries the card to its end on the Run view",
+  "startedAt": 1795965316620,
+  "endedAt": 1795970662959,
+  "activity": [
+    1795965316920,
+    1795965325066,
+    1795965347393,
+    1795965368370,
+    1795965416426,
+    1795965422418,
+    1795965448297,
+    1795965461770,
+    1795965508611,
+    1795965538385,
+    1795965561331,
+    1795965612834,
+    1795965613669,
+    1795965620546,
+    1795965632777,
+    1795965688677,
+    1795965714341,
+    1795965732903,
+    1795965750848,
+    1795965763997,
+    1795965794624,
+    1795965868135,
+    1795965896115,
+    1795965938580,
+    1795965974209,
+    1795966080654,
+    1795966093540,
+    1795966099583,
+    1795966393670,
+    1795966708847,
+    1795966714151,
+    1795966733906,
+    1795966808213,
+    1795966852940,
+    1795966882017,
+    1795966906743,
+    1795966967792,
+    1795967306125,
+    1795967345268,
+    1795967378797,
+    1795967413466,
+    1795967429550,
+    1795967432673,
+    1795967448285,
+    1795967477288,
+    1795967524567,
+    1795967571662,
+    1795967596141,
+    1795967611655,
+    1795967856577,
+    1795967863961,
+    1795967872833,
+    1795968111717,
+    1795968147476,
+    1795968206674,
+    1795968447067,
+    1795968475141,
+    1795968480051,
+    1795968535032,
+    1795968717496,
+    1795968739843,
+    1795968770934,
+    1795968772858,
+    1795968773482,
+    1795968775678,
+    1795969029074,
+    1795969058828,
+    1795969645859,
+    1795969650200,
+    1795969799798,
+    1795969802383,
+    1795969811345,
+    1795969871159,
+    1795970605045
+  ],
+  "calls": [
+    {
+      "at": 1795965612834,
+      "tool": "task_write",
+      "tasks": [
+        {
+          "id": "wt",
+          "content": "Create a branch worktree and record the Start go + declared playbook",
+          "status": "in_progress",
+          "activeForm": "Creating the worktree and recording the Start go"
+        },
+        {
+          "id": "session",
+          "content": "Run each card in its own worktree so mission control's checkout stays on main",
+          "status": "pending",
+          "activeForm": "Running each card in its own worktree"
+        },
+        {
+          "id": "view",
+          "content": "Show Autopilot-full and its steps from the first frame, and name the failed check on stop",
+          "status": "pending",
+          "activeForm": "Pinning the Run view to Autopilot-full and naming the stop"
+        },
+        {
+          "id": "linear",
+          "content": "Comment the failing check on the Linear card when a run stops",
+          "status": "pending",
+          "activeForm": "Commenting the failing check on the Linear card"
+        },
+        {
+          "id": "watch",
+          "content": "Make the watcher check the declared playbook and the stop name",
+          "status": "pending",
+          "activeForm": "Updating the watcher"
+        },
+        {
+          "id": "e2e",
+          "content": "Plant a stopped run with a failed check in the e2e suite and assert it shows",
+          "status": "pending",
+          "activeForm": "Adding the stopped-run e2e test"
+        },
+        {
+          "id": "docs",
+          "content": "Point the plan and rulebook at Autopilot-full only",
+          "status": "pending",
+          "activeForm": "Updating the plan and rulebook"
+        },
+        {
+          "id": "verify",
+          "content": "Run type check, unit tests, e2e, guards; open the PR",
+          "status": "pending",
+          "activeForm": "Verifying and opening the PR"
+        }
+      ]
+    },
+    {
+      "at": 1795966393670,
+      "tool": "task_write",
+      "tasks": [
+        {
+          "id": "wt",
+          "content": "Create a branch worktree and record the Start go + declared playbook",
+          "status": "completed",
+          "activeForm": "Creating the branch worktree and recording the Start go"
+        },
+        {
+          "id": "session",
+          "content": "Run each card in its own worktree so mission control's checkout stays on main",
+          "status": "completed",
+          "activeForm": "Running each card in its own worktree"
+        },
+        {
+          "id": "view",
+          "content": "Show Autopilot-full and its steps from the first frame, and name the failed check on stop",
+          "status": "completed",
+          "activeForm": "Showing Autopilot-full from the first frame"
+        },
+        {
+          "id": "linear",
+          "content": "Comment the failing check on the Linear card when a run stops",
+          "status": "completed",
+          "activeForm": "Commenting the failing check on the Linear card"
+        },
+        {
+          "id": "watch",
+          "content": "Make the watcher check the declared playbook and the stop name",
+          "status": "completed",
+          "activeForm": "Making the watcher check the declared playbook"
+        },
+        {
+          "id": "e2e",
+          "content": "Plant a stopped run with a failed check in the e2e suite and assert it shows",
+          "status": "completed",
+          "activeForm": "Planting the stopped-run e2e scene"
+        },
+        {
+          "id": "docs",
+          "content": "Point the plan and rulebook at Autopilot-full only",
+          "status": "in_progress",
+          "activeForm": "Pointing the plan and rulebook at Autopilot-full only"
+        },
+        {
+          "id": "verify",
+          "content": "Run type check, unit tests, e2e, guards; open the PR",
+          "status": "pending",
+          "activeForm": "Running checks and opening the PR"
+        }
+      ]
+    },
+    {
+      "at": 1795968739843,
+      "tool": "task_complete",
+      "id": "docs"
+    },
+    {
+      "at": 1795968772858,
+      "tool": "task_update",
+      "id": "verify",
+      "content": "Get CI green on the PR, merge it, and confirm main is green on the merge commit",
+      "status": "in_progress"
+    },
+    {
+      "at": 1795969650200,
+      "tool": "task_complete",
+      "id": "verify"
+    }
+  ]
+}

@@ -1,38 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { foldRunView, playbookName, readPlaybooks, reportsIn, runSteps, stepsOutsideThePlaybook } from './run-view.ts';
-import type { Playbook, RunViewSettings, RunViewSnapshot, SessionRecord, Task } from './run-view.ts';
+import { disagreementIn, foldRunView, playbookInPlay, playbookName, readPlaybooks, reportsIn, runSteps, stepsOutsideThePlaybook } from './run-view.ts';
+import type { Playbook, RunViewSettings, RunViewSnapshot, SessionRecord, StepReport, StepStatus, Task } from './run-view.ts';
 
 const settings: RunViewSettings = { stuckAfterMs: 420000, quotaLowPercent: 20, burningFastTokensPerMinute: 25000 };
 const now = Date.parse('2026-11-27T12:00:00Z');
 
-// The steps are read from the skill itself, because that is what the screen compares a session's
-// to-do list against. A fixture that invented its own step text would prove nothing.
+// The steps are read from the skill itself, because that is what the run's report is checked
+// against. A fixture that invented its own step text would prove nothing.
 const playbooks: Playbook[] = readPlaybooks();
 const stepsOf = (playbook: string): string[] => playbooks.find(candidate => candidate.id === playbook)!.steps.map(step => step.text);
 
+// One step report as the run's hook writes it: the playbook, the step's number, the words the run
+// wrote, and the moment it wrote them.
+const report = (playbook: string, order: number, at: number, status: StepStatus = 'in_progress', text: string = stepsOf(playbook)[order - 1]): StepReport => ({ at, playbook, step: order, text, status });
+
 // A to-do list as a session writes it: a playbook's own steps, in order, with one status each.
-// The ids say nothing a playbook can be read from: what a session calls its own steps is not
-// something the screen can lean on.
 const listOf = (playbook: string, statuses: string[], detail: (index: number) => string = () => ''): Task[] => stepsOf(playbook).map((text, index) => ({
   id: `step-${playbook}-${index + 1}`,
   content: `${text}${detail(index)}`,
   status: statuses[index] ?? 'pending',
 }));
 
-// One item, on one step of a playbook: `step('feature', 2, 'in_progress')`.
-const step = (playbook: string, order: number, status: string, content: string = stepsOf(playbook)[order - 1]): Task => ({ id: `step-${playbook}-${order}`, content, status });
-
 type SessionOverrides = Partial<SessionRecord>;
 
 const session = (overrides: SessionOverrides = {}) => ({
-  card: 'JUL-419',
-  title: 'Todd presses Start on a card',
+  card: 'JUL-426',
+  title: 'The Run view shows the playbook steps a run reports',
   startedAt: now - 60000,
   endedAt: null,
   status: 'running',
   threadId: 'thread-1',
   tasks: null,
+  reports: [],
+  actions: [],
   tokens: 0,
   lastActivityAt: now - 1000,
   ...overrides,
@@ -40,42 +41,34 @@ const session = (overrides: SessionOverrides = {}) => ({
 
 const fold = (overrides: SessionOverrides = {}): RunViewSnapshot => foldRunView({ session: session(overrides), subscriptions: [], settings, now });
 
-test('every playbook names itself as the stage when its own steps are on the list', () => {
+test('every playbook names itself as the stage when the run reports one of its steps', () => {
   assert.ok(playbooks.length >= 20, 'the playbooks were found');
   for (const playbook of playbooks) {
-    const steps = runSteps(listOf(playbook.id, ['in_progress']));
+    const steps = runSteps([report(playbook.id, 1, now - 60000)]);
     assert.equal(steps.stage, playbookName(playbook.id), `${playbook.id} names itself`);
     assert.equal(steps.total, playbook.steps.length, `${playbook.id} shows every step it has`);
-    assert.equal(steps.index, 1, `${playbook.id} starts on its first step`);
+    assert.equal(steps.index, 1, `${playbook.id} starts on the step it reported`);
     assert.equal(steps.current!.title, playbook.steps[0].text);
+    assert.deepEqual(steps.list.map(step => step.playbook), Array(playbook.steps.length).fill(playbook.id));
   }
 });
 
-test('the stage is the playbook of the step the run is on', () => {
-  const tasks = listOf('feature', []);
-  tasks[0].status = 'completed';
-  tasks[1].status = 'in_progress';
-  const steps = runSteps(tasks);
+test('the stage is the playbook of the step the run last reported', () => {
+  const steps = runSteps([report('feature', 1, now - 30000, 'completed'), report('feature', 2, now - 20000)]);
   assert.equal(steps.stage, 'Feature');
   assert.equal(steps.index, 2);
   assert.equal(steps.total, 8);
   assert.equal(steps.current!.title, stepsOf('feature')[1]);
+  assert.equal(steps.list[0].status, 'completed');
+  assert.equal(steps.list[1].status, 'in_progress');
+  assert.equal(steps.list[7].status, 'pending');
 });
 
-test('a session that writes its own detail after a step still lands on that step', () => {
-  // The real list from JUL-419: each item is the step's name, then the session's own detail.
-  const tasks = listOf('feature', Array(8).fill('pending'), index => `: the session's own detail for step ${index + 1}`);
-  tasks[4].status = 'in_progress';
-  const steps = runSteps(tasks);
-  assert.equal(steps.stage, 'Feature');
-  assert.equal(steps.total, 8);
-  assert.equal(steps.index, 5);
-  // The step on screen is the playbook's step, not the sentence the session wrote about it.
-  assert.equal(steps.current!.title, stepsOf('feature')[4]);
-});
-
-test('the run follows the session into the playbook it appended after its own', () => {
-  const shipped = [...listOf('feature', Array(8).fill('completed')), ...listOf('shipping', ['in_progress'])];
+test('the run follows its own reports into the next playbook when it starts one', () => {
+  const shipped = [
+    report('feature', 8, now - 90000, 'completed'),
+    report('shipping', 1, now - 60000),
+  ];
   const steps = runSteps(shipped);
   assert.equal(steps.stage, 'Shipping');
   assert.equal(steps.index, 1);
@@ -83,14 +76,70 @@ test('the run follows the session into the playbook it appended after its own', 
   assert.deepEqual(steps.list.map(step => step.playbook), Array(6).fill('shipping'));
 });
 
-test('an in-progress step in an earlier playbook wins', () => {
-  const tasks = [...listOf('feature', []), ...listOf('shipping', [])];
-  tasks[0].status = 'completed';
-  tasks[1].status = 'in_progress';
-  const steps = runSteps(tasks);
-  assert.equal(steps.stage, 'Feature');
-  assert.equal(steps.total, 8);
+test('an action never moves the step: only a report does', () => {
+  // The 29 Nov mistake, in one call: a pull request opened while the run's last report was step 1.
+  const opened = fold({
+    reports: [report('autopilot-full', 1, now - 40 * 60000)],
+    actions: [{ at: now - 20 * 60000, kind: 'pull_request', summary: 'PR 45' }],
+  }).run!;
+  assert.equal(opened.steps.index, 1, 'the screen keeps the step the run reported');
+  assert.equal(opened.disagreement!.summary, 'PR 45');
+  assert.ok(opened.disagreement!.text.includes('step 1 of 7'), opened.disagreement!.text);
+  assert.ok(opened.disagreement!.text.includes('not a report of opening one'), opened.disagreement!.text);
+});
+
+test('a step left in hand earlier does not outrank the later word that finished it', () => {
+  // The end of the recorded 29 Nov run: the first list said step 1 was in hand, and the last word
+  // said steps 1 to 4 were done and step 5 was in hand. The screen must show step 5, not step 1.
+  const steps = runSteps([
+    report('autopilot-full', 1, now - 86 * 60000),
+    report('autopilot-full', 1, now, 'completed'),
+    report('autopilot-full', 2, now, 'completed'),
+    report('autopilot-full', 3, now, 'completed'),
+    report('autopilot-full', 4, now, 'completed'),
+    report('autopilot-full', 5, now),
+  ]);
+  assert.equal(steps.index, 5);
+  assert.equal(steps.list[0].status, 'completed');
+  assert.equal(steps.list[4].status, 'in_progress');
+  assert.equal(steps.since, now, 'the clock runs from the word that put the run on step 5');
+});
+
+test('a last word that finishes the list leaves no earlier line in hand', () => {
+  // The same mistake, with nothing in hand at the end: the newest block says steps 1 and 2 are done
+  // and names no further step. An earlier line left on step 1 is history, not the step in hand.
+  const steps = runSteps([
+    report('feature', 1, now - 30 * 60000),
+    report('feature', 1, now, 'completed'),
+    report('feature', 2, now, 'completed'),
+  ]);
   assert.equal(steps.index, 2);
+  assert.equal(steps.list[0].status, 'completed');
+  assert.equal(steps.list[1].status, 'completed');
+  assert.equal(steps.since, now);
+});
+
+test('time on the step measures from the first report at that step', () => {
+  const steps = runSteps([
+    report('feature', 1, now - 300000, 'completed'),
+    report('feature', 2, now - 180000),
+    report('feature', 2, now - 60000, 'in_progress'),
+  ]);
+  assert.equal(steps.index, 2);
+  assert.equal(steps.since, now - 180000, 'saying "still on step 2" does not restart the clock');
+});
+
+test('the run shows the step it is on, with the time on it and its last action\'s age', () => {
+  const run = fold({
+    startedAt: now - 3600000,
+    reports: [report('bug-fix', 1, now - 300000, 'completed'), report('bug-fix', 2, now - 180000)],
+    actions: [{ at: now - 120000, kind: 'command', summary: 'npm test' }],
+  }).run!;
+  assert.equal(run.stage, 'Bug fix');
+  assert.equal(run.steps.index, 2);
+  assert.equal(run.onStepMs, 180000);
+  assert.deepEqual(run.lastAction, { summary: 'npm test', at: now - 120000, ageMs: 120000 });
+  assert.equal(run.disagreement, null);
 });
 
 test('an item the session wrote in its own words is not a step on the screen', () => {
@@ -98,84 +147,97 @@ test('an item the session wrote in its own words is not a step on the screen', (
   // own business; the screen draws the playbook's steps and nothing else.
   const tasks = listOf('feature', []);
   tasks.splice(2, 0, { id: 'step-own', content: 'Ask Todd which card title to use', status: 'pending' });
-  const steps = runSteps(tasks);
-  assert.equal(steps.stage, 'Feature');
-  assert.equal(steps.total, 8);
-  assert.deepEqual(steps.list.map(entry => entry.title), stepsOf('feature'));
   assert.deepEqual(stepsOutsideThePlaybook(tasks, 'feature'), ['Ask Todd which card title to use']);
+  assert.equal(playbookInPlay(tasks), 'feature');
 });
 
-test('a finished list reads its last step, and a list no playbook writes reads nothing', () => {
-  const done = listOf('babysit', Array(6).fill('completed'));
-  const steps = runSteps(done);
-  assert.equal(steps.index, 6);
-  assert.equal(steps.stage, 'Babysit');
-  assert.equal(runSteps([]).stage, '');
-  assert.equal(runSteps(null).total, 0);
-  // One word is not enough to say which playbook an item is about, even when a playbook uses it.
-  assert.deepEqual(runSteps([{ id: 'card-branch', content: 'Branch', status: 'pending' }]).list, []);
-});
-
-test('a declared playbook names the stage and its own steps before the session writes any', () => {
-  // Start records the playbook it began, so the screen has a stage from the first frame rather
-  // than waiting for the session to write a to-do item the playbooks can be read from.
-  const declared = runSteps([], playbooks, 'autopilot-full');
-  assert.equal(declared.stage, 'Autopilot-full');
-  assert.equal(declared.total, stepsOf('autopilot-full').length);
-  assert.equal(declared.index, 1);
-  assert.equal(declared.current!.title, stepsOf('autopilot-full')[0]);
-  assert.deepEqual(declared.list.map(entry => entry.status), Array(declared.total).fill('pending'));
-
-  const run = fold({ playbook: 'autopilot-full' }).run!;
-  assert.equal(run.stage, 'Autopilot-full');
-  assert.equal(run.steps.index, 1);
-  assert.equal(run.steps.total, stepsOf('autopilot-full').length);
-});
-
-test('a declared playbook draws only its own steps, never the words the session wrote', () => {
-  // Autopilot-full carries the card. Another playbook's steps, or a session's own work items, are
-  // not steps of the declared playbook, so the screen keeps Autopilot-full's steps.
-  const tasks = listOf('feature', []);
-  tasks[2].status = 'in_progress';
-  const steps = runSteps(tasks, playbooks, 'autopilot-full');
-  assert.equal(steps.stage, 'Autopilot-full');
-  assert.equal(steps.total, stepsOf('autopilot-full').length);
-  assert.deepEqual(steps.list.map(entry => entry.title), stepsOf('autopilot-full'));
-  assert.equal(steps.index, 1);
-  assert.deepEqual(stepsOutsideThePlaybook(tasks, 'autopilot-full'), tasks.map(task => task.content));
+test('a step is named in the step\'s own words, with the run\'s note after them', () => {
+  const named = { id: 'a', content: `${stepsOf('bug-fix')[1]} Its own note`, status: 'in_progress' };
+  const said = reportsIn([named]).reports.filter(report => report.playbook === 'bug-fix');
+  assert.deepEqual(said.map(report => report.stepIndex), [1]);
+  assert.deepEqual(reportsIn([named]).loose, []);
 });
 
 test('an item that borrows a step\'s words is not a report about that step', () => {
   // The first verifier's finding: "Walk the dog and verify on the same surface" carries all three
-  // words of bug-fix's fourth step's first sentence, and it says nothing about that step. It must
-  // not colour the step's status, and it must not count as inside the playbook.
+  // words of bug-fix's fourth step's first sentence, and it says nothing about that step.
   const borrowed = { id: 'b', content: 'Walk the dog and verify on the same surface', status: 'completed' };
-  const steps = runSteps([borrowed], playbooks, 'bug-fix');
-  assert.equal(steps.stage, 'Bug fix');
-  assert.equal(steps.list.filter(entry => entry.status === 'completed').length, 0);
   assert.deepEqual(reportsIn([borrowed]).reports, []);
+  assert.deepEqual(reportsIn([borrowed]).loose, [borrowed.content]);
+  assert.equal(playbookInPlay([borrowed]), null);
   assert.deepEqual(stepsOutsideThePlaybook([borrowed], 'bug-fix'), [borrowed.content]);
 });
 
-test('the steps a session never reported are not steps, even in a declared playbook', () => {
-  // JUL-426's bug, in one call: a session copied Autopilot-full's steps, then replaced them with
-  // work of its own. The screen showed those borrowed words as Autopilot-full's steps, 2 of 2.
+test('a list no playbook writes reports nothing, so no playbook carries the stage', () => {
   const borrowed = [
     { id: 'a', content: 'Bake a chocolate cake', status: 'pending' },
     { id: 'b', content: 'Walk the dog', status: 'in_progress' },
   ];
-  const steps = runSteps(borrowed, playbooks, 'autopilot-full');
+  assert.equal(playbookInPlay(borrowed), null);
+  assert.deepEqual(runSteps([]).list, []);
+  assert.equal(runSteps(undefined).total, 0);
+  assert.equal(runSteps([]).stage, '');
+});
+
+test('the playbook Start declared carries the stage until the run reports', () => {
+  const steps = runSteps([], playbooks, 'autopilot-full');
   assert.equal(steps.stage, 'Autopilot-full');
-  assert.equal(steps.index, 1);
   assert.equal(steps.total, stepsOf('autopilot-full').length);
-  assert.deepEqual(steps.list.map(entry => entry.status), Array(steps.total).fill('pending'));
-  assert.deepEqual(reportsIn(borrowed).loose, ['Bake a chocolate cake', 'Walk the dog']);
+  assert.equal(steps.index, null, 'no step is current before the run reports one');
+  assert.deepEqual(steps.list.map(step => step.status), Array(steps.total).fill('pending'));
+  assert.equal(steps.current, null);
+
+  const run = fold({ playbook: 'autopilot-full' }).run!;
+  assert.equal(run.stage, 'Autopilot-full');
+  assert.equal(run.step, null);
+  assert.equal(run.steps.total, stepsOf('autopilot-full').length);
+});
+
+test('a report the playbook does not have is not on the screen', () => {
+  // The hook refuses such a report when it is made; the model refuses to draw one that slipped in.
+  const outside = runSteps([report('bug-fix', 12, now, 'in_progress', 'Its own work item')]);
+  assert.equal(outside.stage, '');
+  assert.deepEqual(outside.list, []);
+});
+
+test('a pull request that the reported step cannot account for is a disagreement, not a stop', () => {
+  const snapshot = fold({
+    reports: [report('bug-fix', 1, now - 40 * 60000, 'completed'), report('bug-fix', 2, now - 30 * 60000)],
+    actions: [{ at: now - 20 * 60000, kind: 'pull_request', summary: 'PR 45' }],
+  });
+  assert.equal(snapshot.run!.status, 'running', 'the run carries on');
+  const warned = snapshot.warnings.find(warning => warning.kind === 'disagree')!;
+  assert.equal(warned.title, 'Actions disagree with the step');
+  assert.ok(warned.text.includes('step 2 of 6'), warned.text);
+  // The sentence names the step in hand and the step that opens a pull request, not the raw command.
+  assert.ok(warned.text.includes('Binary-search the cause'), warned.text);
+  assert.ok(warned.text.includes('Run Opening a PR'), warned.text);
+});
+
+test('a playbook of standing rules cannot account for a pull request at any step', () => {
+  const mismatch = disagreementIn({
+    reports: [report('autopilot-full', 7, now - 40000)],
+    actions: [{ at: now - 20000, kind: 'pull_request', summary: 'PR 46' }],
+  });
+  assert.ok(mismatch, 'a standing rule is not progress towards a pull request');
+  // The sentence names the step the run reported and says what is true of it, because a claim about
+  // the whole playbook would be refutable: a standing rule can mention pull requests without being
+  // the step that opens one.
+  assert.ok(mismatch!.text.includes('step 7 of 7'), mismatch!.text);
+  assert.ok(mismatch!.text.includes('not a report of opening one'), mismatch!.text);
+});
+
+test('a pull request the reported step does account for is no disagreement', () => {
+  const reports = [report('bug-fix', 5, now - 60000, 'completed'), report('bug-fix', 6, now - 30000)];
+  assert.equal(disagreementIn({ reports, actions: [{ at: now - 10000, kind: 'pull_request', summary: 'PR 47' }] }), null);
+  // No action, no disagreement.
+  assert.equal(disagreementIn({ reports }), null);
 });
 
 test('only a live session is drawn as a run', () => {
-  const run = fold({ tasks: listOf('feature', ['in_progress']) }).run!;
+  const run = fold({ reports: [report('feature', 1, now - 60000)] }).run!;
   assert.equal(run.status, 'running');
-  assert.equal(run.card, 'JUL-419');
+  assert.equal(run.card, 'JUL-426');
   assert.equal(run.runningMs, 60000);
   assert.equal(run.stage, 'Feature');
   assert.ok(stepsOf('feature')[0].startsWith(run.step!), 'the step on screen names the step in hand');
@@ -185,7 +247,7 @@ test('only a live session is drawn as a run', () => {
 
 test('an ended session leaves the quiet screen with its result', () => {
   for (const [status, expected] of [['finished', 'finished'], ['stopped', 'stopped'], ['unknown', 'ended_unknown']]) {
-    const snapshot = fold({ status, endedAt: now - 1000, tasks: [step('feature', 1, 'completed')] });
+    const snapshot = fold({ status, endedAt: now - 1000, reports: [report('feature', 1, now - 60000, 'completed')] });
     assert.equal(snapshot.run, null);
     assert.equal(snapshot.lastResult!.status, expected);
     assert.equal(snapshot.lastResult!.at, now - 1000);
@@ -194,15 +256,16 @@ test('an ended session leaves the quiet screen with its result', () => {
 });
 
 test('a session that has gone quiet is stuck, and a stopped one says where it stopped', () => {
-  const tasks = listOf('feature', []);
-  tasks[4].status = 'in_progress';
-  const quiet = fold({ lastActivityAt: now - 8 * 60000, tasks });
+  const reports = [report('feature', 5, now - 8 * 60000)];
+  const quiet = fold({ lastActivityAt: now - 8 * 60000, reports });
   assert.equal(quiet.run!.status, 'stuck');
-  assert.equal(quiet.warnings.find(x => x.kind === 'stuck')!.text, 'Nothing has happened in the run for 8 minutes.');
+  const stuck = quiet.warnings.find(x => x.kind === 'stuck')!;
+  assert.equal(stuck.title, 'Possibly stuck');
+  assert.equal(stuck.text, 'Nothing has happened in the run for 8 minutes.');
 
-  const stopped = fold({ status: 'stopped', endedAt: now - 1000, tasks });
+  const stopped = fold({ status: 'stopped', endedAt: now - 1000, reports });
   const text = stopped.warnings.find(x => x.kind === 'stopped')!.text;
-  assert.ok(text.startsWith('The run stopped at “Verify on the matching surface'), text);
+  assert.ok(text.startsWith('The run stopped at “'), text);
   // A run that stopped says which check failed, in the words of the check, not the step it sat on.
   const failed = fold({
     status: 'stopped',

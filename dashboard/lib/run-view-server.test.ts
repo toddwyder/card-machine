@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readRunViewSnapshot } from './run-view-server.ts';
-import type { SubscriptionReading } from './run-view.ts';
+import type { SessionRecord, SubscriptionReading } from './run-view.ts';
 
 const now = Date.parse('2026-11-27T12:00:00Z');
 const subscriptions: SubscriptionReading[] = [{ id: 'claude', name: 'Claude', status: 'unknown', reason: 'no stored sign-in' }];
 const card = { id: 'a', identifier: 'JUL-419', title: 'Start on the Run view', createdAt: '2026-11-27T00:00:00Z' };
-const live = {
+const live: SessionRecord = {
   card: 'JUL-420', title: 'A run', startedAt: now - 1000, endedAt: null, status: 'running',
-  // The step's words are what names the stage, so the fixture carries a playbook's own step.
-  threadId: 't', tasks: [{ id: 'a-1', content: 'Trace the affected subsystem.', status: 'in_progress' }],
+  // A report names the playbook and one of its steps, so the fixture carries the run's own word.
+  threadId: 't', tasks: [], reports: [{ at: now - 900, playbook: 'feature', step: 1, text: 'Trace the affected subsystem.', status: 'in_progress' }],
   tokens: 1200, lastActivityAt: now - 500,
 };
 
