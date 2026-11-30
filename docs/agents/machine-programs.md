@@ -11,6 +11,6 @@ of any size, not only a change to the sentence beside it.
 | --- | --- | --- |
 | `scripts/julia-agents.mjs` | Runs a machine command with the Julia keys it needs. | `b0e522f94f3c02926ddc6542e60b16f8e117dcac5509a84148b141c39dc985f6` |
 | `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `f190d439e0914f9d32e7ead45e91a7bff9c072450d7caccb3022045787b89896` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `6560d6b00f561b26694578ce24642f39b30955f3a91fafe88084d56887b5a841` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `e91e990f436212fc50439870eb8c8d8ab8677ac0654bbbe40d2b44a8d3a2060a` |
 | `machine/record-a-step.ts` | The card run's step report: refuses an item that names no step of the playbook the run reports in, and writes the items that do name one into the run's record at the moment the session writes them. | `d086e99e793478a8bab223abb460125d500298cb381fd18f4d099f9e48e762a5` |
 | `machine/record-an-action.ts` | The card run's actions: writes a pull request opened or merged into the run's record, so the screen can hold it against the step the run last reported. | `ca61f81ffa0b9324c6d475eac84425db24f92c4ae6d302b8eeefd5066c8c1ad4` |

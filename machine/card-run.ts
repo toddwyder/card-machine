@@ -10,7 +10,7 @@
 // session and to write the run's own numbers down.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
 import { disagreementIn, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
+import type { RetentionConfig } from '@mastra/core/storage';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
 import { postComment } from '../scripts/linear-cli.mjs';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
@@ -178,7 +179,49 @@ async function bootSession(dir: string, model: string, repo: string) {
   return { booted, runMC, autoApprovePolicy };
 }
 
-async function closeSession(booted: any) {
+// Traces are read while a run is being watched, so a day of them is enough. This is the same
+// retention shape Mastra uses for a local tracing store, shortened from its 14-day default.
+const TRACE_RETENTION: RetentionConfig = {
+  observability: {
+    spans: { maxAge: '1d' },
+    metrics: { maxAge: '1d' },
+    logs: { maxAge: '1d' },
+    scores: { maxAge: '1d' },
+    feedback: { maxAge: '1d' },
+  },
+};
+// DuckDB reuses the pages a delete frees but does not hand them back to the filesystem, so a
+// trace store that grew large once stays large. Past this cap the file is dropped instead of kept:
+// it costs a run's traces, and the alternative is a disk that fills up.
+export const TRACE_MAX_BYTES = 1_000_000_000;
+
+// Age the run's own trace store out at the end of every card. Without this, each run adds a few
+// hundred MB to a file nothing ever prunes (JUL-426's store reached 7.5 GB).
+export async function pruneRunTraces(dir: string, { maxBytes = TRACE_MAX_BYTES }: { maxBytes?: number } = {}) {
+  const path = join(dir, 'observability.duckdb');
+  if (!existsSync(path)) return { found: false, bytesBefore: 0, bytesAfter: 0, dropped: false };
+  const bytesBefore = statSync(path).size;
+  const { DuckDBStore } = await import('@mastra/duckdb');
+  const store = new DuckDBStore({ path, retention: TRACE_RETENTION });
+  try {
+    await store.init();
+    await store.prune();
+    // Deleting rows frees pages inside the file; CHECKPOINT is how DuckDB settles those pages.
+    await store.db.query('CHECKPOINT');
+  } finally {
+    await store.close();
+  }
+  let bytesAfter = statSync(path).size;
+  let dropped = false;
+  if (bytesAfter > maxBytes) {
+    for (const file of [path, `${path}.wal`, `${path}.wal.checkpoint`]) rmSync(file, { force: true });
+    bytesAfter = 0;
+    dropped = true;
+  }
+  return { found: true, bytesBefore, bytesAfter, dropped };
+}
+
+async function closeSession(booted: any, dir: string) {
   const { controller, storageMaintenance, observability } = booted;
   try { await controller.stopNotificationDispatch?.(); } catch {}
   try { await observability?.flush?.(); } catch {}
@@ -186,6 +229,11 @@ async function closeSession(booted: any) {
   try { await observability?.shutdown?.(); } catch {}
   try { await storageMaintenance?.closeStorage?.(); } catch {}
   await new Promise(done => setTimeout(done, 1000));
+  try {
+    await pruneRunTraces(dir);
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  }
 }
 
 const valueAfter = (name: string): string | null => {
@@ -303,7 +351,7 @@ export async function main() {
     console.error('[card]', (error as Error)?.message ?? error);
   } finally {
     clearInterval(beat);
-    await closeSession(booted);
+    await closeSession(booted, dir);
     const current = ((await readJson(recordPath(dir))) ?? {}) as Partial<RunRecord>;
     const endedAt = Date.now();
     const failure: Failure | null = status === 'stopped' ? { check: await failedCheck(dir, currentThreadId()) } : null;
