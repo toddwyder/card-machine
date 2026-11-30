@@ -10,8 +10,9 @@
 // session and to write the run's own numbers down.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,11 +21,14 @@ import { disagreementIn, type Disagreement, type RunAction, type StepReport } fr
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
+import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace';
+import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
+import { loadSettings, resolveLspSetting } from '@mastra/code-sdk/onboarding/settings';
 import { postComment } from '../scripts/linear-cli.mjs';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(HERE, '..');
+export const REPO_ROOT = resolve(HERE, '..');
 
 const STATE = 'state.db';
 const SETTINGS = 'settings.json';
@@ -49,7 +53,7 @@ type RunRecord = {
   // the same sentence. A run carries on through it; it never changes the result.
   disagreement?: Disagreement | null;
 };
-type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string };
+type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string; homeRoot?: string };
 
 // A partial settings file is merged over the stock defaults. It carries only what the session
 // needs to behave: the built-in helpers, and a trace for each model call. The model every helper
@@ -141,9 +145,139 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
 // PreToolUse hook in `.mastracode/hooks.json` holds the session's to-do list to its steps.
 export const PLAYBOOK = 'autopilot-full';
 
-export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT, dir }: SessionOptions): MastraCodeConfig {
+// Home is the one place shared skills live. A card run keeps working in its own checkout, but
+// pstack and every other skill home carries load from here, not from a copy in the checkout.
+export const HOME_ROOT = '/home/ubuntu/home';
+
+// The folders each root keeps skills in, in the order Mastra Code reads them.
+function skillFolders(root: string, configDir: string): string[] {
+  return [join(root, configDir, 'skills'), join(root, '.claude', 'skills'), join(root, '.agents', 'skills')];
+}
+
+function skillNames(root: string, configDir: string): Set<string> {
+  const names = new Set<string>();
+  for (const folder of skillFolders(root, configDir)) {
+    if (!existsSync(folder)) continue;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) names.add(entry.name);
+    }
+  }
+  return names;
+}
+
+// The skill folders a card's session reads: all of home's, plus the checkout's own skills whose
+// name home does not carry. A checkout's copy of a shared skill is therefore never read.
+export function cardSkillPaths({ repo, homeRoot = HOME_ROOT, configDir = '.mastracode' }: { repo: string; homeRoot?: string; configDir?: string }): string[] {
+  const shared = skillNames(homeRoot, configDir);
+  const found = skillFolders(homeRoot, configDir).filter(folder => existsSync(folder));
+  for (const folder of skillFolders(repo, configDir)) {
+    if (!existsSync(folder)) continue;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if ((entry.isDirectory() || entry.isSymbolicLink()) && !shared.has(entry.name)) found.push(join(folder, entry.name));
+    }
+  }
+  const seen = new Set<string>();
+  return found.filter(folder => {
+    let real = folder;
+    try { real = realpathSync(folder); } catch {}
+    if (seen.has(real)) return false;
+    seen.add(real);
+    return true;
+  });
+}
+
+// The default workspace discovers skills from the checkout first. This one uses the same pieces
+// Mastra Code's local workspace uses, with the skill list above, so the session works in the
+// checkout while shared skills come from home.
+export function cardWorkspace({
+  repo,
+  homeRoot = HOME_ROOT,
+  configDir = '.mastracode',
+  plansDir,
+  backgroundToolsEnabled = false,
+}: {
+  repo: string;
+  homeRoot?: string;
+  configDir?: string;
+  plansDir?: string;
+  backgroundToolsEnabled?: boolean;
+}) {
+  const skillPaths = cardSkillPaths({ repo, homeRoot, configDir });
+  const allowedPaths = [...new Set([...skillPaths, tmpdir(), '/tmp', ...(plansDir ? [resolve(plansDir)] : [])])];
+  const userLsp = resolveLspSetting(loadSettings().lsp);
+  let lsp: false | Record<string, unknown> = false;
+  if (userLsp !== false) {
+    const packageRunner = existsSync(join(repo, 'pnpm-lock.yaml')) ? 'pnpm dlx'
+      : existsSync(join(repo, 'bun.lock')) || existsSync(join(repo, 'bun.lockb')) ? 'bunx'
+      : existsSync(join(repo, 'yarn.lock')) ? 'yarn dlx'
+      : 'npx --yes';
+    const codeSdk = dirname(fileURLToPath(import.meta.resolve('@mastra/code-sdk')));
+    lsp = {
+      maxOpenClients: 4,
+      ...userLsp,
+      packageRunner: userLsp.packageRunner || packageRunner,
+      searchPaths: [codeSdk, ...(userLsp.searchPaths ?? [])],
+    };
+  }
+  return new Workspace({
+    id: `mastra-code-workspace-${repo}`,
+    name: 'Mastra Code Workspace',
+    filesystem: new LocalFilesystem({ basePath: repo, allowedPaths }),
+    sandbox: new LocalSandbox({
+      timeout: 30_000,
+      workingDirectory: repo,
+      env: {
+        ...process.env,
+        FORCE_COLOR: '1',
+        CLICOLOR_FORCE: '1',
+        TERM: process.env.TERM || 'xterm-256color',
+        CI: 'true',
+        NONINTERACTIVE: '1',
+        DEBIAN_FRONTEND: 'noninteractive',
+      },
+    }),
+    tools: createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir),
+    skills: skillPaths,
+    lsp,
+  });
+}
+
+// Card runs always get card-machine's hooks, whichever project's checkout they work in. The hook
+// commands name files in this repository absolutely, so they do not depend on the checkout.
+export function cardHooks(repoRoot = REPO_ROOT): Record<string, unknown> {
+  const source = JSON.parse(readFileSync(join(repoRoot, '.mastracode', 'hooks.json'), 'utf8')) as Record<string, unknown>;
+  for (const entries of Object.values(source)) {
+    if (!Array.isArray(entries)) continue;
+    for (const hook of entries as Array<{ command?: unknown }>) {
+      if (typeof hook.command === 'string' && hook.command.startsWith('node machine/')) {
+        hook.command = `node ${join(repoRoot, hook.command.slice('node '.length))}`;
+      }
+    }
+  }
+  return source;
+}
+
+// Write the hooks into the checkout for the length of the run, then put back exactly what was
+// there. A checkout with no hooks file is left with none, so the run can still be dropped clean.
+export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { repoRoot?: string } = {}): () => void {
+  const folder = join(worktree, '.mastracode');
+  const file = join(folder, 'hooks.json');
+  const hadFolder = existsSync(folder);
+  const before = existsSync(file) ? readFileSync(file) : null;
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(file, `${JSON.stringify(cardHooks(repoRoot), null, 2)}\n`);
+  return () => {
+    if (before) writeFileSync(file, before);
+    else rmSync(file, { force: true });
+    if (!hadFolder) rmSync(folder, { recursive: true, force: true });
+  };
+}
+
+export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT }: SessionOptions): MastraCodeConfig {
+  let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
     cwd: repo,
+    homeDir: homeRoot,
     settingsPath,
     createInitialThread: true,
     ...(model ? { initialState: { subagentModelId: model } } : {}),
@@ -152,7 +286,8 @@ export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT
     disableBuiltinTools: ['ask_user', 'submit_plan'],
     plansDir: join(dir, 'plans'),
     planApprovalStartsGoal: false,
-    hostInstructions: readFileSync(join(repo, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8'),
+    workspace: () => (workspace ??= cardWorkspace({ repo, homeRoot, plansDir: join(dir, 'plans') })),
+    hostInstructions: readFileSync(join(homeRoot, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8'),
     coAuthor: {
       name: 'mastracode',
       email: '284800079+mastra-platform[bot]@users.noreply.github.com',
@@ -160,7 +295,7 @@ export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT
   };
 }
 
-async function bootSession(dir: string, model: string, repo: string) {
+export async function bootSession(dir: string, model: string, repo: string, homeRoot = HOME_ROOT) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
   // The hooks read the playbook Start declared and write each accepted step report and each action
@@ -174,6 +309,7 @@ async function bootSession(dir: string, model: string, repo: string) {
     dir,
     model,
     repo,
+    homeRoot,
     subagents: builtinSubagents.map(definition => ({ ...definition, maxSteps: definition.maxSteps ?? 1000 })),
   }));
   return { booted, runMC, autoApprovePolicy };
@@ -294,10 +430,13 @@ export async function main() {
   await writeRecord(dir, record);
 
   let session: Awaited<ReturnType<typeof bootSession>>;
+  let restoreHooks: (() => void) | undefined;
   try {
+    restoreHooks = installCardHooks(worktree.path);
     session = await bootSession(dir, model, worktree.path);
   } catch (error) {
     console.error('[card]', (error as Error)?.message ?? error);
+    restoreHooks?.();
     clearInterval(beat);
     const failure: Failure = { check: 'Boot the session for the card' };
     record = { ...record, status: 'stopped', endedAt: Date.now(), failure };
@@ -363,6 +502,7 @@ export async function main() {
     };
     await writeRecord(dir, record);
     if (status === 'stopped') await commentStop(card, failure);
+    restoreHooks?.();
     if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
   }
 }
