@@ -7,6 +7,7 @@ import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/pi
 import { cleanLeftovers, collectSnapshot } from './check-server-in-use.ts';
 import { DEFAULT_TARGET_GB, reclaimDisk } from './disk-reclaim.mjs';
 import { evaluateServerState, type Evaluation, type ServerSnapshot } from './server-in-use.ts';
+import { findStaleWorktrees, removeStaleWorktrees } from './stale-worktrees.ts';
 
 type Folder = { bytes: number; path: string };
 
@@ -40,6 +41,7 @@ type ResourceCheckOptions = {
   collect?: () => ServerSnapshot;
   clean?: (evaluation: Evaluation) => unknown;
   reclaim?: (options: { targetGb: number; statfs: () => Statfs }) => ReclaimResult;
+  sweepWorktrees?: () => { removed: string[]; failed: string[] };
   statfs?: () => Statfs;
   readMemoryMb?: () => number;
   readLargestFolders?: () => Folder[];
@@ -90,6 +92,7 @@ export async function runDailyResourceCheck({
   collect = () => collectSnapshot({ local: true }),
   clean = evaluation => cleanLeftovers(evaluation, { local: true }),
   reclaim = options => reclaimDisk(options as unknown as Parameters<typeof reclaimDisk>[0]),
+  sweepWorktrees = () => removeStaleWorktrees(findStaleWorktrees()),
   statfs = () => statfsSync('/'),
   readMemoryMb = () => readAvailableMemoryMb(),
   readLargestFolders = largestFolders,
@@ -148,6 +151,9 @@ export async function runDailyResourceCheck({
   // A running card's build is using the caches, images and scratch space, and an unreadable session
   // record cannot say whether one is running, so reclaim waits for a quiet, readable server.
   const quiet = after.sessionKnown !== false && after.activeCards.length === 0;
+  // A kept card worktree is removed by its own run only when it has no changes; the ones kept for
+  // reading are swept here once a week, and only while no card is running.
+  const swept = quiet ? sweepWorktrees() : { removed: [], failed: [] };
   const reclaimed = quiet ? reclaim({ targetGb, statfs }) : { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
   const reclaimedMb = Math.round((reclaimed.freeAfterBytes - reclaimed.freeBeforeBytes) / 1_000_000);
 
@@ -180,6 +186,9 @@ export async function runDailyResourceCheck({
   }
   if (before.cleanupError) {
     problems.push(`Cleanup stopped early (${before.cleanupError}); leftovers may remain.`);
+  }
+  if (swept.failed.length > 0) {
+    problems.push(`Scratch worktrees could not be removed: ${swept.failed.join(', ')}.`);
   }
   if (after.leftovers.length > 0) {
     problems.push(`Leftovers remaining after cleanup (${after.leftovers.length}): ${after.leftovers.map(item => item.name).join(', ')}.`);
