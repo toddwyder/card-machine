@@ -411,8 +411,7 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
     commands.push('sudo -n systemctl daemon-reload');
   }
   commands.push('git -C /home/ubuntu/julia-builder worktree prune 2>/dev/null || true');
-  commands.push('git -C /home/ubuntu/julia-flow-repo worktree prune 2>/dev/null || true');
-  commands.push('git -C /home/ubuntu/julia-mastra worktree prune 2>/dev/null || true');
+  commands.push('git -C /home/ubuntu/julia-next worktree prune 2>/dev/null || true');
 
   if (killedPids.length > 0) {
     commands.push(`for _i in $(seq 1 20); do alive=0; for p in ${killedPids.join(' ')}; do kill -0 "$p" 2>/dev/null && alive=1; done; [ "$alive" -eq 0 ] && break; sleep 0.1; done`);

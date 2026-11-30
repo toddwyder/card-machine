@@ -32,9 +32,9 @@ export const IN_USE_SPEC = {
   checkouts: new Map([
     ['/home/ubuntu/card-machine', 'The checkout operator and card sessions work in; julia-disk-check.service runs from here'],
     ['/home/ubuntu/card-machine-project', 'The target project checkout a card copies'],
-    ['/home/ubuntu/julia-flow-repo', 'Checkout the skill-update and update-report units run from (JUL-412, JUL-413)'],
-    ['/home/ubuntu/julia-dashboard', 'Dashboard folder kept for JUL-410'],
-    ['/home/ubuntu/julia-mastra', 'Parent repository for the julia-dashboard worktree'],
+    ['/home/ubuntu/julia-next', 'The Julia recipe app checkout'],
+    ['/home/ubuntu/home', 'Shared rules and the weekly skills update job that opens PRs on toddwyder/home'],
+    ['/home/ubuntu/Moneypenny', 'Moneypenny, the personal assistant'],
   ]),
   scratchFixed: new Map([
     ['cards', 'Container for active card worktrees (empty when no card is running)'],
