@@ -6,7 +6,7 @@ The run behind the Run view: a card that Todd starts with Start, the session tha
 
 - Start on a Ready card (`POST /control/api/start` with `{ identifier }`) begins one session and refuses a second with 409 `A card is already running.`
 - While a card runs, the Ready cards and their Start buttons are gone; the idle screen offers one Start per Ready card.
-- The stage is the playbook the session's to-do list has moved on to (`Feature`, `Opening a PR`, `Shipping`…), named from `.agents/skills/poteto-mode/playbooks/`.
+- The stage is the playbook the session's to-do list has moved on to (`Feature`, `Opening a PR`, `Shipping`…), named from `/home/ubuntu/home/.agents/skills/poteto-mode/playbooks/`.
 - The step rail follows the same list: `step N of M`, one `aria-current="step"`, the rest pending, completed, or skipped. When the list moves to another playbook the whole rail is replaced.
 - Tokens and the dollar estimate climb as calls finish; the heartbeat keeps the run live between them.
 - The session runs in its own systemd unit (`card-run-<card>-<startedAt>`), so restarting mission control does not end the run.

@@ -17,7 +17,7 @@ type Plant = { id: string; card: () => string; options?: Options };
 // The draft the machine checks: line 1 is the Linear title, the rest is the card.
 const GOOD = `# The draft checker names each fault in plain words
 
-Read .agents/skills/poteto-mode/SKILL.md and follow it.
+Read /home/ubuntu/home/.agents/skills/poteto-mode/SKILL.md and follow it.
 
 ## Goal
 
@@ -246,7 +246,7 @@ const PLANTS: Plant[] = [
   },
   {
     id: 'opener',
-    card: () => edit(GOOD, 'Read .agents/skills/poteto-mode/SKILL.md and follow it.', 'Read the poteto skill before the work.'),
+    card: () => edit(GOOD, 'Read /home/ubuntu/home/.agents/skills/poteto-mode/SKILL.md and follow it.', 'Read the poteto skill before the work.'),
   },
   {
     id: 'references',
@@ -465,7 +465,7 @@ test('refuses a criterion naming a model family only', () => {
 });
 
 test('the required poteto-mode opener is not reported as copied text', () => {
-  const opener = 'Read .agents/skills/poteto-mode/SKILL.md and follow it.';
+  const opener = 'Read /home/ubuntu/home/.agents/skills/poteto-mode/SKILL.md and follow it.';
   const docs = [{ file: 'handoff.md', text: `Prompt: ${opener} Then the work.` }];
   assert.deepEqual(findCopiedText({ text: `${opener}\n\n## Goal\n\nSomething new.`, docs }), []);
   const copied = 'The dashboard shows every finished step together with the time each step took to finish.';

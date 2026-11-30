@@ -6,11 +6,11 @@ Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file hol
 - A card begins when Todd presses Start on it in mission control's Run view, and nowhere else; no script starts one. [docs/agents/machine-programs.md](docs/agents/machine-programs.md) names every program that begins a card or carries a stage.
 - A specific model lives in the pstack models file or settings (`dashboard/config/roles.json`); `node scripts/check-agent-brief.ts` flags a criterion that names one.
 - `check-branch-pr` fails any branch that is pushed without a pull request. Run `npm run check:before-push` before a branch's first push. It runs every CI check this machine can run without a network account, in CI's order.
-- Card runs read shared skills, pstack included, from `/home/ubuntu/home`; this repo's own skills live in `.agents/skills/` and `.claude/skills/` and are read from the checkout. Edit a skill in the folder it lives in.
+- Card runs read shared skills, pstack included, from `/home/ubuntu/home`; this repo keeps only its own skills, `adversarial-review` and `verify-card-machine`, in `.agents/skills/`, read from the checkout. Edit a skill in the folder it lives in.
 
 ## Graphify
 This repository has two knowledge graphs built with [Graphify](https://docs.graphify.com).
-- Julia code, Julia docs and the pstack skills are in `graphify-out/graph.json`. Ask it with `graphify query "<question>"` before grepping or reading files.
+- Julia code, Julia docs and this repo's own skills are in `graphify-out/graph.json`. Ask it with `graphify query "<question>"` before grepping or reading files.
 - The Mastra documentation installed here is in `graphify-out/mastra/graph.json`. Ask it with `graphify query "<question>" --graph graphify-out/mastra/graph.json`.
 - For one symbol, use `graphify explain "<symbol>"`. For what depends on it, use `graphify affected "<symbol>"`.
 - Code rebuilds after each commit through the installed git hooks. Markdown changes and Mastra upgrades need the commands in [docs/agents/graphify.md](docs/agents/graphify.md).
@@ -26,8 +26,8 @@ Mastra's storage retention prunes old trace rows at the end of every card.
 
 | Rule | Enforcement |
 | --- | --- |
-| Skill names are unique across the installed catalogs. | `node scripts/check-skill-names.mjs` rejects duplicate frontmatter names. |
-| Current agent-read files point only at paths that exist. | `node scripts/check-agent-links.mjs` checks the entry points, pstack skills, and `ask-matt`. |
+| Skill names are unique across this repo's skills. | `node scripts/check-skill-names.mjs` rejects duplicate frontmatter names. |
+| Current agent-read files point only at paths that exist. | `node scripts/check-agent-links.mjs` checks the entry points and this repo's skills. |
 | The ADR folder stays retired; no document may be added to `docs/adr`. | `node scripts/check-no-adr-folder.mjs` runs in the `repository-hygiene` CI job. `scripts/check-no-adr-folder.test.mjs` plants a document in `docs/adr` and fails if the check stops catching it. |
 | Agent-facing docs name kinds of model only (free or paid), never specific models. | `node scripts/check-doc-models.mjs` runs in the `repository-hygiene` CI job. `scripts/check-doc-models.test.mjs` plants a specific model name in an agent-facing doc and fails if the check stops catching it. |
 | The committed knowledge graph answers only from paths the repository carries or installed packages. | `node scripts/check-graph-sources.mjs` runs in the `repository-hygiene` CI job. `scripts/check-graph-sources.test.mjs` plants an outside-repo source in the graph and fails if the check stops catching it. |

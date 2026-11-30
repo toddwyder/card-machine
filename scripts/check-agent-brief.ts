@@ -63,9 +63,9 @@ const LINK = /\[([^\]]*)\]\(([^)\s]+)\)/g;
 const CODE = /`([^`]+)`/g;
 const SHINGLE = 10;
 
-const OPENER = 'Read .agents/skills/poteto-mode/SKILL.md and follow it.';
-const OPENER_LINE = /^[ \t]*Read \.agents\/skills\/poteto-mode\/SKILL\.md and follow it\.?[ \t]*$/i;
-const REQUIRED_OPENER = /^[ \t]*Read \.agents\/skills\/poteto-mode\/SKILL\.md and follow it\.?[ \t]*$/gim;
+const OPENER = 'Read /home/ubuntu/home/.agents/skills/poteto-mode/SKILL.md and follow it.';
+const OPENER_LINE = /^[ \t]*Read \/home\/ubuntu\/home\/\.agents\/skills\/poteto-mode\/SKILL\.md and follow it\.?[ \t]*$/i;
+const REQUIRED_OPENER = /^[ \t]*Read \/home\/ubuntu\/home\/\.agents\/skills\/poteto-mode\/SKILL\.md and follow it\.?[ \t]*$/gim;
 
 const IMPERATIVE = new Set([
   'add', 'build', 'change', 'click', 'configure', 'create', 'delete', 'deploy', 'drop',

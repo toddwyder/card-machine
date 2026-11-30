@@ -22,7 +22,7 @@ The wrapper reads `/home/ubuntu/.config/julia-agents/service-account-token`, cle
 
 A card begins when Todd presses Start on it in mission control's Run view, and nowhere else. No script starts one. He types the card key (`JUL-<number>`) and picks the Lead model; `dashboard/app/api/start/route.ts` reads the card from Linear and hands it to `dashboard/lib/card-session.ts`, which launches one Mastra Code session for it.
 
-The session runs `machine/card-run.ts` in a systemd user unit of its own (`systemd-run --user --unit=<card> --collect --slice=card.slice`), so restarting mission control does not end a card with it. Its instructions are the repository poteto-mode skill loaded at start, and its model is the Lead model picked in mission control, which `dashboard/lib/model-settings.ts` keeps in `~/.config/julia/lead-model` and `~/.config/julia/lead-role-models.md`; the default is used until someone saves a pick. The session never decides what a card needs.
+The session runs `machine/card-run.ts` in a systemd user unit of its own (`systemd-run --user --unit=<card> --collect --slice=card.slice`), so restarting mission control does not end a card with it. Its instructions are the poteto-mode skill in `/home/ubuntu/home` loaded at start, and its model is the Lead model picked in mission control, which `dashboard/lib/model-settings.ts` keeps in `~/.config/julia/lead-model` and `~/.config/julia/lead-role-models.md`; the default is used until someone saves a pick. The session never decides what a card needs.
 
 The run works in a detached checkout of its own under the scratch folder, made from `origin/main`
 as GitHub has it at the press: `machine/card-run.ts` fetches `origin` before it adds the worktree,
