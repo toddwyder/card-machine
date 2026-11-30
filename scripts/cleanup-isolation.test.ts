@@ -9,6 +9,8 @@ import test from 'node:test';
 const SCRATCH = join(homedir(), '.local', 'state', 'julia-scratch');
 mkdirSync(SCRATCH, { recursive: true });
 
+const EIGHT_DAYS_MS = 8 * 24 * 60 * 60 * 1000;
+
 test('a cleanup removes an ended run and a dead service while a waiting card keeps every file', async () => {
   const root = mkdtempSync(join(SCRATCH, 'cleanup-isolation-'));
   const card = join(root, 'cards', 'JUL-999');
@@ -114,8 +116,8 @@ test('the in-use rules keep a waiting card and hand the finished card folder to 
     checkouts: [],
     worktrees: [],
     scratchEntries: [
-      { name: 'JUL-999', path: waiting, diskMb: 1 },
-      { name: 'JUL-387', path: finished, diskMb: 1 },
+      { name: 'JUL-999', path: waiting, diskMb: 1, lastChangedMs: Date.now() - EIGHT_DAYS_MS, processUses: false },
+      { name: 'JUL-387', path: finished, diskMb: 1, lastChangedMs: Date.now() - EIGHT_DAYS_MS, processUses: false },
     ],
     scratchCards: [],
     builderArtifacts: [],

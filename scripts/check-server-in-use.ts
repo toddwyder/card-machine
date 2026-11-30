@@ -3,6 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { folderOwner } from './deletion-log.ts';
 import { evaluateServerState, formatDryRun, formatReport, IN_USE_SPEC, type ServerSnapshot } from './server-in-use.ts';
 
 const COLLECT_SCRIPT = `python3 - << 'PY'
@@ -25,6 +26,64 @@ def unit_files_by_state(scope):
         cmd.insert(1, '--user')
     return [line.split()[0] for line in run(cmd).splitlines() if line.strip()]
 
+def last_changed_ms(path):
+    # The newest change of the folder or anything inside it. A folder's own mtime ignores edits
+    # to files within it, so it cannot say whether someone is working there.
+    newest = None
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            mtime = int(os.stat(current).st_mtime * 1000)
+        except OSError:
+            continue
+        newest = mtime if newest is None else max(newest, mtime)
+        if os.path.isdir(current) and not os.path.islink(current):
+            try:
+                stack.extend(os.path.join(current, name) for name in os.listdir(current))
+            except OSError:
+                pass
+    return newest
+
+def under(target, parent):
+    return target == parent or target.startswith(parent.rstrip('/') + '/')
+
+def process_uses(path):
+    # Whether a running process works in the folder or holds a file inside it open. None means
+    # /proc could not be read, which the check treats as in use.
+    root = os.path.realpath(path)
+    try:
+        pids = [name for name in os.listdir('/proc') if name.isdigit()]
+    except OSError:
+        return None
+    readable = 0
+    for pid in pids:
+        base = os.path.join('/proc', pid)
+        try:
+            os.stat(base)
+        except OSError:
+            continue
+        readable += 1
+        try:
+            if under(os.path.realpath(os.readlink(os.path.join(base, 'cwd'))), root):
+                return True
+        except OSError:
+            pass
+        try:
+            fds = os.listdir(os.path.join(base, 'fd'))
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if under(os.path.realpath(os.readlink(os.path.join(base, 'fd', fd))), root):
+                    return True
+            except OSError:
+                pass
+    return False if readable else None
+
+def facts(path):
+    return {'lastChangedMs': last_changed_ms(path), 'processUses': process_uses(path)}
+
 def du_entries(base):
     if not os.path.isdir(base):
         return []
@@ -36,8 +95,9 @@ def du_entries(base):
             mb = int(out.split()[0]) if out else 0
         except Exception:
             mb = 0
-        items.append({'name': name, 'path': path, 'diskMb': mb, 'isDir': os.path.isdir(path),
-                      'mtimeMs': int(os.stat(path).st_mtime * 1000)})
+        item = {'name': name, 'path': path, 'diskMb': mb, 'isDir': os.path.isdir(path)}
+        item.update(facts(path))
+        items.append(item)
     return items
 
 # The operator's home, as the account running this check sees it. The check describes this
@@ -159,7 +219,7 @@ for name in sorted(os.listdir(HOME)):
                     wmb = int(wout.split()[0]) if wout else 0
                     entry = {'path': wp, 'diskMb': wmb}
                     if os.path.exists(wp):
-                        entry['mtimeMs'] = int(os.stat(wp).st_mtime * 1000)
+                        entry.update(facts(wp))
                     worktrees.append(entry)
 
 home_extras = []
@@ -334,6 +394,38 @@ export async function collectSnapshotAsync(options: CollectOptions = {}): Promis
 // A delete target can come from a card, so it is quoted, never interpolated.
 const shellQuote = (value: string): string => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
+// The cleanup script may run on the machine over ssh, so the deletion log is written there, by the
+// same one-line shape the rest of the check uses: when, which path, its size, when anything inside
+// last changed, and what it belonged to. It runs before the folder is removed, because afterwards
+// that size and last-change time no longer exist.
+const LOG_DELETION_SCRIPT = [
+  'import json,os,subprocess,sys,time',
+  'p,o=sys.argv[1],sys.argv[2]',
+  'try:',
+  '    size=int(subprocess.run(["du","-sm",p],capture_output=True,text=True).stdout.split()[0])',
+  'except Exception:',
+  '    size=0',
+  'newest=None',
+  'for root,dirs,files in os.walk(p):',
+  '    for item in [root]+[os.path.join(root,name) for name in files]:',
+  '        try:',
+  '            newest=max(newest or 0,int(os.stat(item).st_mtime*1000))',
+  '        except OSError:',
+  '            pass',
+  'log=os.path.expanduser("~/.local/state/julia-disk-check/deletions.log")',
+  'os.makedirs(os.path.dirname(log),exist_ok=True)',
+  'stamp=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())',
+  'changed=None if newest is None else time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(newest/1000))',
+  'line=json.dumps({"at":stamp,"path":p,"sizeMb":size,"lastChanged":changed,"owner":o})',
+  'open(log,"a").write(line+"\\n")',
+  'kept=open(log).read().splitlines()[-2000:]',
+  'open(log,"w").write("\\n".join(kept)+"\\n")',
+  'print(line)',
+].join('\n');
+
+const logDeletionCommand = (path: string, owner: string): string =>
+  `python3 -c ${shellQuote(LOG_DELETION_SCRIPT)} ${shellQuote(path)} ${shellQuote(owner)} 2>/dev/null || true`;
+
 export function buildCleanScript(evaluation: CleanupTarget): string {
   // Only a readable session record counts. A state that cannot say which card is running is not
   // a licence to delete.
@@ -354,6 +446,7 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
   const commands: string[] = [];
 
   const killedPids: number[] = [];
+  const loggedFolders: string[] = [];
   for (const item of evaluation.leftovers) {
     switch (item.kind) {
       case 'process':
@@ -400,6 +493,8 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
       case 'old-run':
       case 'mastracode':
       case 'home-extra':
+        // Record the folder while it still has a size and a last-change time to record.
+        loggedFolders.push(item.name);
         commands.push(`rm -rf ${shellQuote(item.name)}`);
         break;
       default:
@@ -422,7 +517,9 @@ export function buildCleanScript(evaluation: CleanupTarget): string {
   }
 
   // The same folder can be found by two scans (a worktree that is also a card copy); it is removed once.
-  return [...new Set(commands)].join('\n');
+  const unique = [...new Set(commands)];
+  const logged = [...new Set(loggedFolders)].map(path => logDeletionCommand(path, folderOwner(path)));
+  return [...logged, ...unique].join('\n');
 }
 
 export function cleanLeftovers(evaluation: CleanupTarget, options: CleanOptions = {}): void {
@@ -461,7 +558,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = parseArgs(process.argv.slice(2));
   let evaluation = evaluateServerState(collectSnapshot(args));
   if (args.dryRun) {
-    const { planReclaim, readFreeBytes } = await import('./disk-reclaim.mjs');
+    const { planReclaim, readFreeBytes } = await import('./disk-reclaim.ts');
     const reclaim = planReclaim().map(step => ({ what: step.what, sizeMb: step.sizeMb }));
     const report = formatDryRun(evaluation, { freeBytes: readFreeBytes(), reclaim });
     console.log(args.json ? JSON.stringify({ evaluation, reclaim }, null, 2) : report);

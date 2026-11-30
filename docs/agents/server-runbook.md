@@ -108,12 +108,27 @@ Mission control is served from this checkout, `/home/ubuntu/card-machine`, and f
 ## Scratch and daily maintenance
 
 Throwaway copies use `~/.local/state/julia-scratch` by default. Each card run's record stays
-in `.artifacts/run-view` so a card can be read back after any number of days. The user tmpfiles configuration `~/.config/user-tmpfiles.d/julia-scratch.conf`
-cleans entries untouched for three days. The disk check also sweeps `/tmp`, removing entries untouched for
-24 hours except `/tmp/mc` and `systemd-private-*` folders, which belong to Mastra Code and to a live
-service respectively. A card's own run removes its worktree when it ends with no changes and keeps it
-when it has changes for a person to read; the disk check removes the kept `card-*` worktrees nothing has
-touched for a week (`scripts/stale-worktrees.ts`), and only while no card is running. The stock
+in `.artifacts/run-view` so a card can be read back after any number of days. The user tmpfiles
+configuration `~/.config/user-tmpfiles.d/julia-scratch.conf` only creates the folder; it never removes
+anything inside it, because tmpfiles decides by a folder's own time, which does not change when a file
+inside is edited. The repository holds that file as `scripts/server/julia-scratch-tmpfiles.conf`, and
+installing it is the one step needed on a new server:
+
+```sh
+install -D -m 0644 scripts/server/julia-scratch-tmpfiles.conf ~/.config/user-tmpfiles.d/julia-scratch.conf
+```
+
+The disk check owns every deletion in the scratch folder. It treats a folder as in use when anything
+inside changed within the last day or a running process has its working directory or an open file
+inside it (`scripts/in-use.ts`); the same rule decides the daily leftovers cleanup and the weekly
+`card-*` worktree sweep (`scripts/stale-worktrees.ts`). Every deletion it makes, including the `/tmp`
+sweep and each cache or Docker reclaim step, is written to
+`~/.local/state/julia-disk-check/deletions.log` (time, path, size, last change, owner) and to that
+run's journal; the file keeps the last 2000 lines. The disk check also sweeps `/tmp`, removing entries
+untouched for 24 hours except `/tmp/mc` and `systemd-private-*` folders, which belong to Mastra Code and
+to a live service respectively. A card's own run removes its worktree when it ends with no changes and
+keeps it when it has changes for a person to read; the disk check removes the kept `card-*` worktrees
+nothing has touched for a week, and only while no card is running. The stock
 `systemd-tmpfiles-clean.timer` runs daily.
 User lingering is enabled, so user timers continue without a login. Inspect them with
 `systemctl --user list-timers --all` and inspect cleanup with
@@ -161,7 +176,7 @@ starts while another holds it gets no tracing at all, silently, for its whole li
 from it reads unknown. Run one traced session at a time; a session started while another is open is
 the one that loses its rows. `MASTRA_APP_DATA_DIR` moves the store with the rest of the data.
 
-Mastra Code's store prunes rows when a session opens (14 days, at most 50 000 rows a table), and DuckDB keeps the pages those rows used, so the file only grows: on 26 November it held 13.2 GB after eleven days, about 1.2 GB a day, and it was the measurement behind JUL-417's disk growth. Two facts follow. `scripts/disk-reclaim.mjs` deletes the store only when no process holds it open and it is over `MASTRACODE_TRACE_MAX_MB`, because deleting a file a session holds frees nothing until that session exits. And `observability.localTracing` in `~/.local/share/mastracode/settings.json` switches the store off entirely; it is `false` on this server, so a session started from now on records no local traces.
+Mastra Code's store prunes rows when a session opens (14 days, at most 50 000 rows a table), and DuckDB keeps the pages those rows used, so the file only grows: on 26 November it held 13.2 GB after eleven days, about 1.2 GB a day, and it was the measurement behind JUL-417's disk growth. Two facts follow. `scripts/disk-reclaim.ts` deletes the store only when no process holds it open and it is over `MASTRACODE_TRACE_MAX_MB`, because deleting a file a session holds frees nothing until that session exits. And `observability.localTracing` in `~/.local/share/mastracode/settings.json` switches the store off entirely; it is `false` on this server, so a session started from now on records no local traces.
 
 Reading a trace file by hand needs a DuckDB client. `@mastra/duckdb` is a dev dependency of this
 repository, so the repo root has one:
