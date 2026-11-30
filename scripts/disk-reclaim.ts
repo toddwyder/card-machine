@@ -1,13 +1,52 @@
 #!/usr/bin/env node
+// Finds disk space to free and frees it: Docker build leftovers, superseded rollback images, package
+// caches, old Playwright browsers, the Mastra Code trace store and stale /tmp entries.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readlinkSync, rmSync, statSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
-import { statfsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { deletionLine, logDeletion } from './deletion-log.ts';
+import { lastChangedMs } from './in-use.ts';
+
+export type Run = (command: string, args: string[]) => string;
+
+export type DockerImage = {
+  repository: string;
+  tag: string;
+  id: string;
+  createdMs: number;
+  sizeMb: number;
+};
+
+type Cache = { id: string; what: string; path: string };
+type FreeSpace = () => { bavail: number | bigint; bsize: number | bigint };
+export type Deletion = { path: string; sizeMb?: number; lastChangedMs?: number | null; owner?: string };
+type LogDeletion = (deletion: Deletion) => void;
+
+export type PlanOptions = {
+  run?: Run;
+  now?: number;
+  docker?: boolean;
+  cacheDirs?: Cache[];
+  playwrightDir?: string;
+  tmpDir?: string;
+  traceStorePath?: string;
+  traceMaxMb?: number;
+  isHeld?: (path: string) => boolean;
+  log?: LogDeletion | null;
+};
+
+export type ReclaimStep = {
+  id: string;
+  what: string;
+  sizeMb: number;
+  always: boolean;
+  action: () => string;
+};
 
 export const DEFAULT_TARGET_GB = 20;
 
-const CACHE_DIRS = [
+const CACHE_DIRS: Cache[] = [
   { id: 'npm-cache', what: 'npm package cache', path: '/home/ubuntu/.npm/_cacache' },
   { id: 'uv-cache', what: 'uv package cache', path: '/home/ubuntu/.cache/uv' },
   { id: 'firebase-cache', what: 'Firebase CLI cache', path: '/home/ubuntu/.cache/firebase' },
@@ -21,17 +60,17 @@ const TMP_KEEP_PREFIX = 'systemd-private-';
 const MASTRACODE_TRACE_DB = '/home/ubuntu/.local/share/mastracode/observability.duckdb';
 const MASTRACODE_TRACE_MAX_MB = 2048;
 
-export function fileIsHeld(path) {
+export function fileIsHeld(path: string): boolean {
   const targets = [path, `${path}-wal`];
   const myUid = process.getuid?.() ?? null;
-  let pids = [];
+  let pids: string[] = [];
   try {
     pids = readdirSync('/proc').filter(name => /^\d+$/.test(name));
   } catch {
     return true;
   }
   for (const pid of pids) {
-    let fds = [];
+    let fds: string[] = [];
     try {
       // The files this guard protects live in this user's home, so only this user's processes can
       // hold them open. Another account's file descriptors are not a reason to keep one forever.
@@ -43,7 +82,7 @@ export function fileIsHeld(path) {
       continue;
     }
     for (const fd of fds) {
-      let link;
+      let link: string;
       try {
         link = readlinkSync(`/proc/${pid}/fd/${fd}`);
       } catch {
@@ -55,7 +94,7 @@ export function fileIsHeld(path) {
   return false;
 }
 
-function defaultRun(command, args) {
+function defaultRun(command: string, args: string[]): string {
   return execFileSync(command, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -63,12 +102,12 @@ function defaultRun(command, args) {
   });
 }
 
-export function readFreeBytes(statfs = () => statfsSync('/')) {
+export function readFreeBytes(statfs: FreeSpace = () => statfsSync('/')): number {
   const disk = statfs();
   return Number(disk.bavail) * Number(disk.bsize);
 }
 
-export function parseSizeMb(text) {
+export function parseSizeMb(text: string | number): number {
   const match = String(text).trim().match(/^([\d.]+)\s*([kmgt]?b)$/i);
   if (!match) return 0;
   const value = Number(match[1]);
@@ -77,7 +116,7 @@ export function parseSizeMb(text) {
   return Math.round(value * factor);
 }
 
-function tagTime(tag) {
+function tagTime(tag: string): number {
   const match = String(tag).match(/(\d{8})T(\d{6})Z/);
   if (!match) return 0;
   const [, day, time] = match;
@@ -91,15 +130,15 @@ function tagTime(tag) {
   );
 }
 
-export function supersededRollbacks(images) {
-  const byRepo = new Map();
+export function supersededRollbacks(images: DockerImage[]): DockerImage[] {
+  const byRepo = new Map<string, DockerImage[]>();
   for (const image of images) {
     if (image.tag === '<none>' || !/-before-/.test(image.tag)) continue;
     const list = byRepo.get(image.repository) ?? [];
     list.push(image);
     byRepo.set(image.repository, list);
   }
-  const superseded = [];
+  const superseded: DockerImage[] = [];
   for (const list of byRepo.values()) {
     const sorted = [...list].sort((a, b) => (tagTime(b.tag) || b.createdMs) - (tagTime(a.tag) || a.createdMs));
     superseded.push(...sorted.slice(1));
@@ -107,13 +146,13 @@ export function supersededRollbacks(images) {
   return superseded;
 }
 
-export function readDockerImages(run = defaultRun) {
+export function readDockerImages(run: Run = defaultRun): DockerImage[] {
   const raw = run('sudo', ['-n', 'docker', 'image', 'ls', '--format', '{{json .}}']);
   return raw
     .split('\n')
     .filter(line => line.trim())
     .map(line => {
-      const entry = JSON.parse(line);
+      const entry = JSON.parse(line) as { Repository: string; Tag: string; ID: string; CreatedAt: string; Size: string };
       return {
         repository: entry.Repository,
         tag: entry.Tag,
@@ -124,7 +163,7 @@ export function readDockerImages(run = defaultRun) {
     });
 }
 
-export function readDockerUsedImages(run = defaultRun) {
+export function readDockerUsedImages(run: Run = defaultRun): string[] {
   const ids = run('sudo', ['-n', 'docker', 'ps', '-aq'])
     .split('\n')
     .map(line => line.trim())
@@ -142,8 +181,8 @@ export function readDockerUsedImages(run = defaultRun) {
   return [...byId, ...byName];
 }
 
-export function unusedImages(images, usedRefs) {
-  const short = id => String(id).replace(/^sha256:/, '').slice(0, 12);
+export function unusedImages(images: DockerImage[], usedRefs: string[]): DockerImage[] {
+  const short = (id: string): string => String(id).replace(/^sha256:/, '').slice(0, 12);
   return images.filter(image => {
     if (image.tag === '<none>') return false;
     if (/-before-/.test(image.tag)) return false;
@@ -152,17 +191,17 @@ export function unusedImages(images, usedRefs) {
   });
 }
 
-export function readDockerBuildCacheMb(run = defaultRun) {
+export function readDockerBuildCacheMb(run: Run = defaultRun): number {
   const raw = run('sudo', ['-n', 'docker', 'system', 'df', '--format', '{{json .}}']);
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
-    const entry = JSON.parse(line);
+    const entry = JSON.parse(line) as { Type: string; Size: string };
     if (entry.Type === 'Build Cache') return parseSizeMb(entry.Size);
   }
   return 0;
 }
 
-function duMb(path, run = defaultRun) {
+function duMb(path: string, run: Run = defaultRun): number {
   if (!existsSync(path)) return 0;
   try {
     return Number(run('du', ['-sm', path]).split(/\s+/)[0]) || 0;
@@ -171,9 +210,9 @@ function duMb(path, run = defaultRun) {
   }
 }
 
-function oldPlaywrightBrowsers(nowMs, playwrightDir = PLAYWRIGHT_DIR) {
+function oldPlaywrightBrowsers(nowMs: number, playwrightDir: string = PLAYWRIGHT_DIR): string[] {
   if (!existsSync(playwrightDir)) return [];
-  const families = new Map();
+  const families = new Map<string, { name: string; family: string; build: number }[]>();
   for (const name of readdirSync(playwrightDir)) {
     const match = name.match(/^(.+)-(\d+)$/);
     if (!match) continue;
@@ -182,7 +221,7 @@ function oldPlaywrightBrowsers(nowMs, playwrightDir = PLAYWRIGHT_DIR) {
     list.push({ name, family, build: Number(build) });
     families.set(family, list);
   }
-  const stale = [];
+  const stale: string[] = [];
   for (const list of families.values()) {
     const newest = Math.max(...list.map(entry => entry.build));
     for (const entry of list) if (entry.build !== newest) stale.push(join(playwrightDir, entry.name));
@@ -191,7 +230,7 @@ function oldPlaywrightBrowsers(nowMs, playwrightDir = PLAYWRIGHT_DIR) {
 }
 
 // A folder is in use when a process holds the folder itself or one of the files inside it.
-function heldAnywhere(path, isHeld, limit = 5000) {
+function heldAnywhere(path: string, isHeld: (path: string) => boolean, limit = 5000): boolean {
   if (isHeld(path)) return true;
   let stats;
   try {
@@ -204,6 +243,7 @@ function heldAnywhere(path, isHeld, limit = 5000) {
   let seen = 0;
   while (queue.length > 0 && seen < limit) {
     const dir = queue.shift();
+    if (!dir) break;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -221,9 +261,9 @@ function heldAnywhere(path, isHeld, limit = 5000) {
   return false;
 }
 
-function oldTmpEntries(nowMs, tmpDir = TMP_DIR, isHeld = () => false) {
+function oldTmpEntries(nowMs: number, tmpDir: string = TMP_DIR, isHeld: (path: string) => boolean = () => false): string[] {
   if (!existsSync(tmpDir)) return [];
-  const stale = [];
+  const stale: string[] = [];
   for (const name of readdirSync(tmpDir)) {
     // The socket folder belongs to Mastra Code, and a systemd private folder belongs to a live service.
     if (TMP_KEEP.has(name) || name.startsWith(TMP_KEEP_PREFIX)) continue;
@@ -238,21 +278,40 @@ function oldTmpEntries(nowMs, tmpDir = TMP_DIR, isHeld = () => false) {
   return stale;
 }
 
-function removeQuietly(path) {
+// Every deletion the check makes leaves one line behind, written while the path still exists so its
+// size and its last change can still be read.
+function recordDeletion(log: LogDeletion | null, path: string, owner: string, sizeMb?: number): void {
+  if (!log) return;
+  try {
+    log({ path, owner, sizeMb, lastChangedMs: lastChangedMs(path) });
+  } catch (error) {
+    console.log(`Could not write the deletion log line for ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function removeQuietly(path: string, log: LogDeletion | null = null, owner = 'unknown', sizeMb?: number): string {
+  recordDeletion(log, path, owner, sizeMb);
   try {
     rmSync(path, { recursive: true, force: true });
     return 'removed';
   } catch (error) {
-    return `skipped ${error.code ?? error.message}`;
+    const code = error instanceof Error && 'code' in error ? String((error as { code?: string }).code) : String(error);
+    return `skipped ${code}`;
   }
 }
 
-function dockerCommand(run, args) {
+function dockerCommand(run: Run, args: string[]): string {
   try {
     return run('sudo', ['-n', 'docker', ...args]);
   } catch (error) {
-    return `docker failed: ${error.message.split('\n')[0]}`;
+    return `docker failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`;
   }
+}
+
+function pruneDocker(run: Run, log: LogDeletion | null, args: string[], what: string, sizeMb: number): string {
+  const output = dockerCommand(run, args);
+  if (!output.startsWith('docker failed')) recordDeletion(log, what, 'Docker', sizeMb);
+  return output;
 }
 
 export function planReclaim({
@@ -265,25 +324,27 @@ export function planReclaim({
   traceStorePath = MASTRACODE_TRACE_DB,
   traceMaxMb = MASTRACODE_TRACE_MAX_MB,
   isHeld = fileIsHeld,
-} = {}) {
-  const steps = [];
+  log = null,
+}: PlanOptions = {}): ReclaimStep[] {
+  const steps: ReclaimStep[] = [];
   if (docker) {
     try {
       const images = readDockerImages(run);
       const superseded = supersededRollbacks(images);
+      const buildCacheMb = readDockerBuildCacheMb(run);
       steps.push({
         id: 'docker-build-cache',
         what: 'Docker build cache',
-        sizeMb: readDockerBuildCacheMb(run),
+        sizeMb: buildCacheMb,
         always: true,
-        action: () => dockerCommand(run, ['builder', 'prune', '-af']),
+        action: () => pruneDocker(run, log, ['builder', 'prune', '-af'], 'Docker build cache', buildCacheMb),
       });
       steps.push({
         id: 'docker-dangling',
         what: 'Docker dangling images',
         sizeMb: 0,
         always: true,
-        action: () => dockerCommand(run, ['image', 'prune', '-f']),
+        action: () => pruneDocker(run, log, ['image', 'prune', '-f'], 'Docker dangling images', 0),
       });
       steps.push({
         id: 'docker-superseded',
@@ -292,7 +353,7 @@ export function planReclaim({
         always: true,
         action: () => (superseded.length === 0
           ? 'nothing to remove'
-          : dockerCommand(run, ['rmi', ...superseded.map(image => image.id)])),
+          : pruneDocker(run, log, ['rmi', ...superseded.map(image => image.id)], 'Docker superseded rollback images', superseded.reduce((acc, image) => acc + image.sizeMb, 0))),
       });
       const unused = unusedImages(images, readDockerUsedImages(run));
       steps.push({
@@ -302,19 +363,21 @@ export function planReclaim({
         always: true,
         action: () => (unused.length === 0
           ? 'nothing to remove'
-          : dockerCommand(run, ['rmi', ...unused.map(image => image.id)])),
+          : pruneDocker(run, log, ['rmi', ...unused.map(image => image.id)], 'Docker images no container uses and no rollback needs', unused.reduce((acc, image) => acc + image.sizeMb, 0))),
       });
     } catch (error) {
-      steps.push({ id: 'docker-unavailable', what: `Docker cleanup unavailable (${error.message.split('\n')[0]})`, sizeMb: 0, always: true, action: () => 'skipped' });
+      const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      steps.push({ id: 'docker-unavailable', what: `Docker cleanup unavailable (${message})`, sizeMb: 0, always: true, action: () => 'skipped' });
     }
   }
   for (const cache of cacheDirs) {
+    const sizeMb = duMb(cache.path, run);
     steps.push({
       id: cache.id,
       what: cache.what,
-      sizeMb: duMb(cache.path, run),
+      sizeMb,
       always: false,
-      action: () => removeQuietly(cache.path),
+      action: () => removeQuietly(cache.path, log, cache.what, sizeMb),
     });
   }
   const playwrightStale = oldPlaywrightBrowsers(now, playwrightDir);
@@ -324,7 +387,7 @@ export function planReclaim({
     sizeMb: playwrightStale.reduce((acc, path) => acc + duMb(path, run), 0),
     always: false,
     action: () => {
-      for (const path of playwrightStale) removeQuietly(path);
+      for (const path of playwrightStale) removeQuietly(path, log, 'Playwright browser cache', duMb(path, run));
       return 'removed';
     },
   });
@@ -338,7 +401,7 @@ export function planReclaim({
     action: () => {
       if (traceStoreHeld) return 'kept: a live Mastra Code session holds the store';
       if (traceStoreMb <= traceMaxMb) return 'kept: under the size ceiling';
-      return removeQuietly(traceStorePath);
+      return removeQuietly(traceStorePath, log, 'Mastra Code trace store', traceStoreMb);
     },
   });
   const tmpStale = oldTmpEntries(now, tmpDir, isHeld);
@@ -348,12 +411,28 @@ export function planReclaim({
     sizeMb: tmpStale.reduce((acc, path) => acc + duMb(path, run), 0),
     always: false,
     action: () => {
-      for (const path of tmpStale) removeQuietly(path);
+      for (const path of tmpStale) removeQuietly(path, log, 'unknown', duMb(path, run));
       return 'removed';
     },
   });
   return steps;
 }
+
+export type StepResult = {
+  id: string;
+  what: string;
+  sizeMb: number;
+  ran: boolean;
+  freedMb: number;
+  output?: string;
+};
+
+export type ReclaimResult = {
+  freeBeforeBytes: number;
+  freeAfterBytes: number;
+  targetGb: number;
+  steps: StepResult[];
+};
 
 export function reclaimDisk({
   targetGb = DEFAULT_TARGET_GB,
@@ -367,12 +446,13 @@ export function reclaimDisk({
   traceStorePath,
   traceMaxMb,
   isHeld,
+  log = null,
   onStep = () => {},
-} = {}) {
+}: PlanOptions & { targetGb?: number; statfs?: FreeSpace; log?: LogDeletion | null; onStep?: (step: StepResult) => void } = {}): ReclaimResult {
   const targetBytes = targetGb * 1_000_000_000;
   const freeBefore = readFreeBytes(statfs);
-  const steps = planReclaim({ run, now, docker, cacheDirs, playwrightDir, tmpDir, traceStorePath, traceMaxMb, isHeld });
-  const results = [];
+  const steps = planReclaim({ run, now, docker, cacheDirs, playwrightDir, tmpDir, traceStorePath, traceMaxMb, isHeld, log });
+  const results: StepResult[] = [];
   for (const step of steps) {
     const free = readFreeBytes(statfs);
     if (!step.always && free >= targetBytes) {
@@ -381,8 +461,9 @@ export function reclaimDisk({
     }
     const output = step.action();
     const freedMb = Math.max(0, Math.round((readFreeBytes(statfs) - free) / 1_000_000));
-    results.push({ id: step.id, what: step.what, sizeMb: step.sizeMb, ran: true, freedMb, output });
-    onStep(results.at(-1));
+    const result = { id: step.id, what: step.what, sizeMb: step.sizeMb, ran: true, freedMb, output };
+    results.push(result);
+    onStep(result);
   }
   return { freeBeforeBytes: freeBefore, freeAfterBytes: readFreeBytes(statfs), targetGb, steps: results };
 }
@@ -400,7 +481,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`Free now: ${(free / 1_000_000_000).toFixed(2)} GB`);
     console.log(`Projected free after reclaim: ${((free + total * 1_000_000) / 1_000_000_000).toFixed(2)} GB`);
   } else {
-    const result = reclaimDisk({ onStep: step => console.log(`- ${step.what}: freed ${step.freedMb} MB`) });
+    const result = reclaimDisk({ log: entry => void logDeletion(entry), onStep: step => console.log(`- ${step.what}: freed ${step.freedMb} MB`) });
     console.log(JSON.stringify({ freeBeforeBytes: result.freeBeforeBytes, freeAfterBytes: result.freeAfterBytes }));
   }
 }
+
+// Keep the exported line format in one place for callers that print a planned deletion.
+export const plannedDeletionLine = deletionLine;

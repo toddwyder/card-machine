@@ -5,9 +5,11 @@ import { freemem } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.js';
 import { cleanLeftovers, collectSnapshot } from './check-server-in-use.ts';
-import { DEFAULT_TARGET_GB, reclaimDisk } from './disk-reclaim.mjs';
+import { DELETION_LOG_PATH, deletionLine, folderOwner, logDeletion } from './deletion-log.ts';
+import { DEFAULT_TARGET_GB, planReclaim, reclaimDisk, type ReclaimStep as PlannedStep } from './disk-reclaim.ts';
+import { lastChangedMs } from './in-use.ts';
 import { evaluateServerState, type Evaluation, type ServerSnapshot } from './server-in-use.ts';
-import { findStaleWorktrees, removeStaleWorktrees } from './stale-worktrees.ts';
+import { findStaleWorktrees, removeStaleWorktrees, type StaleWorktree } from './stale-worktrees.ts';
 
 type Folder = { bytes: number; path: string };
 
@@ -91,7 +93,8 @@ export async function runDailyResourceCheck({
   env = process.env,
   collect = () => collectSnapshot({ local: true }),
   clean = evaluation => cleanLeftovers(evaluation, { local: true }),
-  reclaim = options => reclaimDisk(options as unknown as Parameters<typeof reclaimDisk>[0]),
+  // Every path reclaim removes is written to the deletion log before it goes.
+  reclaim = options => reclaimDisk({ ...(options as unknown as Parameters<typeof reclaimDisk>[0]), log: entry => void logDeletion(entry) }),
   sweepWorktrees = () => removeStaleWorktrees(findStaleWorktrees()),
   statfs = () => statfsSync('/'),
   readMemoryMb = () => readAvailableMemoryMb(),
@@ -222,7 +225,61 @@ export async function runDailyResourceCheck({
   };
 }
 
+// What the check would delete, and the log lines it would write, without deleting anything. Used to
+// look at the rule that decides a folder is in use while the timer is off.
+export function dryRunResourceCheck({
+  collect = () => collectSnapshot({ local: true }),
+  findWorktrees = ({ now }) => findStaleWorktrees({ now }),
+  plan = ({ now }) => planReclaim({ now }),
+  now = Date.now,
+  logPath = DELETION_LOG_PATH,
+}: {
+  collect?: () => ServerSnapshot;
+  findWorktrees?: (options: { now: number }) => StaleWorktree[];
+  plan?: (options: { now: number }) => PlannedStep[];
+  now?: () => number;
+  logPath?: string;
+} = {}) {
+  const at = now();
+  const evaluation = evaluateServerState(collect());
+  const lines = [
+    ...evaluation.leftovers.map(item =>
+      deletionLine(
+        {
+          path: item.name,
+          sizeMb: item.diskMb,
+          lastChangedMs: lastChangedMs(item.name),
+          owner: folderOwner(item.name),
+        },
+        { now: at },
+      ),
+    ),
+    ...findWorktrees({ now: at }).map(worktree =>
+      deletionLine(
+        {
+          path: worktree.path,
+          sizeMb: worktree.sizeMb,
+          lastChangedMs: worktree.lastChangedMs,
+          owner: folderOwner(worktree.path),
+        },
+        { now: at },
+      ),
+    ),
+    ...plan({ now: at }).map(step =>
+      deletionLine({ path: step.what, sizeMb: step.sizeMb, owner: 'disk reclaim' }, { now: at }),
+    ),
+  ];
+  return { logPath, lines };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = await runDailyResourceCheck();
-  console.log(JSON.stringify(result));
+  if (process.argv.includes('--dry-run')) {
+    const planned = dryRunResourceCheck();
+    console.log(`Deletion log: ${planned.logPath}`);
+    if (planned.lines.length === 0) console.log('Nothing would be deleted.');
+    for (const line of planned.lines) console.log(line);
+  } else {
+    const result = await runDailyResourceCheck();
+    console.log(JSON.stringify(result));
+  }
 }

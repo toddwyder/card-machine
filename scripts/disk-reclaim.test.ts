@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseSizeMb, planReclaim, reclaimDisk, supersededRollbacks, unusedImages } from './disk-reclaim.mjs';
+import type { DockerImage, Run } from './disk-reclaim.ts';
+import { parseSizeMb, planReclaim, reclaimDisk, supersededRollbacks, unusedImages } from './disk-reclaim.ts';
 
 function fixturePaths() {
   const root = mkdtempSync(join(tmpdir(), 'reclaim-test-'));
@@ -25,7 +26,7 @@ function fixturePaths() {
   };
 }
 
-const IMAGES = [
+const IMAGES: DockerImage[] = [
   { repository: 'moneypenny-web', tag: 'latest', id: 'sha256:latest', createdMs: 0, sizeMb: 2490 },
   { repository: 'moneypenny-web', tag: 'live-before-savefix-20261126T153216Z', id: 'sha256:new', createdMs: 0, sizeMb: 2490 },
   { repository: 'moneypenny-web', tag: 'live-before-main-sync-20261126T073906Z', id: 'sha256:old', createdMs: 0, sizeMb: 2480 },
@@ -33,9 +34,9 @@ const IMAGES = [
   { repository: 'pgvector/pgvector', tag: 'pg16', id: 'sha256:pg', createdMs: 0, sizeMb: 647 },
 ];
 
-function fakeRun({ free } = {}) {
-  const calls = [];
-  const run = (command, args) => {
+function fakeRun({ free }: { free?: { bytes: number } } = {}) {
+  const calls: string[] = [];
+  const run: Run = (command, args) => {
     calls.push([command, ...args].join(' '));
     if (command === 'du') return '120\t/home/ubuntu/.cache/thing\n';
     if (args.includes('image') && args.includes('ls')) return IMAGES.map(image => JSON.stringify({
@@ -116,8 +117,8 @@ test('reclaimDisk runs the docker steps and leaves package caches alone once the
     ...fixture,
   });
 
-  assert.equal(result.steps.find(step => step.id === 'docker-build-cache').ran, true);
-  assert.equal(result.steps.find(step => step.id === 'docker-superseded').ran, true);
+  assert.equal(result.steps.find(step => step.id === 'docker-build-cache')?.ran, true);
+  assert.equal(result.steps.find(step => step.id === 'docker-superseded')?.ran, true);
   const cacheSteps = result.steps.filter(step => !step.id.startsWith('docker') && step.id !== 'mastracode-trace-store');
   assert.ok(cacheSteps.every(step => step.ran === false), 'package caches and /tmp stay when the target is met');
   assert.deepEqual(readdirSync(fixture.cacheDirs[0].path), ['entry']);
@@ -129,19 +130,21 @@ test('removes the Mastra Code trace store only when no session holds it and it i
   const root = mkdtempSync(join(tmpdir(), 'reclaim-trace-'));
   const tracePath = join(root, 'observability.duckdb');
   writeFileSync(tracePath, 'x'.repeat(1024));
-  const run = (command, args) => {
-    if (command === 'du') return '14000\t' + args.at(-1) + '\n';
+  const run: Run = (command, args) => {
+    if (command === 'du') return `14000\t${args.at(-1)}\n`;
     return '';
   };
 
   const held = planReclaim({ run, docker: false, traceStorePath: tracePath, traceMaxMb: 2048, isHeld: () => true, ...fixturePaths() });
   const heldStep = held.find(step => step.id === 'mastracode-trace-store');
+  assert.ok(heldStep);
   assert.equal(heldStep.sizeMb, 0);
   assert.match(heldStep.action(), /live Mastra Code session holds the store/);
   assert.equal(existsSync(tracePath), true, 'a held store stays put');
 
   const idle = planReclaim({ run, docker: false, traceStorePath: tracePath, traceMaxMb: 2048, isHeld: () => false, ...fixturePaths() });
   const idleStep = idle.find(step => step.id === 'mastracode-trace-store');
+  assert.ok(idleStep);
   assert.equal(idleStep.sizeMb, 14000);
   assert.equal(idleStep.action(), 'removed');
   assert.equal(existsSync(tracePath), false, 'an idle store over the ceiling is deleted');
@@ -165,9 +168,9 @@ test('reclaimDisk falls through to caches and /tmp while free space is under the
     ...fixture,
   });
 
-  assert.equal(result.steps.find(step => step.id === 'npm-cache').ran, true);
-  assert.equal(result.steps.find(step => step.id === 'playwright-old-browsers').ran, true);
-  assert.equal(result.steps.find(step => step.id === 'tmp-old-entries').ran, true);
+  assert.equal(result.steps.find(step => step.id === 'npm-cache')?.ran, true);
+  assert.equal(result.steps.find(step => step.id === 'playwright-old-browsers')?.ran, true);
+  assert.equal(result.steps.find(step => step.id === 'tmp-old-entries')?.ran, true);
   assert.deepEqual(readdirSync(fixture.playwrightDir), ['chromium-1255']);
   assert.deepEqual(readdirSync(fixture.tmpDir), []);
   fixture.cleanup();
@@ -177,7 +180,7 @@ test('the /tmp sweep keeps an entry a live process holds open', () => {
   const root = mkdtempSync(join(tmpdir(), 'reclaim-tmp-'));
   writeFileSync(join(root, 'held.sock'), 'x');
   writeFileSync(join(root, 'gone.txt'), 'x');
-  const run = (command, args) => (command === 'du' ? '1\t' + args.at(-1) + '\n' : '');
+  const run: Run = (command, args) => (command === 'du' ? `1\t${args.at(-1)}\n` : '');
 
   const steps = planReclaim({
     run,
@@ -187,7 +190,7 @@ test('the /tmp sweep keeps an entry a live process holds open', () => {
     now: Date.now() + 48 * 60 * 60 * 1000,
     isHeld: path => path.endsWith('held.sock'),
   });
-  steps.find(step => step.id === 'tmp-old-entries').action();
+  steps.find(step => step.id === 'tmp-old-entries')?.action();
 
   assert.equal(existsSync(join(root, 'held.sock')), true, 'a held socket stays');
   assert.equal(existsSync(join(root, 'gone.txt')), false, 'an untouched file goes');
@@ -201,10 +204,10 @@ test('the /tmp sweep leaves systemd private folders alone', () => {
   writeFileSync(join(privateDir, 'bus'), 'x');
   const stale = join(root, 'old-file');
   writeFileSync(stale, 'x');
-  const run = (command, args) => (command === 'du' ? '1\t' + args.at(-1) + '\n' : '');
+  const run: Run = (command, args) => (command === 'du' ? `1\t${args.at(-1)}\n` : '');
 
   const steps = planReclaim({ run, docker: false, cacheDirs: [], tmpDir: root, now: Date.now() + 48 * 60 * 60 * 1000 });
-  steps.find(step => step.id === 'tmp-old-entries').action();
+  steps.find(step => step.id === 'tmp-old-entries')?.action();
 
   assert.equal(existsSync(privateDir), true, 'a private mount namespace folder stays');
   assert.equal(existsSync(stale), false, 'an ordinary old entry goes');
@@ -218,10 +221,10 @@ test('the /tmp sweep never touches the Mastra Code socket folder', () => {
   writeFileSync(join(keep, 'socket'), 'x');
   const stale = join(root, 'old-file');
   writeFileSync(stale, 'x');
-  const run = (command, args) => (command === 'du' ? '1\t' + args.at(-1) + '\n' : '');
+  const run: Run = (command, args) => (command === 'du' ? `1\t${args.at(-1)}\n` : '');
 
   const steps = planReclaim({ run, docker: false, cacheDirs: [], tmpDir: root, now: Date.now() + 48 * 60 * 60 * 1000 });
-  steps.find(step => step.id === 'tmp-old-entries').action();
+  steps.find(step => step.id === 'tmp-old-entries')?.action();
 
   assert.equal(existsSync(join(keep, 'socket')), true, '/tmp/mc stays');
   assert.equal(existsSync(stale), false, 'an ordinary old entry goes');
@@ -236,7 +239,7 @@ test('the /tmp sweep keeps a directory whose contents a live process holds open'
   mkdirSync(idle, { recursive: true });
   writeFileSync(join(busy, 'agent.sock'), 'x');
   writeFileSync(join(idle, 'out.log'), 'x');
-  const run = (command, args) => (command === 'du' ? '1\t' + args.at(-1) + '\n' : '');
+  const run: Run = (command, args) => (command === 'du' ? `1\t${args.at(-1)}\n` : '');
 
   const steps = planReclaim({
     run,
@@ -246,7 +249,7 @@ test('the /tmp sweep keeps a directory whose contents a live process holds open'
     now: Date.now() + 48 * 60 * 60 * 1000,
     isHeld: path => path.endsWith('agent.sock'),
   });
-  steps.find(step => step.id === 'tmp-old-entries').action();
+  steps.find(step => step.id === 'tmp-old-entries')?.action();
 
   assert.equal(existsSync(join(busy, 'agent.sock')), true, 'a socket inside the folder is still open');
   assert.equal(existsSync(idle), false, 'a folder nobody holds goes');

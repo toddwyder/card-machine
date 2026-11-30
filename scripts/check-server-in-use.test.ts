@@ -7,8 +7,15 @@ import { IN_USE_SPEC, evaluateServerState, formatDryRun, formatReport } from './
 
 const USER_UNIT_DIR = join(homedir(), '.config', 'systemd', 'user');
 
+// The collector reports, for every worktree and scratch entry, when anything inside last changed and
+// whether a process is working in it. A fixture written without them describes something old and idle.
+const IDLE = { lastChangedMs: 0, processUses: false };
+
+const withFacts = <T extends object>(entries: T[] | undefined): (T & typeof IDLE)[] =>
+  (entries ?? []).map(entry => ({ ...IDLE, ...entry }));
+
 function cleanSnapshot(overrides = {}) {
-  return {
+  const snapshot = {
     sessionKnown: true,
     activeCards: [],
     userUnits: [
@@ -46,6 +53,11 @@ function cleanSnapshot(overrides = {}) {
     ],
     homeExtras: [],
     ...overrides,
+  };
+  return {
+    ...snapshot,
+    worktrees: withFacts(snapshot.worktrees),
+    scratchEntries: withFacts(snapshot.scratchEntries),
   };
 }
 
@@ -446,7 +458,7 @@ test('a leftover name is quoted, so it can never run a command', () => {
     leftovers: [{ kind: 'home-extra', name: '/home/ubuntu/dist/$(id)`whoami`', diskMb: 3, reason: 'Stray build output' }],
   });
 
-  assert.ok(script.startsWith("rm -rf '/home/ubuntu/dist/$(id)`whoami`'"), script);
+  assert.ok(script.includes("\nrm -rf '/home/ubuntu/dist/$(id)`whoami`'\n"), script);
   assert.doesNotMatch(script, /rm -rf (?!')[^\n]*\$\(id\)/);
 });
 
@@ -457,7 +469,21 @@ test('a name with a single quote in it is escaped, not handed to the shell', () 
     leftovers: [{ kind: 'scratch', name: "/home/ubuntu/.local/state/julia-scratch/it's", diskMb: 1, reason: 'Leftover scratch' }],
   });
 
-  assert.ok(script.startsWith(`rm -rf '/home/ubuntu/.local/state/julia-scratch/it'\\''s'`), script);
+  assert.ok(script.includes(`\nrm -rf '/home/ubuntu/.local/state/julia-scratch/it'\\''s'\n`), script);
+});
+
+test('a folder is logged before it is removed, so its size and last change are still there to record', () => {
+  const script = buildCleanScript({
+    sessionKnown: true,
+    activeCards: [],
+    leftovers: [{ kind: 'scratch', name: '/home/ubuntu/.local/state/julia-scratch/card-jul-426-1795987619208', diskMb: 2500, reason: 'Leftover scratch' }],
+  });
+  const logAt = script.indexOf('deletions.log');
+  const removeAt = script.indexOf("rm -rf '/home/ubuntu/.local/state/julia-scratch/card-jul-426-1795987619208'");
+  assert.ok(logAt > -1, script);
+  assert.ok(removeAt > -1, script);
+  assert.ok(logAt < removeAt, 'the log line is written while the folder still exists');
+  assert.ok(script.includes("'jul-426'"), 'the log line names the card the folder belongs to');
 });
 
 test('while a card runs, scratch folders and build output that carry no card name stay', () => {
@@ -811,34 +837,42 @@ test('a system unit named as in use is not removed through its user twin', () =>
 
 test('a scratch folder touched in the last day is in use; the same folder untouched for longer is a leftover', () => {
   const now = Date.UTC(2026, 10, 30, 17, 0, 0);
-  const entry = (mtimeMs: number) => ({
+  const entry = (lastChangedMs: number, processUses = false) => ({
     name: 'card-jul-426-1795987619208',
     path: '/home/ubuntu/.local/state/julia-scratch/card-jul-426-1795987619208',
     diskMb: 2500,
     isDir: true,
-    mtimeMs,
+    lastChangedMs,
+    processUses,
   });
 
   const fresh = evaluateServerState(cleanSnapshot({ scratchEntries: [entry(now - 60 * 60 * 1000)] }), { now });
   assert.equal(fresh.leftovers.length, 0, 'a folder worked in minutes ago is not a leftover');
-  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-jul-426-1795987619208'))?.usedBy), /Touched in the last day/);
+  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-jul-426-1795987619208'))?.usedBy), /Something inside changed in the last day/);
 
   const stale = evaluateServerState(cleanSnapshot({ scratchEntries: [entry(now - 3 * 24 * 60 * 60 * 1000)] }), { now });
   assert.equal(stale.leftovers.length, 1);
   assert.equal(stale.leftovers[0].kind, 'scratch');
+
+  const worked = evaluateServerState(cleanSnapshot({ scratchEntries: [entry(now - 3 * 24 * 60 * 60 * 1000, true)] }), { now });
+  assert.equal(worked.leftovers.length, 0, 'a folder a process is working in is never a leftover');
+
+  const unreadable = evaluateServerState(cleanSnapshot({ scratchEntries: [{ ...entry(now - 3 * 24 * 60 * 60 * 1000), lastChangedMs: null, processUses: null }] }), { now });
+  assert.equal(unreadable.leftovers.length, 0, 'a folder that cannot be inspected is kept');
 });
 
 test('a worktree touched in the last day is not removed while someone is working in it', () => {
   const now = Date.UTC(2026, 10, 30, 17, 0, 0);
-  const wt = (mtimeMs: number) => ({
+  const wt = (lastChangedMs: number) => ({
     path: '/home/ubuntu/.local/state/julia-scratch/card-trace-retention',
     diskMb: 900,
-    mtimeMs,
+    lastChangedMs,
+    processUses: false,
   });
 
   const fresh = evaluateServerState(cleanSnapshot({ worktrees: [...cleanSnapshot().worktrees, wt(now - 5 * 60 * 1000)] }), { now });
   assert.equal(fresh.leftovers.some(item => item.kind === 'worktree'), false);
-  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-trace-retention'))?.usedBy), /Touched in the last day/);
+  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-trace-retention'))?.usedBy), /Something inside changed in the last day/);
 
   const stale = evaluateServerState(cleanSnapshot({ worktrees: [...cleanSnapshot().worktrees, wt(now - 8 * 24 * 60 * 60 * 1000)] }), { now });
   assert.ok(stale.leftovers.some(item => item.kind === 'worktree' && item.name.endsWith('card-trace-retention')));

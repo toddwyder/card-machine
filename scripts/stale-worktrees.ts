@@ -5,15 +5,17 @@
 // the ones nobody has touched for a week. The daily check only sweeps while no card is running.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { folderOwner, logDeletion } from './deletion-log.ts';
+import { inUseReason, lastChangedMs, processUsesPath } from './in-use.ts';
 import { scratchDir } from './scratch-dir.mjs';
 
 export const SCRATCH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type Run = (command: string, args: string[]) => string;
 
-export type StaleWorktree = { path: string; repo: string; name: string; sizeMb: number };
+export type StaleWorktree = { path: string; repo: string; name: string; sizeMb: number; lastChangedMs: number };
 
 function defaultRun(command: string, args: string[]): string {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 });
@@ -64,19 +66,31 @@ export function findStaleWorktrees({
     } catch {
       continue;
     }
-    if (!stats.isDirectory() || now - stats.mtimeMs <= maxAgeMs) continue;
+    if (!stats.isDirectory()) continue;
+    // The folder's own mtime says nothing about edits inside it, so the newest change anywhere
+    // inside decides, and a process working in the folder keeps it whatever its age.
+    const changed = lastChangedMs(path);
+    if (changed === null) continue;
+    if (inUseReason({ lastChangedMs: changed, processUses: processUsesPath(path) }, { now })) continue;
+    if (now - changed <= maxAgeMs) continue;
     const repo = owningRepo(path);
     if (repo && !existsSync(repo)) continue;
-    stale.push({ path, name, repo: repo ?? '', sizeMb: dirSizeMb(path, run) });
+    stale.push({ path, name, repo: repo ?? '', sizeMb: dirSizeMb(path, run), lastChangedMs: changed });
   }
   return stale;
 }
 
-export function removeStaleWorktrees(worktrees: StaleWorktree[], run: Run = defaultRun): { removed: string[]; failed: string[] } {
+export function removeStaleWorktrees(
+  worktrees: StaleWorktree[],
+  run: Run = defaultRun,
+  { logPath, now }: { logPath?: string; now?: number } = {},
+): { removed: string[]; failed: string[] } {
   const removed: string[] = [];
   const failed: string[] = [];
   const prune = new Set<string>();
   for (const worktree of worktrees) {
+    // Read the owner while the folder is still there; afterwards there is nothing to read.
+    const owner = worktree.repo ? basename(worktree.repo) : folderOwner(worktree.path);
     let done = false;
     if (worktree.repo) {
       try {
@@ -96,7 +110,13 @@ export function removeStaleWorktrees(worktrees: StaleWorktree[], run: Run = defa
         failed.push(`${worktree.name} (left in place)`);
       }
     }
-    if (done) removed.push(`${worktree.name} ${worktree.sizeMb} MB`);
+    if (done) {
+      logDeletion(
+        { path: worktree.path, sizeMb: worktree.sizeMb, lastChangedMs: worktree.lastChangedMs, owner },
+        { logPath, now },
+      );
+      removed.push(`${worktree.name} ${worktree.sizeMb} MB`);
+    }
   }
   for (const repo of prune) {
     try {

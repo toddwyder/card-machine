@@ -1,4 +1,5 @@
-import { fileIsHeld } from './disk-reclaim.mjs';
+import { fileIsHeld } from './disk-reclaim.ts';
+import { inUseReason } from './in-use.ts';
 
 // Where a card's folders and processes are listed. Start writes a session record for the card it
 // launches, and these checks read that record instead of asking any service what is running.
@@ -124,7 +125,13 @@ type ProcessEntry = {
 
 type SizedPath = { path: string; diskMb?: number };
 
-type NamedPath = SizedPath & { name: string; isDir?: boolean; mtimeMs?: number };
+type NamedPath = SizedPath & {
+  name: string;
+  isDir?: boolean;
+  // Newest change of anything inside, and whether a process is using it; absent when unreadable.
+  lastChangedMs?: number | null;
+  processUses?: boolean | null;
+};
 
 // The shape the collector prints as JSON; every field is absent when the scan could not read it.
 export type ServerSnapshot = {
@@ -228,10 +235,6 @@ const pathMentionsCard = (path: string, cards: string[]): string | null => {
   const segments = path.split('/');
   return cards.find(card => cardFolderNames(card).some(name => segments.includes(name))) ?? null;
 };
-
-// A working copy someone is in right now is not a leftover: an agent's checkout under the scratch
-// folder is touched as it works, while a finished run's folder is left alone.
-const SCRATCH_FRESH_MS = 24 * 60 * 60 * 1000;
 
 export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now() }: { now?: number } = {}): Evaluation {
   // Start's session record is the only list of running cards. A snapshot without a readable record
@@ -370,6 +373,7 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
   }
 
   for (const wt of snapshot.worktrees ?? []) {
+    let wtInUse: string | null;
     const isDashboard = wt.path === '/home/ubuntu/julia-dashboard';
     const isMainRepo = IN_USE_SPEC.checkouts.has(wt.path);
     const card = pathMentionsCard(wt.path, activeCards);
@@ -388,13 +392,13 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
             ? `A card is running (${activeCards.join(', ')}); a worktree may be its verification`
             : 'Registered main checkout')),
       });
-    } else if (wt.mtimeMs !== undefined && now - wt.mtimeMs < SCRATCH_FRESH_MS) {
+    } else if ((wtInUse = inUseReason({ lastChangedMs: wt.lastChangedMs, processUses: wt.processUses }, { now }))) {
       kept.push({
         kind: 'worktree',
         name: wt.path,
         rssMb: 0,
         diskMb: wt.diskMb ?? 0,
-        usedBy: 'Touched in the last day; someone is working in it',
+        usedBy: wtInUse,
       });
     } else {
       leftovers.push({ kind: 'worktree', name: wt.path, rssMb: 0, diskMb: wt.diskMb ?? 0, reason: 'Leftover git worktree not tied to an active card' });
@@ -402,19 +406,20 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
   }
 
   for (const entry of snapshot.scratchEntries ?? []) {
+    let entryInUse: string | null;
     const allowedReason = IN_USE_SPEC.scratchFixed.get(entry.name);
     const card = pathMentionsCard(entry.path, activeCards);
     if (allowedReason) {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: allowedReason });
     } else if (card) {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Working copy of active card ${card}` });
-    } else if (entry.mtimeMs !== undefined && now - entry.mtimeMs < SCRATCH_FRESH_MS) {
+    } else if ((entryInUse = inUseReason({ lastChangedMs: entry.lastChangedMs, processUses: entry.processUses }, { now }))) {
       kept.push({
         kind: 'scratch',
         name: entry.path,
         rssMb: 0,
         diskMb: entry.diskMb ?? 0,
-        usedBy: 'Touched in the last day; someone is working in it',
+        usedBy: entryInUse,
       });
     } else if (activeCards.length > 0 && !endedNames.has(entry.name)) {
       kept.push({
