@@ -37,10 +37,15 @@ Start writes one record per run to `.artifacts/run-view/run.json` under the repo
 There is no dashboard service anymore. `julia-dashboard.service`, and its update, watchdog and
 sweep timers are gone: the dashboard folder under `/home/ubuntu/julia-dashboard` is kept together
 with JUL-410, which owns the address it used to answer on, and the Run view Todd opens is served by
-`card-machine-run-view.service` (see below). Two things of the old deploy are still there and
-still run: the system timer `julia-update-report.timer` and its service, which report from that
-folder every two minutes, and `/etc/julia-dashboard.env`, which only that report reads. Nothing in
-the nightly cleanup removes the folder; the card that moves its address does.
+`card-machine-run-view.service` (see below). Nothing in the nightly cleanup removes the folder; the
+card that moves its address does.
+
+The update report no longer runs from that folder. `julia-update-report.timer` starts
+`scripts/run-update-report.ts` from this repository every two minutes, and that runner watches the
+update pull requests of `toddwyder/home`, `toddwyder/card-machine` and `toddwyder/julia-next` with
+the code in `scripts/update-report.mjs`. It reads the ntfy topic from
+`/home/ubuntu/.config/julia-runner/ntfy.json` and the Julia Runner app key from
+`/home/ubuntu/.config/julia-runner`.
 
 ## Merging a mission control pull request
 
