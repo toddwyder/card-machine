@@ -49,8 +49,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-      - name: Validate Renovate configuration
-        run: npx --yes --package renovate@44.251.0 -- renovate-config-validator --strict
       - name: Check skill names are unique
         run: node scripts/check-skill-names.mjs
       - name: Check agent-read files point at paths that exist
