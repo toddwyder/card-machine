@@ -63,6 +63,8 @@ jobs:
         run: node scripts/check-no-adr-folder.mjs
       - name: Check agent-facing docs name kinds of model only
         run: node scripts/check-doc-models.mjs
+      - name: Check the JSX the root type check compiles has React types
+        run: node scripts/check-root-jsx-types.ts
       - name: Check every role names the required model
         run: node scripts/check-role-models.ts
       - name: Check the knowledge graph answers only from tracked paths

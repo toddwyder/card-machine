@@ -23,6 +23,7 @@ const CHECKS: Check[] = [
   { name: 'No reach into a Julia repository outside this one', command: 'node', args: ['scripts/check-no-julia-reach.ts'] },
   { name: 'Every code file this branch touches is TypeScript', command: 'npm', args: ['run', 'check:language'] },
   { name: 'The maintained TypeScript type checks', command: 'npm', args: ['run', 'check:types'] },
+  { name: 'The JSX the root type check compiles has React types', command: 'node', args: ['scripts/check-root-jsx-types.ts'] },
   { name: 'Every code file is reached from a live entry point', command: 'npm', args: ['run', 'guard:reach'] },
 ];
 
