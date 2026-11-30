@@ -15,7 +15,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SKILL = readFileSync(join(REPO_ROOT, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8');
 
 test('the session carries pstack as standing instructions', () => {
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [] });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: REPO_ROOT });
   assert.equal(
     config.hostInstructions,
     SKILL,
@@ -24,14 +24,14 @@ test('the session carries pstack as standing instructions', () => {
 });
 
 test('the session cannot ask a question or wait on an approval', () => {
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [] });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], homeRoot: REPO_ROOT });
   assert.deepEqual(config.disableBuiltinTools, ['ask_user', 'submit_plan']);
   assert.equal(config.planApprovalStartsGoal, false);
 });
 
 test('every helper call runs on the model the run itself runs on', () => {
   const model = 'commandcode/deepseek/deepseek-v4.1-flash';
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], model });
+  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], model, homeRoot: REPO_ROOT });
   assert.equal(
     config.initialState?.subagentModelId,
     model,
@@ -62,7 +62,7 @@ test('a card runs outside the service that started it', () => {
 });
 
 test('the launcher finds the user manager from the service it runs in', () => {
-  const env = launcherEnv({ HOME: '/home/ubuntu', PATH: '/usr/bin' });
+  const env = launcherEnv({ HOME: '/home/ubuntu', PATH: '/usr/bin', NODE_ENV: 'test' });
   assert.equal(
     env.XDG_RUNTIME_DIR,
     `/run/user/${process.getuid!()}`,
