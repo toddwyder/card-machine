@@ -293,7 +293,7 @@ test('a running Start card keeps its folders, and the card ending clears them', 
     const ended = collectSnapshot({ local: true, sessionDir });
     assert.deepEqual(ended.activeCards, [], 'a record with an end time names no running card');
 
-    const cleared = evaluateServerState({ ...ended, scratchEntries: [folder] });
+    const cleared = evaluateServerState({ ...ended, scratchEntries: [{ ...folder, lastChangedMs: 0, processUses: false }] });
     assert.equal(cleared.leftovers.find(item => item.name === folder.path)?.kind, 'scratch', 'the same folder is a leftover once the card has ended');
   } finally {
     rmSync(root, { recursive: true, force: true });

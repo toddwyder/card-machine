@@ -413,14 +413,6 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: allowedReason });
     } else if (card) {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Working copy of active card ${card}` });
-    } else if ((entryInUse = inUseReason({ lastChangedMs: entry.lastChangedMs, processUses: entry.processUses }, { now }))) {
-      kept.push({
-        kind: 'scratch',
-        name: entry.path,
-        rssMb: 0,
-        diskMb: entry.diskMb ?? 0,
-        usedBy: entryInUse,
-      });
     } else if (activeCards.length > 0 && !endedNames.has(entry.name)) {
       kept.push({
         kind: 'scratch',
@@ -428,6 +420,14 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
         rssMb: 0,
         diskMb: entry.diskMb ?? 0,
         usedBy: `A card is running (${activeCards.join(', ')}); its build may use this scratch folder`,
+      });
+    } else if ((entryInUse = inUseReason({ lastChangedMs: entry.lastChangedMs, processUses: entry.processUses }, { now }))) {
+      kept.push({
+        kind: 'scratch',
+        name: entry.path,
+        rssMb: 0,
+        diskMb: entry.diskMb ?? 0,
+        usedBy: entryInUse,
       });
     } else {
       leftovers.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, reason: 'Leftover scratch file or directory' });
