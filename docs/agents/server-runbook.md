@@ -35,10 +35,8 @@ Start writes one record per run to `.artifacts/run-view/run.json` under the repo
 ## The dashboard service
 
 There is no dashboard service anymore. `julia-dashboard.service`, and its update, watchdog and
-sweep timers are gone: the dashboard folder under `/home/ubuntu/julia-dashboard` is kept together
-with JUL-410, which owns the address it used to answer on, and the Run view Todd opens is served by
-`card-machine-run-view.service` (see below). Nothing in the nightly cleanup removes the folder; the
-card that moves its address does.
+sweep timers are gone, and so is the folder under `/home/ubuntu/julia-dashboard`. The Run view Todd
+opens is served by `card-machine-run-view.service` (see below).
 
 The update report no longer runs from that folder. `julia-update-report.timer` starts
 `scripts/run-update-report.ts` from this repository every two minutes, and that runner watches the
@@ -105,8 +103,7 @@ systemctl --user daemon-reload && systemctl --user enable --now card-machine-upd
 
 `scripts/server-in-use.ts` names both, so the nightly cleanup never stops them.
 
-`/home/ubuntu/julia-dashboard` is not the deploy checkout of mission control: nothing there serves a
-page, and the folder stays only with JUL-410.
+Mission control is served from this checkout, `/home/ubuntu/card-machine`, and from nowhere else.
 
 ## Scratch and daily maintenance
 
@@ -166,11 +163,11 @@ the one that loses its rows. `MASTRA_APP_DATA_DIR` moves the store with the rest
 
 Mastra Code's store prunes rows when a session opens (14 days, at most 50 000 rows a table), and DuckDB keeps the pages those rows used, so the file only grows: on 26 November it held 13.2 GB after eleven days, about 1.2 GB a day, and it was the measurement behind JUL-417's disk growth. Two facts follow. `scripts/disk-reclaim.mjs` deletes the store only when no process holds it open and it is over `MASTRACODE_TRACE_MAX_MB`, because deleting a file a session holds frees nothing until that session exits. And `observability.localTracing` in `~/.local/share/mastracode/settings.json` switches the store off entirely; it is `false` on this server, so a session started from now on records no local traces.
 
-Reading a trace file by hand needs a DuckDB client from somewhere that has one installed, because the
-repo root does not. The dashboard's dependencies carry one, and so does the installed program:
+Reading a trace file by hand needs a DuckDB client. `@mastra/duckdb` is a dev dependency of this
+repository, so the repo root has one:
 
 ```sh
-node -e "const {createRequire}=require('node:module');const r=createRequire('/home/ubuntu/julia-dashboard/dashboard/package.json');const {DuckDBInstance}=r('@duckdb/node-api');..."
+node -e "const {DuckDBInstance}=require('@duckdb/node-api');..."
 ```
 
 Four facts that cost failed runs on 30 October: `connection.runAndReadAll(sql).getRowsJS()` returns rows as arrays, not objects (`getRowObjectsJson` does not exist on the reader); values come back as `BigInt`, so `Number()` them before arithmetic; `duckdb_tables().estimated_size` is a row count, not bytes, so measure payloads with `sum(length(cast(column as varchar)))`; and `octet_length` is not implemented for `VARCHAR` here, so cast first. A connection holds a file's lock until it is closed, so close the connection and then the instance.

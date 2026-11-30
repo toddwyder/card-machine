@@ -24,7 +24,6 @@ const START_AND_MISSION_CONTROL = [
 const SERVER_SERVICES_AND_TIMERS = [
   '^scripts/julia-agents\\.mjs$',
   '^scripts/disk-check\\.ts$',
-  '^scripts/update-skills\\.mjs$',
   '^scripts/update-report\\.mjs$',
   // `card-machine-update.timer` runs this from the checkout every five minutes.
   '^scripts/update-mission-control\\.ts$',

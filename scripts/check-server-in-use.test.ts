@@ -250,7 +250,7 @@ test('keeps the memory recorder and the disk check as in-use units, even when a 
     checkouts: [
       ...cleanSnapshot().checkouts,
       { path: '/home/ubuntu/card-machine', diskMb: 5000 },
-      { path: '/home/ubuntu/card-machine-project', diskMb: 3200 },
+      { path: '/home/ubuntu/Moneypenny', diskMb: 3200 },
     ],
   });
 
@@ -263,7 +263,7 @@ test('keeps the memory recorder and the disk check as in-use units, even when a 
       `${name} must be kept in use`,
     );
   }
-  for (const path of ['/home/ubuntu/card-machine', '/home/ubuntu/card-machine-project']) {
+  for (const path of ['/home/ubuntu/card-machine', '/home/ubuntu/Moneypenny']) {
     assert.ok(result.kept.some(item => item.kind === 'checkout' && item.name === path), `${path} must be kept in use`);
   }
 });
@@ -353,21 +353,21 @@ test('units another card owns are kept even when they run from the old setup', (
   const result = evaluateServerState(cleanSnapshot({
     systemUnits: [
       ...cleanSnapshot().systemUnits,
-      { name: 'julia-skills-update.timer', load: 'loaded', active: 'active', sub: 'waiting' },
-      { name: 'julia-skills-update.service', load: 'loaded', active: 'inactive', sub: 'dead' },
+      { name: 'julia-update-report.timer', load: 'loaded', active: 'active', sub: 'waiting' },
+      { name: 'julia-update-report.service', load: 'loaded', active: 'inactive', sub: 'dead' },
     ],
     unitFiles: {
-      'julia-skills-update.service': {
-        file: '/etc/systemd/system/julia-skills-update.service',
+      'julia-update-report.service': {
+        file: '/etc/systemd/system/julia-update-report.service',
         WorkingDirectory: '/home/ubuntu/julia-dashboard',
-        ExecStart: '/usr/bin/node scripts/julia-agents.mjs -- node scripts/update-skills.mjs',
+        ExecStart: '/usr/bin/node scripts/julia-agents.mjs -- node scripts/run-update-report.ts',
       },
     },
   }));
 
-  assert.equal(result.leftovers.filter(item => /julia-skills-update/.test(item.name)).length, 0);
-  const kept = result.kept.filter(item => /julia-skills-update/.test(item.name)).map(item => item.name);
-  assert.deepEqual(kept.sort(), ['julia-skills-update.service', 'julia-skills-update.timer']);
+  assert.equal(result.leftovers.filter(item => /julia-update-report/.test(item.name)).length, 0);
+  const kept = result.kept.filter(item => /julia-update-report/.test(item.name)).map(item => item.name);
+  assert.deepEqual(kept.sort(), ['julia-update-report.service', 'julia-update-report.timer']);
 });
 
 test('a Mastra Code file a live session holds open is kept, and a stray one is not', async () => {
