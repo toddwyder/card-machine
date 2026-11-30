@@ -105,6 +105,20 @@ test('a step left in hand earlier does not outrank the later word that finished 
   assert.equal(steps.since, now, 'the clock runs from the word that put the run on step 5');
 });
 
+test('a last word that finishes the list leaves no earlier line in hand', () => {
+  // The same mistake, with nothing in hand at the end: the newest block says steps 1 and 2 are done
+  // and names no further step. An earlier line left on step 1 is history, not the step in hand.
+  const steps = runSteps([
+    report('feature', 1, now - 30 * 60000),
+    report('feature', 1, now, 'completed'),
+    report('feature', 2, now, 'completed'),
+  ]);
+  assert.equal(steps.index, 2);
+  assert.equal(steps.list[0].status, 'completed');
+  assert.equal(steps.list[1].status, 'completed');
+  assert.equal(steps.since, now);
+});
+
 test('time on the step measures from the first report at that step', () => {
   const steps = runSteps([
     report('feature', 1, now - 300000, 'completed'),
