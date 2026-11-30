@@ -31,7 +31,6 @@ export const IN_USE_SPEC = {
   ]),
   checkouts: new Map([
     ['/home/ubuntu/card-machine', 'The checkout operator and card sessions work in; julia-disk-check.service runs from here'],
-    ['/home/ubuntu/card-machine-project', 'The target project checkout a card copies'],
     ['/home/ubuntu/julia-next', 'The Julia recipe app checkout'],
     ['/home/ubuntu/home', 'Shared rules and the weekly skills update job that opens PRs on toddwyder/home'],
     ['/home/ubuntu/Moneypenny', 'Moneypenny, the personal assistant'],
@@ -186,8 +185,6 @@ function classifyProcess(proc: ProcessEntry, activeCards: string[]): ProcessVerd
 const OLD_SETUP_PATHS = ['/home/ubuntu/julia-dashboard', '/home/ubuntu/julia-flow-repo', '/home/ubuntu/julia-builder'];
 
 const UNITS_OWNED_ELSEWHERE = new Map([
-  ['julia-skills-update.service', 'Skill updates, owned by JUL-412'],
-  ['julia-skills-update.timer', 'Skill updates, owned by JUL-412'],
   ['julia-update-report.service', 'Update report, owned by JUL-413'],
   ['julia-update-report.timer', 'Update report, owned by JUL-413'],
 ]);
