@@ -808,3 +808,38 @@ test('a system unit named as in use is not removed through its user twin', () =>
   assert.doesNotMatch(script, /rm -f/);
   assert.match(script, /refusing to delete protected unit tailscaled\.service/);
 });
+
+test('a scratch folder touched in the last day is in use; the same folder untouched for longer is a leftover', () => {
+  const now = Date.UTC(2026, 10, 30, 17, 0, 0);
+  const entry = (mtimeMs: number) => ({
+    name: 'card-jul-426-1795987619208',
+    path: '/home/ubuntu/.local/state/julia-scratch/card-jul-426-1795987619208',
+    diskMb: 2500,
+    isDir: true,
+    mtimeMs,
+  });
+
+  const fresh = evaluateServerState(cleanSnapshot({ scratchEntries: [entry(now - 60 * 60 * 1000)] }), { now });
+  assert.equal(fresh.leftovers.length, 0, 'a folder worked in minutes ago is not a leftover');
+  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-jul-426-1795987619208'))?.usedBy), /Touched in the last day/);
+
+  const stale = evaluateServerState(cleanSnapshot({ scratchEntries: [entry(now - 3 * 24 * 60 * 60 * 1000)] }), { now });
+  assert.equal(stale.leftovers.length, 1);
+  assert.equal(stale.leftovers[0].kind, 'scratch');
+});
+
+test('a worktree touched in the last day is not removed while someone is working in it', () => {
+  const now = Date.UTC(2026, 10, 30, 17, 0, 0);
+  const wt = (mtimeMs: number) => ({
+    path: '/home/ubuntu/.local/state/julia-scratch/card-trace-retention',
+    diskMb: 900,
+    mtimeMs,
+  });
+
+  const fresh = evaluateServerState(cleanSnapshot({ worktrees: [...cleanSnapshot().worktrees, wt(now - 5 * 60 * 1000)] }), { now });
+  assert.equal(fresh.leftovers.some(item => item.kind === 'worktree'), false);
+  assert.match(String(fresh.kept.find(item => item.name.endsWith('card-trace-retention'))?.usedBy), /Touched in the last day/);
+
+  const stale = evaluateServerState(cleanSnapshot({ worktrees: [...cleanSnapshot().worktrees, wt(now - 8 * 24 * 60 * 60 * 1000)] }), { now });
+  assert.ok(stale.leftovers.some(item => item.kind === 'worktree' && item.name.endsWith('card-trace-retention')));
+});

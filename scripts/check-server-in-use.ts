@@ -36,7 +36,8 @@ def du_entries(base):
             mb = int(out.split()[0]) if out else 0
         except Exception:
             mb = 0
-        items.append({'name': name, 'path': path, 'diskMb': mb, 'isDir': os.path.isdir(path)})
+        items.append({'name': name, 'path': path, 'diskMb': mb, 'isDir': os.path.isdir(path),
+                      'mtimeMs': int(os.stat(path).st_mtime * 1000)})
     return items
 
 # The operator's home, as the account running this check sees it. The check describes this
@@ -156,7 +157,10 @@ for name in sorted(os.listdir(HOME)):
                     seen_wt.add(wp)
                     wout = run(['du', '-sm', wp]).strip() if os.path.exists(wp) else ''
                     wmb = int(wout.split()[0]) if wout else 0
-                    worktrees.append({'path': wp, 'diskMb': wmb})
+                    entry = {'path': wp, 'diskMb': wmb}
+                    if os.path.exists(wp):
+                        entry['mtimeMs'] = int(os.stat(wp).st_mtime * 1000)
+                    worktrees.append(entry)
 
 home_extras = []
 for name in ('dist', '%ln'):

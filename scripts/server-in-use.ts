@@ -125,7 +125,7 @@ type ProcessEntry = {
 
 type SizedPath = { path: string; diskMb?: number };
 
-type NamedPath = SizedPath & { name: string; isDir?: boolean };
+type NamedPath = SizedPath & { name: string; isDir?: boolean; mtimeMs?: number };
 
 // The shape the collector prints as JSON; every field is absent when the scan could not read it.
 export type ServerSnapshot = {
@@ -139,7 +139,7 @@ export type ServerSnapshot = {
   unitFiles?: Record<string, UnitFile>;
   processes?: ProcessEntry[];
   checkouts?: SizedPath[];
-  worktrees?: SizedPath[];
+  worktrees?: NamedPath[];
   scratchEntries?: NamedPath[];
   scratchCards?: NamedPath[];
   builderArtifacts?: NamedPath[];
@@ -232,7 +232,11 @@ const pathMentionsCard = (path: string, cards: string[]): string | null => {
   return cards.find(card => cardFolderNames(card).some(name => segments.includes(name))) ?? null;
 };
 
-export function evaluateServerState(snapshot: ServerSnapshot): Evaluation {
+// A working copy someone is in right now is not a leftover: an agent's checkout under the scratch
+// folder is touched as it works, while a finished run's folder is left alone.
+const SCRATCH_FRESH_MS = 24 * 60 * 60 * 1000;
+
+export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now() }: { now?: number } = {}): Evaluation {
   // Start's session record is the only list of running cards. A snapshot without a readable record
   // cannot say a build is idle, so nothing is deleted.
   const sessionKnown = snapshot.sessionKnown === true;
@@ -387,6 +391,14 @@ export function evaluateServerState(snapshot: ServerSnapshot): Evaluation {
             ? `A card is running (${activeCards.join(', ')}); a worktree may be its verification`
             : 'Registered main checkout')),
       });
+    } else if (wt.mtimeMs !== undefined && now - wt.mtimeMs < SCRATCH_FRESH_MS) {
+      kept.push({
+        kind: 'worktree',
+        name: wt.path,
+        rssMb: 0,
+        diskMb: wt.diskMb ?? 0,
+        usedBy: 'Touched in the last day; someone is working in it',
+      });
     } else {
       leftovers.push({ kind: 'worktree', name: wt.path, rssMb: 0, diskMb: wt.diskMb ?? 0, reason: 'Leftover git worktree not tied to an active card' });
     }
@@ -399,6 +411,14 @@ export function evaluateServerState(snapshot: ServerSnapshot): Evaluation {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: allowedReason });
     } else if (card) {
       kept.push({ kind: 'scratch', name: entry.path, rssMb: 0, diskMb: entry.diskMb ?? 0, usedBy: `Working copy of active card ${card}` });
+    } else if (entry.mtimeMs !== undefined && now - entry.mtimeMs < SCRATCH_FRESH_MS) {
+      kept.push({
+        kind: 'scratch',
+        name: entry.path,
+        rssMb: 0,
+        diskMb: entry.diskMb ?? 0,
+        usedBy: 'Touched in the last day; someone is working in it',
+      });
     } else if (activeCards.length > 0 && !endedNames.has(entry.name)) {
       kept.push({
         kind: 'scratch',
