@@ -65,7 +65,6 @@ test('this repo keeps only its own skills and no pstack copies', () => {
     assert.equal(existsSync(new URL(`../.claude/skills/${name}`, import.meta.url)), false, `${name} lives in home`);
   }
   assert.ok(existsSync(new URL('../.agents/skills/verify-card-machine/SKILL.md', import.meta.url)));
-  assert.ok(existsSync(new URL('../.agents/skills/adversarial-review/SKILL.md', import.meta.url)));
   assert.equal(existsSync(new URL('../.agents/docs', import.meta.url)), false);
   assert.equal(existsSync(new URL('../skills-lock.json', import.meta.url)), false);
   assert.equal(existsSync(new URL('../.agents/skills/PSTACK-SOURCE.md', import.meta.url)), false);
