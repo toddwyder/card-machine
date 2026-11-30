@@ -28,8 +28,8 @@
     "@e2e-dev/core": "^0.24.0",
     "@e2e-dev/web": "^0.16.1",
     "@firebase/rules-unit-testing": "6.0.0",
-    "@mastra/code-sdk": "1.20.0",
-    "@mastra/core": "1.85.0",
+    "@mastra/code-sdk": "1.21.0",
+    "@mastra/core": "1.86.0",
     "@mastra/duckdb": "1.19.1",
     "@playwright/test": "1.65.1",
     "@stryker-mutator/core": "10.1.1",
@@ -42,5 +42,15 @@
     "firebase-tools": "15.37.0",
     "oxlint": "1.95.0",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@fastify/busboy": "3.2.6",
+    "@grpc/grpc-js": "1.14.7",
+    "@opentelemetry/core": "2.12.1",
+    "basic-ftp": "6.2.6",
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
+    "undici": "6.29.1",
+    "uuid": "11.1.1"
   }
 }
