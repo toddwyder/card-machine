@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { SpanType } from '@mastra/core/observability';
 
 import { DuckDBStore } from '@mastra/duckdb';
 
@@ -27,7 +28,7 @@ async function plantSpan(path: string, name: string, startedAt: Date): Promise<v
         traceId: `trace-${name}`,
         spanId: `span-${name}`,
         name,
-        spanType: 'generic',
+        spanType: SpanType.GENERIC,
         isEvent: false,
         startedAt,
         endedAt: startedAt,
