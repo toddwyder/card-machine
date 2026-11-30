@@ -55,6 +55,7 @@ test('does not alert when cleanup recovers leftovers and disk and memory are hea
       }
       return cleanSnapshot();
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
     clean: () => {
       cleaned = true;
@@ -77,6 +78,7 @@ test('alerts on JUL-276 when disk or memory stays short after cleanup', async ()
   const result = await runDailyResourceCheck({
     env: {},
     collect: () => cleanSnapshot(),
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
     clean: () => {},
     statfs: () => ({ bavail: 2_000_000, bfree: 2_000_000, blocks: 40_000_000, bsize: 1000 }),
@@ -109,6 +111,7 @@ test('an unreadable session record removes nothing and reports it', async () => 
         processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
       });
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
     clean: () => {
       cleaned = true;
@@ -143,6 +146,7 @@ test('a card that starts between the cleanup and the reclaim keeps the caches', 
       }
       return cleanSnapshot({ activeCards: ['JUL-417'] });
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => {
       reclaimed = true;
       return { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
@@ -165,6 +169,7 @@ test('waits for a quiet server before reclaiming while a card runs', async () =>
   const result = await runDailyResourceCheck({
     env: {},
     collect: () => cleanSnapshot({ activeCards: ['JUL-417'] }),
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => {
       reclaimed = true;
       return { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
@@ -195,6 +200,7 @@ test('stops reclaiming when the second look cannot read the session record', asy
       }
       return cleanSnapshot({ sessionKnown: false, sessionError: 'the record names no card' });
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => {
       reclaimed = true;
       return { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
@@ -221,6 +227,7 @@ test('a card that starts while the cleanup runs keeps the caches even when nothi
       step += 1;
       return step === 1 ? cleanSnapshot() : cleanSnapshot({ activeCards: ['JUL-417'] });
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => {
       reclaimed = true;
       return { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
@@ -244,6 +251,7 @@ test('a machine the check cannot read is reported instead of ending the run with
     collect: () => {
       throw new Error('ssh: connect to host ovh port 22: Connection timed out');
     },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
     reclaim: () => {
       throw new Error('reclaim must not run without a reading');
     },
