@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -105,3 +105,44 @@ test('a card run always gets card-machine hooks, whichever checkout it works in'
   restore();
   assert.ok(!existsSync(join(worktree, '.mastracode')));
 });
+
+// The hooks file is the run's, not the project's. If an agent runs `git add -A`, nothing under
+// .mastracode may be staged, in a checkout that has no hooks file and in one whose tracked file
+// the run replaces. Afterwards the checkout is exactly as it was.
+function hooksWorktree(t: test.TestContext, tracked: boolean): { worktree: string; before: string } {
+  const root = mkdtempSync(join(scratchDir, 'card-run-hook-git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  const worktree = join(root, 'worktree');
+  mkdirSync(repo, { recursive: true });
+  git(root, 'init', '--quiet', '--initial-branch=main', repo);
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  write(repo, 'README.md', 'first\n');
+  if (tracked) write(repo, '.mastracode/hooks.json', '{"old":true}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '--quiet', '-m', 'first');
+  git(repo, 'worktree', 'add', '--quiet', '--detach', worktree, 'HEAD');
+  return { worktree, before: tracked ? '{"old":true}\n' : '' };
+}
+
+for (const tracked of [false, true]) {
+  test(`hooks stay out of git in a checkout ${tracked ? 'whose tracked hooks file the run replaces' : 'with no hooks file'}`, t => {
+    const { worktree, before } = hooksWorktree(t, tracked);
+    const statusBefore = git(worktree, 'status', '--porcelain');
+
+    const restore = installCardHooks(worktree);
+    const loaded = new HookManager(worktree, 'test-session', '.mastracode', join(worktree, '..', 'home')).getConfig();
+    assert.equal((loaded.PreToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-a-step.ts')}`);
+
+    assert.equal(git(worktree, 'status', '--porcelain'), '', 'the hooks file is not a change in the checkout');
+    git(worktree, 'add', '-A');
+    assert.equal(git(worktree, 'diff', '--cached', '--name-only'), '', 'git add -A stages nothing');
+    assert.ok(!git(worktree, 'diff', '--cached', '--name-only').includes('.mastracode'));
+
+    restore();
+    assert.equal(git(worktree, 'status', '--porcelain'), statusBefore, 'the checkout is as it was');
+    if (tracked) assert.equal(readFileSync(join(worktree, '.mastracode', 'hooks.json'), 'utf8'), before);
+    else assert.ok(!existsSync(join(worktree, '.mastracode')));
+  });
+}

@@ -257,6 +257,51 @@ export function cardHooks(repoRoot = REPO_ROOT): Record<string, unknown> {
   return source;
 }
 
+function git(worktree: string, ...args: string[]): string | null {
+  try {
+    return execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+// The hooks file lives in the checkout for the length of the run, but it must never look like the
+// run's work: an agent's `git add -A` would otherwise commit card-machine's absolute commands into
+// the project. Git can hide it from this worktree alone. A tracked file (card-machine's own) is
+// marked skip-worktree, which keeps modifications out of status and out of `git add -A`. An
+// untracked file is hidden by a per-worktree excludes file, so no other checkout is affected.
+function hideHooksFromGit(worktree: string): () => void {
+  const path = '.mastracode/hooks.json';
+  const tracked = git(worktree, 'ls-files', '--error-unmatch', '--', path) !== null;
+  if (tracked) {
+    const before = git(worktree, 'ls-files', '-v', '--', path) ?? '';
+    if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--skip-worktree', '--', path);
+    return () => {
+      if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--no-skip-worktree', '--', path);
+    };
+  }
+
+  const gitDir = git(worktree, 'rev-parse', '--absolute-git-dir');
+  if (!gitDir) return () => {};
+  const exclude = join(gitDir, 'card-hooks-exclude');
+  const worktreeConfig = join(gitDir, 'config.worktree');
+  const hadWorktreeConfig = existsSync(worktreeConfig);
+  const hadExtension = (git(worktree, 'config', '--get', 'extensions.worktreeConfig') ?? '') === 'true';
+  const beforeExclude = git(worktree, 'config', '--worktree', '--get', 'core.excludesFile');
+  git(worktree, 'config', 'extensions.worktreeConfig', 'true');
+  git(worktree, 'config', '--worktree', 'core.excludesFile', exclude);
+  writeFileSync(exclude, `${path}\n`);
+  return () => {
+    if (beforeExclude === null) git(worktree, 'config', '--worktree', '--unset', 'core.excludesFile');
+    else git(worktree, 'config', '--worktree', 'core.excludesFile', beforeExclude);
+    rmSync(exclude, { force: true });
+    if (!hadExtension) {
+      git(worktree, 'config', '--unset', 'extensions.worktreeConfig');
+      if (!hadWorktreeConfig) rmSync(worktreeConfig, { force: true });
+    }
+  };
+}
+
 // Write the hooks into the checkout for the length of the run, then put back exactly what was
 // there. A checkout with no hooks file is left with none, so the run can still be dropped clean.
 export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { repoRoot?: string } = {}): () => void {
@@ -266,7 +311,9 @@ export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { r
   const before = existsSync(file) ? readFileSync(file) : null;
   mkdirSync(folder, { recursive: true });
   writeFileSync(file, `${JSON.stringify(cardHooks(repoRoot), null, 2)}\n`);
+  const restoreGit = hideHooksFromGit(worktree);
   return () => {
+    restoreGit();
     if (before) writeFileSync(file, before);
     else rmSync(file, { force: true });
     if (!hadFolder) rmSync(folder, { recursive: true, force: true });
