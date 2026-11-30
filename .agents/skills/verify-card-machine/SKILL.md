@@ -5,7 +5,7 @@ description: Launch, check, drive, prove, and bug bash Mission control (dashboar
 
 # Verify card-machine (Mission control)
 
-Read the [e2e skill](../e2e/SKILL.md) first (`npx e2e guide` prints it). This skill only says what is true of Mission control. The config is `e2e.config.ts` (target `web`, tests `tests/**/*.e2e.ts`, app command `node dashboard/tests/start-server.ts`).
+Read the e2e skill in `/home/ubuntu/home` first (`npx e2e guide` prints it). This skill only says what is true of Mission control. The config is `e2e.config.ts` (target `web`, tests `tests/**/*.e2e.ts`, app command `node dashboard/tests/start-server.ts`).
 
 Two lanes, and a change usually needs both:
 
@@ -37,7 +37,7 @@ npx e2e run tests/smoke.e2e.ts        # starts Mission control, prepares a runni
 
 ## Drive
 
-Live, over an `e2e mcp` server: `open_session`, then `observe`, the verbs, and `locate` before writing any locator (see [e2e mcp](../e2e/references/mcp.md)). Scripted: tests under `tests/`, using `screen` for accessible roles and names and `browser` for CSS properties or `prepare(...)` from `dashboard/tests/flow-fixture.ts`. Keep `e2e.config.ts` model-free (`--gateway none`).
+Live, over an `e2e mcp` server: `open_session`, then `observe`, the verbs, and `locate` before writing any locator (see e2e mcp notes in `/home/ubuntu/home`). Scripted: tests under `tests/`, using `screen` for accessible roles and names and `browser` for CSS properties or `prepare(...)` from `dashboard/tests/flow-fixture.ts`. Keep `e2e.config.ts` model-free (`--gateway none`).
 
 When driving a session in the scripted lane, move the record under the open page:
 

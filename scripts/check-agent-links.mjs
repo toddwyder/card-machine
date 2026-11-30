@@ -54,9 +54,6 @@ export function checkAgentLinks(root = process.cwd()) {
       const prose = line.replace(/\[[^\]]*\]\([^)]*\)/g, '').replace(/\b[\w+.-]+:\/\/\S+/g, '');
       for (const match of prose.matchAll(/(?<![\w:/\\])(?:\.?[\w@-]+\/)+[\w@.-]*/g)) {
         const destination = match[0].replace(/\.$/, '');
-        // A match inside an absolute path is only its tail; the whole path is outside the checkout.
-        const tokenStart = Math.max(line.lastIndexOf(' ', match.index), line.lastIndexOf('`', match.index), line.lastIndexOf('(', match.index));
-        if (line.slice(tokenStart + 1, match.index + match[0].length).startsWith('/')) continue;
         if (destination.startsWith('node_modules/') || line.slice(match.index + match[0].length).startsWith('<')) continue;
         const isEntryPoint = entryPoints.includes(file);
         const isRepositoryPath = /^(?:\.agents|\.claude)\/skills\/.+\/SKILL\.md$/.test(destination);
@@ -68,8 +65,6 @@ export function checkAgentLinks(root = process.cwd()) {
       }
       for (const { destination, bases } of references) {
         if (/^[\w+.-]+:/.test(destination)) continue;
-        // Absolute paths point outside the checkout (for example a skill in /home/ubuntu/home).
-        if (destination.startsWith('/')) continue;
         const [path, fragment] = destination.split('#');
         const targets = path
           ? [...new Set(bases.map(base => resolve(base, decodeURIComponent(path))))]
