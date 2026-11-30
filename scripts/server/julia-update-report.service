@@ -6,7 +6,10 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=ubuntu
-WorkingDirectory=/home/ubuntu/julia-dashboard
-ExecStart=/usr/bin/node scripts/julia-agents.mjs -- node scripts/update-report.mjs
+WorkingDirectory=/home/ubuntu/card-machine
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/node scripts/julia-agents.mjs -- /usr/local/bin/node scripts/run-update-report.ts
+TimeoutStartSec=30min
 StandardOutput=journal
 StandardError=journal
