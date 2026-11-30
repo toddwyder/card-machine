@@ -27,13 +27,11 @@ function cleanSnapshot(overrides = {}) {
       { pid: 103, rssKb: 7000, cmd: 'sshd: ubuntu@notty', serviceUnit: null },
     ],
     checkouts: [
-      { path: '/home/ubuntu/julia-flow-repo', diskMb: 40 },
-      { path: '/home/ubuntu/julia-dashboard', diskMb: 1800 },
-      { path: '/home/ubuntu/julia-mastra', diskMb: 2450 },
+      { path: '/home/ubuntu/card-machine', diskMb: 5000 },
+      { path: '/home/ubuntu/julia-next', diskMb: 2450 },
+      { path: '/home/ubuntu/home', diskMb: 20 },
     ],
-    worktrees: [
-      { path: '/home/ubuntu/julia-dashboard', diskMb: 1800 },
-    ],
+    worktrees: [],
     scratchEntries: [
       { name: 'cards', path: '/home/ubuntu/.local/state/julia-scratch/cards', diskMb: 0 },
       { name: 'com.agilebits.op.1000', path: '/home/ubuntu/.local/state/julia-scratch/com.agilebits.op.1000', diskMb: 0 },
