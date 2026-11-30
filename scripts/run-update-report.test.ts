@@ -6,9 +6,9 @@ import { runAllUpdateReports, tokenForRepo } from './run-update-report.ts';
 const APP_TOKEN = 'app-token';
 const GH_TOKEN = 'gh-token';
 
-test('the app token covers the repositories Julia Runner is installed on, and home uses gh', () => {
+test('only julia-next reports as the Julia Runner app; home and card-machine report as Todd', () => {
   assert.equal(tokenForRepo('julia-next', APP_TOKEN, GH_TOKEN), APP_TOKEN);
-  assert.equal(tokenForRepo('card-machine', APP_TOKEN, GH_TOKEN), APP_TOKEN);
+  assert.equal(tokenForRepo('card-machine', APP_TOKEN, GH_TOKEN), GH_TOKEN);
   assert.equal(tokenForRepo('home', APP_TOKEN, GH_TOKEN), GH_TOKEN);
 });
 
@@ -37,7 +37,7 @@ test('every watched repository is asked for its update pull requests with the ri
   assert.deepEqual(seen.map(entry => entry.repo), ['home', 'card-machine', 'julia-next']);
   assert.deepEqual(seen.map(entry => entry.token), [
     `Bearer ${GH_TOKEN}`,
-    `Bearer ${APP_TOKEN}`,
+    `Bearer ${GH_TOKEN}`,
     `Bearer ${APP_TOKEN}`,
   ]);
 });

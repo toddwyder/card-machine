@@ -22,7 +22,9 @@ export const WATCHED_REPOS = ['home', 'card-machine', 'julia-next'];
 // Julia Runner, the GitHub App that writes the reports, is installed on these repositories only.
 // Home belongs to Todd's personal account, where the app is not installed, so its reports are
 // written with his own signed-in gh token on this server.
-const APP_TOKEN_REPOS = new Set(['julia-next', 'card-machine']);
+// The Julia Runner app installation can comment on julia-next only; its card-machine installation
+// reads pull requests but cannot write issue comments (403), so those reports go out as Todd.
+const APP_TOKEN_REPOS = new Set(['julia-next']);
 
 export const LOOKBACK_HOURS = 24;
 
