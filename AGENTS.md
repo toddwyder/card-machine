@@ -36,7 +36,7 @@ Mastra's storage retention prunes old trace rows at the end of every card.
 | Every branch except `main` has an open pull request to `main`. | `node scripts/check-branch-pr.mjs` audits GitHub branches and open pull requests in CI. |
 | The machine program list names every program that begins a card or carries a stage, and stays current. | `node scripts/machine-programs.ts --check` fails when a listed program's file changed, when a listed program is gone, or when the machine folder holds a program the list never names. CI runs it in the hygiene job, and the failure names the program and the `--write` command. |
 | Every code file is reached from a live entry point: Start, mission control, a server service or timer, or CI. | `npm run guard:reach` runs dependency-cruiser over the whole repository and names any file no live entry point reaches. `machine/guards/guard.test.ts` plants an unreached file and fails if the rule stops catching it. |
-| Every workflow `uses:` reference is pinned to a full commit SHA, no workflow sets a literal `node-version`. | `scripts/renovate-config.test.mjs` runs with the local package tests and plants one violation per rule to prove each check catches it. |
+| Every workflow `uses:` reference is pinned to a full commit SHA, no workflow sets a literal `node-version`. | `scripts/renovate-config.test.ts` runs with the local package tests and plants one violation per rule to prove each check catches it. |
 
 <!-- BEGIN:nextjs-agent-rules -->
 

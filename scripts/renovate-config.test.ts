@@ -11,7 +11,7 @@ const workflowFiles = readdirSync(workflowsDir)
 
 const PINNED_ACTION_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$/;
 
-function assertPinnedActions(workflowText, workflowName) {
+function assertPinnedActions(workflowText: string, workflowName: string) {
   const usesLines = [...workflowText.matchAll(/^\s*(?:-\s*)?uses:\s*(.+)$/gm)];
   assert.ok(usesLines.length > 0, `${workflowName} should contain at least one uses: reference`);
   for (const [, target] of usesLines) {
@@ -23,7 +23,7 @@ function assertPinnedActions(workflowText, workflowName) {
   }
 }
 
-function assertUsesNvmrc(workflowText, workflowName) {
+function assertUsesNvmrc(workflowText: string, workflowName: string) {
   assert.doesNotMatch(
     workflowText,
     /^\s*node-version\s*:/m,
