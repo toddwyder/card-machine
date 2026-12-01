@@ -14,8 +14,8 @@ and [agent](https://docs.graphify.com/cookbooks/make-agents-use-the-graph) pages
 
 | Graph | File | Source |
 | --- | --- | --- |
-| Julia and pstack | `graphify-out/graph.json` | Code and Markdown under the repository root |
-| Mastra | `graphify-out/mastra/graph.json` | `node_modules/@mastra/*/dist/docs` for the installed package versions |
+| Julia and pstack | `graphify-out/graph.json` (generated in the checkout, not committed) | Code and Markdown under the repository root |
+| Mastra | `graphify-out/mastra/graph.json` (committed) | `node_modules/@mastra/*/dist/docs` for the installed package versions |
 
 Code is parsed by tree-sitter and costs no model tokens. Markdown is extracted
 semantically, so the Markdown corpora are the only token cost.
@@ -23,8 +23,15 @@ semantically, so the Markdown corpora are the only token cost.
 `.graphifyignore` keeps historical records, throwaway fixtures, duplicate skill
 catalogs, and images out of the graph. Graphify reads `.gitignore` first, so
 `.artifacts/`, `.commandcode/`, `.mastra/`, and `node_modules/` are already out.
-`node scripts/check-graph-sources.mjs` fails CI if `graphify-out/graph.json`
-references any path the repository does not carry.
+
+The repository graph is a build artifact and stays out of git. Graphify's hooks
+rebuild it in a detached process after every commit, checkout, merge and rebase,
+so a committed copy always arrived one git operation late: the commit did not
+carry it, and the checkout showed it as a change after the commit and after
+every pull. It is generated in each checkout instead, and `.gitignore` keeps it
+with the caches, reports, and per-package intermediate graphs. The Mastra graph
+is committed because rebuilding it costs a semantic pass over the installed
+docs; no hook touches it.
 
 ## Build
 
@@ -87,6 +94,11 @@ git ignores `.git/hooks` when that setting is present. The hooks rebuild the cod
 graph after commits, checkouts, merges, and rebases with no model calls. Graphify
 rewrites the graph in the background, so a query right after a commit can
 briefly see the previous graph.
+
+The repository graph is not committed, so a fresh clone and each card worktree
+start without one. Build it with `graphify update .` — code only, no model
+calls, about ten seconds cold on this repository. The hooks skip linked
+worktrees, so a worktree needs its own run.
 
 Markdown changes need the extract command above. Graphify's own docs state that
 `update` and the hooks re-extract code only; there is no automatic trigger for

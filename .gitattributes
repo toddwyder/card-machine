@@ -7,5 +7,4 @@
 # Files installed onto the Linux server must never gain a CR: a CR after
 # `#!/bin/sh` breaks the script, and sudo rejects a rule that carries one.
 *.sh text eol=lf
-graphify-out/graph.json merge=graphify linguist-generated=true -diff
 graphify-out/mastra/graph.json merge=graphify linguist-generated=true -diff

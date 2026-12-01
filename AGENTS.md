@@ -10,8 +10,8 @@ Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file hol
 
 ## Graphify
 This repository has two knowledge graphs built with [Graphify](https://docs.graphify.com).
-- Julia code, Julia docs and this repo's own skills are in `graphify-out/graph.json`. Ask it with `graphify query "<question>"` before grepping or reading files.
-- The Mastra documentation installed here is in `graphify-out/mastra/graph.json`. Ask it with `graphify query "<question>" --graph graphify-out/mastra/graph.json`.
+- Julia code, Julia docs and this repo's own skills are in `graphify-out/graph.json`, generated in each checkout and never committed. Ask it with `graphify query "<question>"` before grepping or reading files. When the file is missing — a fresh clone, or a card's worktree — build it with `graphify update .` (code only, no model calls, seconds).
+- The Mastra documentation installed here is in `graphify-out/mastra/graph.json`, committed because rebuilding it costs a semantic pass over every installed package's docs. Ask it with `graphify query "<question>" --graph graphify-out/mastra/graph.json`.
 - For one symbol, use `graphify explain "<symbol>"`. For what depends on it, use `graphify affected "<symbol>"`.
 - Code rebuilds after each commit through the installed git hooks. Markdown changes and Mastra upgrades need the commands in [docs/agents/graphify.md](docs/agents/graphify.md).
 
@@ -30,7 +30,6 @@ Mastra's storage retention prunes old trace rows at the end of every card.
 | Current agent-read files point only at paths that exist. | `node scripts/check-agent-links.mjs` checks the entry points and this repo's skills. |
 | The ADR folder stays retired; no document may be added to `docs/adr`. | `node scripts/check-no-adr-folder.mjs` runs in the `repository-hygiene` CI job. `scripts/check-no-adr-folder.test.mjs` plants a document in `docs/adr` and fails if the check stops catching it. |
 | Agent-facing docs name kinds of model only (free or paid), never specific models. | `node scripts/check-doc-models.mjs` runs in the `repository-hygiene` CI job. `scripts/check-doc-models.test.mjs` plants a specific model name in an agent-facing doc and fails if the check stops catching it. |
-| The committed knowledge graph answers only from paths the repository carries or installed packages. | `node scripts/check-graph-sources.mjs` runs in the `repository-hygiene` CI job. `scripts/check-graph-sources.test.mjs` plants an outside-repo source in the graph and fails if the check stops catching it. |
 | Every code file a pull request adds or changes is TypeScript. | `npm run check:language` runs in the `web` CI job and in `npm run check:before-push`. |
 | The JSX the root type check compiles has React's types in the root install. | `node scripts/check-root-jsx-types.ts` runs in the `repository-hygiene` CI job and in `npm run check:before-push`; `scripts/check-root-jsx-types.test.ts` plants a JSX file in the root program without the types and fails if the check stops catching it. |
 | Every branch except `main` has an open pull request to `main`. | `node scripts/check-branch-pr.mjs` audits GitHub branches and open pull requests in CI. |
