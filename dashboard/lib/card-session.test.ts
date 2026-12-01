@@ -60,7 +60,7 @@ test('a card runs outside the service that started it', () => {
   assert.ok(args.includes('--collect'));
   assert.ok(args.includes('--slice=card.slice'));
   // The keys the session needs, because `systemd-run --user` passes none of the caller's on.
-  assert.ok(args.includes(join(REPO_ROOT, 'scripts', 'julia-agents.mjs')));
+  assert.ok(args.includes(join(REPO_ROOT, 'scripts', 'julia-agents.ts')));
   assert.ok(args.includes(join(REPO_ROOT, 'machine', 'card-run.ts')));
   assert.deepEqual(args.slice(-2), ['--payload', '/tmp/payload.json']);
 });
@@ -175,7 +175,7 @@ test('Start refuses a launch target that is not there, and records why', async (
   const record = (await readCardSession({ dir }))!;
   assert.equal(record.status, 'stopped');
   assert.equal(record.failure!.check, 'Start the card session');
-  assert.match(record.failure!.detail!, /julia-agents\.mjs/);
+  assert.ok(record.failure!.detail!.includes('julia-agents.ts'));
   assert.match(record.failure!.detail!, /card-run\.ts/);
 });
 

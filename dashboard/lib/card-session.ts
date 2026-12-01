@@ -261,7 +261,7 @@ export function detachedCommand({ unit, payload, repo = REPO_ROOT }: { unit: str
       '--slice=card.slice',
       `--property=WorkingDirectory=${repo}`,
       process.execPath,
-      join(repo, 'scripts', 'julia-agents.mjs'),
+      join(repo, 'scripts', 'julia-agents.ts'),
       '--',
       process.execPath,
       join(repo, 'machine', 'card-run.ts'),

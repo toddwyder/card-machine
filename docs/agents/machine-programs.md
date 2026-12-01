@@ -10,7 +10,7 @@ of any size, not only a change to the sentence beside it.
 | Program | What it does | sha256 |
 | --- | --- | --- |
 | `scripts/julia-agents.ts` | Runs a machine command with the Julia keys it needs. | `fb430220dd6cbb021fbd4181356a01e925e2cab970dd36587f98b38ff7afc44a` |
-| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `f190d439e0914f9d32e7ead45e91a7bff9c072450d7caccb3022045787b89896` |
+| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `23a11cd08734e957fee29b09e340b324935b7eebfa0299294d69f92d337788d9` |
 | `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `01a4d75ee1279109aba4380ea2cd0af666574ec46a1b748f26d22d1c41ffedc2` |
 | `machine/github-app-identity.ts` | Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent. | `6627baedd76d372bf161f617f69115e70dd57698e770006087f37ba53229f865` |
 | `machine/record-a-step.ts` | The card run's step report: refuses an item that names no step of the playbook the run reports in, and writes the items that do name one into the run's record at the moment the session writes them. | `d086e99e793478a8bab223abb460125d500298cb381fd18f4d099f9e48e762a5` |
