@@ -129,7 +129,7 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
     "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
-    'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call; attempting a merge stops this session.',
+    'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call.',
     '',
     'Todd watches this card on the Run view, which shows the steps of the playbook you report and how long you have been on each.',
     "Write your declared playbook's steps as your to-do list, word for word, one item per step, and move the step you are on to in_progress.",
@@ -189,7 +189,7 @@ export function babysitOrder({
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules: when delegating, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
     reviewContext ? `Address this Shipping FAIL review finding before leaving the PR merge-ready:\n${reviewContext}` : '',
     'End when the PR is merge-ready (all checks green, review findings resolved), or report any merge conflict and the exact branch that needs a rebase.',
-    'Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call; attempting a merge stops this session.',
+    'Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call.',
   ].filter(Boolean).join('\n');
 }
 
@@ -233,7 +233,6 @@ export type StageRunnerInput = {
   attempt: number;
   model: string;
   subagentModel?: string;
-  allowMerge: boolean;
   requireHelper: boolean;
   prompt: string;
   prUrl?: string | null;
@@ -279,7 +278,6 @@ export async function runCardPipeline({
     attempt: 1,
     model: buildModel,
     subagentModel: buildModel,
-    allowMerge: false,
     requireHelper: false,
     prompt: order(card, homeRoot),
   });
@@ -316,7 +314,6 @@ export async function runCardPipeline({
       attempt,
       model: buildModel,
       subagentModel: buildModel,
-      allowMerge: false,
       requireHelper: false,
       prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
       prUrl,
@@ -358,7 +355,6 @@ export async function runCardPipeline({
       attempt,
       model: shippingModel,
       subagentModel: verifierModel,
-      allowMerge: true,
       requireHelper: true,
       prompt: shippingOrder({ card, prUrl, verifierModel, homeRoot }),
       prUrl,
@@ -588,21 +584,12 @@ const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern:
   },
 ];
 
-const MERGE_STOP_RULE = {
-  label: 'merging a pull request (landing belongs to Shipping)',
-  toolPattern: /^(?:merge_pull_request|gh_pr_merge|pr_merge)$/i,
-  textPattern: /\b(?:gh\s+pr\s+merge|origin\s+pr\s+merge)\b|\bgh\s+api\b[^\n]*\/pulls\/\d+\/merge\b|\bapi\.github\.com\/repos\/[^\s]+\/pulls\/\d+\/merge\b|\bgithub\.com\/[^\s]+\/pulls\/\d+\/merge\b/i,
-};
-
-export function stopListReason(toolName: string, args: unknown, { allowMerge = false }: { allowMerge?: boolean } = {}): string | null {
+export function stopListReason(toolName: string, args: unknown): string | null {
   const serialized = typeof args === 'string' ? args : JSON.stringify(args ?? {});
   for (const rule of STOP_LIST_RULES) {
     if (rule.toolPattern?.test(toolName) || rule.textPattern.test(serialized)) {
       return rule.label;
     }
-  }
-  if (!allowMerge && (MERGE_STOP_RULE.toolPattern.test(toolName) || MERGE_STOP_RULE.textPattern.test(serialized))) {
-    return MERGE_STOP_RULE.label;
   }
   return null;
 }
@@ -610,15 +597,13 @@ export function stopListReason(toolName: string, args: unknown, { allowMerge = f
 export function cardApprovalPolicy({
   onStop,
   basePolicy,
-  allowMerge = false,
 }: {
   onStop: (failure: Failure) => void;
   basePolicy: ResolutionPolicy;
-  allowMerge?: boolean;
 }): ResolutionPolicy {
   return {
     onToolApproval(event) {
-      const reason = stopListReason(event.toolName, event.args, { allowMerge });
+      const reason = stopListReason(event.toolName, event.args);
       if (reason) {
         onStop({
           check: `Stop-list action blocked: ${reason}`,
@@ -1097,7 +1082,7 @@ export async function main() {
             thinkingLevel: 'off',
             timeoutMs: settings.timeLimitMs,
             maxTurns: settings.maxTurns,
-            policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy, allowMerge: stageInput.allowMerge }),
+            policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy }),
             title: `${card.identifier} [${stageInput.stage}#${stageInput.attempt}] ${card.title}`,
             prompt: stageInput.prompt,
           });
@@ -1111,7 +1096,6 @@ export async function main() {
             worktreePath: worktree.path,
             settings,
             homeRoot: HOME_ROOT,
-            allowMerge: stageInput.allowMerge,
             requireHelper: stageInput.requireHelper,
             initialRecord: {
               ...record,
@@ -1197,7 +1181,6 @@ export async function executeCardRun({
   settings,
   homeRoot = HOME_ROOT,
   playbooksDir = PLAYBOOKS_DIR,
-  allowMerge = false,
   requireHelper = false,
   initialRecord,
   currentThreadId = () => initialRecord?.threadId ?? null,
@@ -1216,7 +1199,6 @@ export async function executeCardRun({
   settings: CardRunSettings;
   homeRoot?: string;
   playbooksDir?: string;
-  allowMerge?: boolean;
   requireHelper?: boolean;
   initialRecord?: RunRecord;
   currentThreadId?: () => string | null;
@@ -1294,7 +1276,7 @@ export async function executeCardRun({
         recordDeclaredPlaybook(extractDeclaredPlaybook(assistantText));
       }
       if (event?.type === 'tool_start') {
-        const reason = stopListReason(event.toolName, event.args, { allowMerge });
+        const reason = stopListReason(event.toolName, event.args);
         if (reason) {
           triggerLocalStop({
             check: `Stop-list action blocked: ${reason}`,
