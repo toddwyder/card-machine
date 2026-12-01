@@ -209,7 +209,7 @@ export function shippingOrder({
     'Playbook: shipping',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
-    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start the independent verifier through the \`subagent\` tool with agentType \`card-verifier\` (it runs on the shipping-verifier role model ${verifierModel}) and kickoff first line \`${kickoffLine}\`; only the \`card-verifier\` helper type carries the \`post_verdict_check\` tool, so no other helper can post the verdict.`,
     `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), post its verdict check run (${VERDICT_CHECK_NAME}) on the PR's current head SHA with its \`post_verdict_check\` tool, and post a short PASS, PASS+NOTES, or FAIL comment on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
@@ -532,10 +532,12 @@ export function hasValidHelperKickoff(task: unknown, homeRoot: string = HOME_ROO
   return firstLine === expectedHelperKickoffLine(homeRoot);
 }
 
-export function loadPotetoAgent(
-  homeRoot: string = HOME_ROOT,
-  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
-): AgentControllerSubagent {
+export const CARD_VERIFIER_SUBAGENT_ID = 'card-verifier';
+
+const CARD_VERIFIER_INSTRUCTIONS =
+  "You are this card's independent Shipping verifier, not a build helper. Only you carry the `post_verdict_check` tool: after you prove the change, post the card-verifier/verdict check run on the head SHA you verified, then a short PASS, PASS+NOTES, or FAIL comment on the pull request.";
+
+function readPotetoAgentDefinition(homeRoot: string): Required<Pick<AgentControllerSubagent, 'id' | 'description' | 'instructions'>> {
   const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
   const raw = readFileSync(file, 'utf8');
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -543,17 +545,28 @@ export function loadPotetoAgent(
     throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
   }
   const frontmatter = match[1];
-  const instructions = match[2].trim();
   const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
   const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
-  const id = nameMatch?.[1]?.trim() || 'poteto-agent';
-  const description = descMatch?.[1]?.trim() || 'Poteto subagent';
   return {
-    id,
-    name: id,
-    description,
-    instructions,
-    ...(verifierCredentials ? { tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) } } : {}),
+    id: nameMatch?.[1]?.trim() || 'poteto-agent',
+    description: descMatch?.[1]?.trim() || 'Poteto subagent',
+    instructions: match[2].trim(),
+  };
+}
+
+export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+  const { id, description, instructions } = readPotetoAgentDefinition(homeRoot);
+  return { id, name: id, description, instructions, maxSteps: 1000 };
+}
+
+export function loadCardVerifier(homeRoot: string, verifierCredentials: AppCredentials): AgentControllerSubagent {
+  const definition = readPotetoAgentDefinition(homeRoot);
+  return {
+    id: CARD_VERIFIER_SUBAGENT_ID,
+    name: CARD_VERIFIER_SUBAGENT_ID,
+    description: `${definition.description} The card's independent Shipping verifier, and the only helper that carries the post_verdict_check verdict tool.`,
+    instructions: `${definition.instructions}\n\n${CARD_VERIFIER_INSTRUCTIONS}`,
+    tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) },
     maxSteps: 1000,
   };
 }
@@ -562,7 +575,7 @@ export function cardSubagents(
   homeRoot: string = HOME_ROOT,
   { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
 ): AgentControllerSubagent[] {
-  return [loadPotetoAgent(homeRoot, { verifierCredentials })];
+  return [loadPotetoAgent(homeRoot), ...(verifierCredentials ? [loadCardVerifier(homeRoot, verifierCredentials)] : [])];
 }
 
 const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern: RegExp }> = [
