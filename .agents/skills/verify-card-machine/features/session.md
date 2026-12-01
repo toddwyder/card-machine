@@ -41,7 +41,7 @@ restart-window|web|skeptic|Starting at /control/, verify the Run view keeps show
 ## Gotchas
 
 - No script starts a card. A card begins only when Todd presses Start on a real Ready card in the browser (`AGENTS.md`); do not create synthetic scratch cards.
-- Start reaches real Linear and real `systemd-run`. Load keys with `node scripts/julia-agents.mjs -- <command>`; Linear uses a short-lived token, not a long-lived key.
+- Start reaches real Linear and real `systemd-run`. Load keys with `node scripts/julia-agents.ts -- <command>`; Linear uses a short-lived token, not a long-lived key.
 - `readCardSession()` treats a record with no `endedAt` and no heartbeat for 30s as `ended_unknown`. The fixture's heartbeats are static, so a scripted restart proof needs a stand-in rewriting `heartbeatAt` every 2s.
 - `npx next start` adds tens of seconds on cold start; start with `node node_modules/next/dist/bin/next start`.
 - A live session's trace runs to gigabytes; read it with filtered queries (`scripts/call-models.ts`) rather than loading all spans.

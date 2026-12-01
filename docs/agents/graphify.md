@@ -43,7 +43,7 @@ uv tool install "graphifyy[mcp,openai]"
 ```
 
 Both graphs use the Command Code endpoint already configured for the agents, so
-no new service is involved. `scripts/julia-agents.mjs` supplies the key. The
+no new service is involved. `scripts/julia-agents.ts` supplies the key. The
 flags below are the low-token path from Graphify's docs: the paid everyday-coding
 model from `dashboard/config/roles.json`, thinking off, and a small chunk budget,
 because this model truncates a large chunk and the retry re-sends it.
@@ -51,7 +51,7 @@ because this model truncates a large chunk and the retry re-sends it.
 ### Julia and pstack
 
 ```
-node scripts/julia-agents.mjs -- bash -lc '
+node scripts/julia-agents.ts -- bash -lc '
   export PATH="$HOME/.local/bin:$PATH"
   export OPENAI_BASE_URL=https://api.commandcode.ai/provider/v1
   export OPENAI_API_KEY="$COMMANDCODE_API_KEY"
@@ -69,7 +69,7 @@ Each installed package keeps its own version-matched docs, and Graphify skips a
 results with Graphify's `merge-graphs` command.
 
 ```
-node scripts/julia-agents.mjs -- bash -lc '
+node scripts/julia-agents.ts -- bash -lc '
   export PATH="$HOME/.local/bin:$PATH"
   export OPENAI_BASE_URL=https://api.commandcode.ai/provider/v1
   export OPENAI_API_KEY="$COMMANDCODE_API_KEY"
