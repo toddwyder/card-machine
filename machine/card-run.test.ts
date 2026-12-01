@@ -815,3 +815,36 @@ test('shippingOrder instructs the verifier to post card-verifier/verdict with po
   assert.match(prompt, /card-verifier\/verdict/);
   assert.match(prompt, /post_verdict_check/);
 });
+
+test('saving machine/card-run.ts and machine/card-run.test.ts from dd6e78a does not stop a run', async t => {
+  const fixture = JSON.parse(readFileSync(join(REPO_ROOT, 'machine/fixtures/stop-list-dd6e78a-writes.json'), 'utf8')) as {
+    calls: Array<{ path: string; toolName: string; args: { path: string; content: string } }>;
+  };
+
+  for (const [index, call] of fixture.calls.entries()) {
+    await t.test(`write_file of ${call.path}`, async st => {
+      const dir = mkdtempSync(join(scratchDir, `card-run-dd6e78a-write-${index}-`));
+      st.after(() => rmSync(dir, { recursive: true, force: true }));
+      const run = fakeRun(
+        [{ type: 'tool_start', toolCallId: `dd6e78a-${index}`, toolName: call.toolName, args: call.args }],
+        { status: 'completed', exitCode: 0 },
+      );
+      const record = await executeCardRun({
+        run,
+        dir,
+        card: { identifier: 'JUL-434', title: 'Remove remaining stop-list guards' },
+        startedAt: 1000,
+        go: { by: 'operator', via: 'Start', at: 1000 },
+        worktreePath: null,
+        settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+      });
+      assert.equal(
+        record.failure,
+        null,
+        `write_file of ${call.path} must not stop the run (got: ${record.failure?.check ?? 'none'})`,
+      );
+      assert.equal(run.aborted, false, `write_file of ${call.path} must not abort the run`);
+      assert.equal(record.status, 'finished', `write_file of ${call.path} must finish`);
+    });
+  }
+});
