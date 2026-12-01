@@ -16,7 +16,6 @@ const CHECKS: Check[] = [
   { name: 'The ADR folder stays retired', command: 'node', args: ['scripts/check-no-adr-folder.mjs'] },
   { name: 'Agent-facing docs name kinds of model only', command: 'node', args: ['scripts/check-doc-models.mjs'] },
   { name: 'Every role names the required model', command: 'node', args: ['scripts/check-role-models.ts'] },
-  { name: 'The knowledge graph answers only from tracked paths', command: 'node', args: ['scripts/check-graph-sources.mjs'] },
   { name: 'The machine program list is up to date', command: 'node', args: ['scripts/machine-programs.ts', '--check'] },
   { name: 'No reach into a Julia repository outside this one', command: 'node', args: ['scripts/check-no-julia-reach.ts'] },
   { name: 'Every code file this branch touches is TypeScript', command: 'npm', args: ['run', 'check:language'] },

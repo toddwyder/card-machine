@@ -35,10 +35,11 @@ ui-debug.log
 # TLA+ model checker downloaded by scripts/check-recipes-model.mjs
 formal/.tools/
 
-# Graphify output: commit the two graphs, not the caches, reports or the
-# per-package intermediate graphs.
+# Graphify output: commit the Mastra graph, nothing else. The repository graph is
+# rebuilt in the checkout by the installed hooks after every commit, and a
+# committed copy always arrived one git operation late: the commit did not carry
+# it, and the checkout showed it as a change after the commit and after each pull.
 graphify-out/*
-!graphify-out/graph.json
 !graphify-out/mastra/
 graphify-out/mastra/*
 !graphify-out/mastra/graph.json

@@ -69,8 +69,8 @@ Five facts about that update:
   running `next start` would serve mismatched chunks, so the next timer run does the work once the
   card ends.
 - It skips when the checkout holds a change outside `graphify-out/`, naming the paths in the
-  journal. The knowledge graph is rebuilt by the installed git hooks after every commit and is
-  restored with the move; anything else there is someone's work in progress. An untracked file
+  journal. The knowledge graph is generated in the checkout and is not tracked, so the move leaves
+  it alone; anything else there is someone's work in progress. An untracked file
   sitting where main adds one stops the move the same way, and names that file.
 - It installs dependencies with `npm ci --include=dev`. The unit runs with `NODE_ENV=production`
   for the build, and npm reads that as "omit dev" — but the dashboard cannot build without

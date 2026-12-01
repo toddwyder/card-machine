@@ -36,7 +36,6 @@ const CI = [
   '^scripts/check-doc-models\\.mjs$',
   '^scripts/check-root-jsx-types\\.ts$',
   '^scripts/check-role-models\\.ts$',
-  '^scripts/check-graph-sources\\.mjs$',
   '^scripts/machine-programs\\.ts$',
   '^scripts/check-no-julia-reach\\.ts$',
   '^scripts/check-branch-pr\\.mjs$',
