@@ -710,26 +710,42 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.equal(parseShippingOutcome('Verdict: FAIL'), 'fail');
 });
 
-test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
+test('only the card-verifier helper carries post_verdict_check', async () => {
   const { cardSubagents } = await import('./card-run.ts');
   const { tmpdir } = await import('node:os');
   const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
+  const carriesVerdictTool = (agent: { tools?: Record<string, unknown> }) => Boolean(agent.tools && 'post_verdict_check' in agent.tools);
   try {
     mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
     writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
+
     const buildSubagents = cardSubagents(home);
+    assert.deepEqual(buildSubagents.map(agent => agent.id), ['poteto-agent']);
     assert.equal(buildSubagents[0].tools, undefined);
 
     const shippingSubagents = cardSubagents(home, {
       verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
     });
-    assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+    assert.deepEqual(shippingSubagents.map(agent => agent.id).sort(), ['card-verifier', 'poteto-agent']);
+    const generic = shippingSubagents.filter(agent => agent.id === 'poteto-agent');
+    assert.equal(generic.length, 1);
+    assert.equal(generic[0].tools, undefined);
+    assert.deepEqual(shippingSubagents.filter(carriesVerdictTool).map(agent => agent.id), ['card-verifier']);
+
+    const verifier = shippingSubagents.find(agent => agent.id === 'card-verifier');
+    assert.equal(verifier?.name, 'card-verifier');
+    const description = typeof verifier?.description === 'string' ? verifier.description : '';
+    const instructions = typeof verifier?.instructions === 'string' ? verifier.instructions : '';
+    assert.match(description, /independent Shipping verifier/);
+    assert.match(description, /post_verdict_check/);
+    assert.match(instructions, /^Body$/m);
+    assert.match(instructions, /post_verdict_check/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
+test('shippingOrder starts the verifier as a card-verifier helper and names it the only one with the verdict tool', async () => {
   const { shippingOrder } = await import('./card-run.ts');
   const prompt = shippingOrder({
     card: { identifier: 'JUL-999', title: 'Test card' },
@@ -737,5 +753,6 @@ test('shippingOrder instructs the verifier to post card-verifier/verdict with po
     verifierModel: 'test/model',
   });
   assert.match(prompt, /card-verifier\/verdict/);
-  assert.match(prompt, /post_verdict_check/);
+  assert.match(prompt, /agentType `card-verifier`/);
+  assert.match(prompt, /only the `card-verifier` helper type carries the `post_verdict_check` tool/);
 });
