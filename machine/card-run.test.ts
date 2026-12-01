@@ -709,3 +709,33 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.equal(extractPrUrl('PR: https://github.com/toddwyder/card-machine/pull/84'), 'https://github.com/toddwyder/card-machine/pull/84');
   assert.equal(parseShippingOutcome('Verdict: FAIL'), 'fail');
 });
+
+test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
+  const { cardSubagents } = await import('./card-run.ts');
+  const { tmpdir } = await import('node:os');
+  const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
+  try {
+    mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
+    writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
+    const buildSubagents = cardSubagents(home);
+    assert.equal(buildSubagents[0].tools, undefined);
+
+    const shippingSubagents = cardSubagents(home, {
+      verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+    });
+    assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
+  const { shippingOrder } = await import('./card-run.ts');
+  const prompt = shippingOrder({
+    card: { identifier: 'JUL-999', title: 'Test card' },
+    prUrl: 'https://github.com/toddwyder/card-machine/pull/99',
+    verifierModel: 'test/model',
+  });
+  assert.match(prompt, /card-verifier\/verdict/);
+  assert.match(prompt, /post_verdict_check/);
+});
