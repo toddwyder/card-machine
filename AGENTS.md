@@ -10,7 +10,7 @@ Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file hol
 
 ## Graphify
 This repository has two knowledge graphs built with [Graphify](https://docs.graphify.com).
-- Julia code, Julia docs and this repo's own skills are in `graphify-out/graph.json`, generated in each checkout and never committed. Ask it with `graphify query "<question>"` before grepping or reading files. When the file is missing — a fresh clone, or a card's worktree — build it with `graphify update .` (code only, no model calls, seconds).
+- Julia code, Julia docs and this repo's own skills are in the repository graph, `graph.json` in `graphify-out/`, which is generated in each checkout and never committed. Ask it with `graphify query "<question>"` before grepping or reading files. When the file is missing — a fresh clone, or a card's worktree — build it with `graphify update .` (code only, no model calls, seconds).
 - The Mastra documentation installed here is in `graphify-out/mastra/graph.json`, committed because rebuilding it costs a semantic pass over every installed package's docs. Ask it with `graphify query "<question>" --graph graphify-out/mastra/graph.json`.
 - For one symbol, use `graphify explain "<symbol>"`. For what depends on it, use `graphify affected "<symbol>"`.
 - Code rebuilds after each commit through the installed git hooks. Markdown changes and Mastra upgrades need the commands in [docs/agents/graphify.md](docs/agents/graphify.md).
