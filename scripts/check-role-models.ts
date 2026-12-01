@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REQUIRED_MODEL = 'commandcode/deepseek/deepseek-v4.1-flash';
+export const SHIPPING_VERIFIER_MODEL = 'openai/gpt-6.1-sol';
 
 /**
  * Fails when any role in dashboard/config/roles.json, any model in
@@ -21,9 +22,10 @@ export function checkRoleModels(root = process.cwd()) {
         failures.push(`dashboard/config/roles.json: ${group.id}/${role.id} has no default model.`);
         continue;
       }
+      const expected = role.id === 'shipping-verifier' ? SHIPPING_VERIFIER_MODEL : REQUIRED_MODEL;
       for (const model of defaults) {
-        if (model !== REQUIRED_MODEL) {
-          failures.push(`dashboard/config/roles.json: ${group.id}/${role.id} (${role.name}) names "${model}", expected "${REQUIRED_MODEL}".`);
+        if (model !== expected) {
+          failures.push(`dashboard/config/roles.json: ${group.id}/${role.id} (${role.name}) names "${model}", expected "${expected}".`);
         }
       }
     }
