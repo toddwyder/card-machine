@@ -285,12 +285,14 @@ test('runMC itself enforces timeoutMs and maxTurns without a model call', async 
 });
 
 test('helpers use poteto-agent from home and record kickoff and return value', async t => {
-  const agents = cardSubagents(HOME_ROOT);
-  assert.deepEqual(agents.map(a => a.id), ['poteto-agent']);
-  assert.ok(agents[0].instructions);
-
   const dir = mkdtempSync(join(scratchDir, 'card-run-helpers-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, 'home');
+  write(home, '.agents/agents/poteto-agent.md', '---\nname: poteto-agent\ndescription: Poteto delegate\n---\nFollow poteto-mode.\n');
+  const agents = cardSubagents(home);
+  assert.deepEqual(agents.map(a => a.id), ['poteto-agent']);
+  assert.equal(agents[0].description, 'Poteto delegate');
+  assert.equal(agents[0].instructions, 'Follow poteto-mode.');
   const kickoff = `${expectedHelperKickoffLine(HOME_ROOT)}\nImplement the slice.`;
   assert.equal(hasValidHelperKickoff(kickoff, HOME_ROOT), true);
   assert.equal(hasValidHelperKickoff('Implement the slice without reading worker.md', HOME_ROOT), false);
