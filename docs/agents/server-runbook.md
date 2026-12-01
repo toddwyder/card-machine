@@ -132,7 +132,7 @@ nothing has touched for a week, and only while no card is running. The stock
 `systemd-tmpfiles-clean.timer` runs daily.
 User lingering is enabled, so user timers continue without a login. Inspect them with
 `systemctl --user list-timers --all` and inspect cleanup with
-`journalctl --user -u systemd-tmpfiles-clean.service`. `julia-disk-check.timer` runs daily but is off for now, and stays off until JUL-417's proof passes on a real card run; the unit file stays installed in `~/.config/systemd/user` and is re-enabled then.
+`journalctl --user -u systemd-tmpfiles-clean.service`. `julia-disk-check.timer` runs daily (unit file in `~/.config/systemd/user`).
 The disk check alerts Todd on JUL-276 only when the machine fails to recover alone (below 10 GB free disk, below 1024 MB available memory, or leftovers remain after cleanup) through the Julia controller account.
 Inspect its result with `journalctl --user -u julia-disk-check.service`.
 
