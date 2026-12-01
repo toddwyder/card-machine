@@ -11,6 +11,6 @@ of any size, not only a change to the sentence beside it.
 | --- | --- | --- |
 | `scripts/julia-agents.ts` | Runs a machine command with the Julia keys it needs. | `fb430220dd6cbb021fbd4181356a01e925e2cab970dd36587f98b38ff7afc44a` |
 | `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `a2a4dde1723300abb0fb472134e44feb3db73b31b19ef5c7e4bd64d524d6082f` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `f9358076991f5814e70d10a084284f4bb44c08b65f9a971fdd145d7c1d0933a9` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `3fa0d1926ead0fa3ca3f008dfb8e8ea2864f86c6dd799b44ad41261bdf1b5155` |
 | `machine/github-app-identity.ts` | Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent. | `6627baedd76d372bf161f617f69115e70dd57698e770006087f37ba53229f865` |
-| `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `a11b5b94898880427913072a097ab147f567569153cb2cb46f6da12fb8c9ff4a` |
+| `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `90d19a07f8fb0b5cf33bac0be1c778d99876cf7825545d4ad6741e71247fb336` |

@@ -1,4 +1,3 @@
 {
-  "timeLimitMs": 7200000,
-  "maxTurns": 200
+  "timeLimitMs": 7200000
 }

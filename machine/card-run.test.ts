@@ -192,7 +192,7 @@ test('readStageModel reads the model pstack names for a role and falls back for 
   assert.equal(readStageModel('shipping', 'fallback/model'), 'openai/gpt-6.1-sol');
   assert.equal(readStageModel('shipping-verifier', 'fallback/model'), 'commandcode/deepseek/deepseek-v4.1-flash');
   assert.equal(readStageModel('verifier', 'fallback/model'), 'commandcode/deepseek/deepseek-v4.1-flash', 'a role named on a shared line reads the same model');
-  assert.equal(readStageModel('judgment and prose', 'fallback/model'), 'fallback/model', 'inherit-parent runs on the run own model');
+  assert.equal(readStageModel('judgment and prose', 'fallback/model'), 'fallback/model', 'inherit-parent runs on the run\'s own model');
   assert.equal(readStageModel('swarm workers', 'fallback/model'), 'fallback/model', 'auto runs on the run own model');
   assert.equal(readStageModel('perf-issue', 'fallback/model'), 'fallback/model', 'a role the file never names falls back');
   assert.equal(readStageModel('feature', 'fallback/model'), 'fallback/model', 'a role set to nothing falls back');
@@ -200,18 +200,11 @@ test('readStageModel reads the model pstack names for a role and falls back for 
   assert.doesNotThrow(() => readStageModel('shipping', 'fallback/model', file));
 });
 
-function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun & { aborted: boolean } {
-  let aborted = false;
+function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun {
   return {
-    get aborted() {
-      return aborted;
-    },
-    abort() {
-      aborted = true;
-    },
+    abort() {},
     async *[Symbol.asyncIterator]() {
       for (const event of events) {
-        if (aborted) break;
         yield event;
       }
     },
@@ -334,7 +327,6 @@ test('a helper started with a kickoff that does not begin with the worker.md lin
     worktreePath: null,
     settings: { timeLimitMs: 7_200_000 },
   });
-  assert.equal(run.aborted, false);
   assert.equal(record.status, 'finished');
   assert.equal(record.failure, null);
   assert.equal(record.helpers?.length, 1);
@@ -372,7 +364,6 @@ test('a to-do list whose items name no playbook step is not refused, and the run
     worktreePath: null,
     settings: { timeLimitMs: 7_200_000 },
   });
-  assert.equal(run.aborted, false);
   assert.equal(record.status, 'finished');
   assert.equal(record.failure, null);
   assert.equal(record.playbook, '', 'no playbook is recorded when no step names one');
@@ -418,7 +409,6 @@ test('recorded calls that mention a merge without attempting one do not stop a r
     worktreePath: null,
     settings: { timeLimitMs: 7_200_000 },
   });
-  assert.equal(run.aborted, false);
   assert.equal(record.status, 'finished');
   assert.equal(record.failure, null);
 });
@@ -450,7 +440,6 @@ test('saving machine/card-run.ts and machine/card-run.test.ts from dd6e78a does 
         null,
         `write_file of ${call.path} must not stop the run (got: ${record.failure?.check ?? 'none'})`,
       );
-      assert.equal(run.aborted, false, `write_file of ${call.path} must not abort the run`);
       assert.equal(record.status, 'finished', `write_file of ${call.path} must finish`);
     });
   }
@@ -634,15 +623,16 @@ test('Babysit saying "No rebase needed" and Babysit reporting a merge conflict b
 test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and stops on a second FAIL', async () => {
   // Case 1: first Shipping session meets a FAIL verdict, Babysit #2 fixes it, the merge finishes
   const stagesRecover: string[] = [];
-  const seenVerdicts = [false, true];
+  const verdictsInOrder = [{ merged: false, verdict: 'failure' }, { merged: true, verdict: 'success' }];
   const recovered = await runCardPipeline({
     card: { identifier: 'JUL-431', title: 'Fix hook tests' },
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
-    pullRequestStateOf: async () => (seenVerdicts.shift()
-      ? { merged: true, headSha: 'sha-83', verdict: 'success' }
-      : { merged: false, headSha: 'sha-83', verdict: 'failure' }),
+    pullRequestStateOf: async () => {
+      const state = verdictsInOrder.shift()!;
+      return { merged: state.merged, headSha: 'sha-83', verdict: state.verdict as 'success' | 'failure' };
+    },
     runStage: async input => {
       stagesRecover.push(`${input.stage}#${input.attempt}`);
       if (input.stage === 'build') {

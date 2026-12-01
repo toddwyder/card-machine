@@ -375,7 +375,7 @@ export async function runCardPipeline({
           prUrl,
         };
       }
-      reviewContext = `The verifier posted a FAIL verdict on ${prUrl}. Read its findings in its comment there and fix them before leaving the pull request merge-ready.`;
+      reviewContext = `The verifier posted a FAIL verdict on ${prUrl}; its findings are in its comment there.`;
       continue;
     }
     return {
@@ -439,12 +439,6 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
   return check || null;
 }
 
-/**
- * What the session is booted with. The skill is passed in whole, so the session follows pstack
- * from its first call to its last without being told to go and read anything. Every helper call
- * runs on `model`, the model the run itself runs on, so a delegated step cannot drift onto a
- * different account's model than the run it serves.
- */
 // Home is the one place shared skills live. A card run keeps working in its own checkout, but
 // pstack and every other skill home carries load from here, not from a copy in the checkout.
 export const HOME_ROOT = '/home/ubuntu/home';
@@ -500,12 +494,12 @@ export function cardSubagents(
 
 export function runStopFailure({
   resultStatus,
-  stopReason,
+  stopReason = null,
   settings,
   threadCheck,
 }: {
   resultStatus: string | undefined;
-  stopReason: Failure | null;
+  stopReason?: Failure | null;
   settings: CardRunSettings;
   threadCheck: string | null;
 }): Failure {
@@ -838,7 +832,6 @@ export async function main() {
           const { booted, runMC, autoApprovePolicy } = bootedSession;
           const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
           record.threadId = currentThreadId();
-          const stopReason: Failure | null = null;
           const run = runMC({
             controller: booted.controller,
             session: booted.session,
@@ -864,7 +857,6 @@ export async function main() {
               helpers: [],
             },
             currentThreadId,
-            getStopReason: () => stopReason,
             onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
           });
           const reply = stageRecord.lastReply ?? '';
@@ -937,10 +929,8 @@ export async function executeCardRun({
   go,
   worktreePath,
   settings,
-  playbooksDir = PLAYBOOKS_DIR,
   initialRecord,
   currentThreadId = () => initialRecord?.threadId ?? null,
-  getStopReason = () => null,
   onRecordUpdate,
   failedCheckFn = failedCheck,
   writeRecordFn = writeRecord,
@@ -952,10 +942,8 @@ export async function executeCardRun({
   go: unknown;
   worktreePath: string | null;
   settings: CardRunSettings;
-  playbooksDir?: string;
   initialRecord?: RunRecord;
   currentThreadId?: () => string | null;
-  getStopReason?: () => Failure | null;
   onRecordUpdate?: (record: RunRecord) => void;
   failedCheckFn?: (dir: string, threadId: unknown) => Promise<string | null>;
   writeRecordFn?: (dir: string, record: Record<string, unknown>) => Promise<void>;
@@ -994,14 +982,8 @@ export async function executeCardRun({
     await writeRecordFn(dir, record);
   };
 
-  const knownPlaybooks = existsSync(playbooksDir) ? readPlaybooks(playbooksDir) : [];
+  const knownPlaybooks = existsSync(PLAYBOOKS_DIR) ? readPlaybooks(PLAYBOOKS_DIR) : [];
   let assistantText = '';
-  // The playbook the session picked, as the Run view shows it. It is a label on the card's screen
-  // and never a thing the run checks itself against.
-  const recordDeclaredPlaybook = (candidate: string | null) => {
-    if (candidate && !record.playbook) record.playbook = candidate;
-  };
-
   let status = 'stopped';
   let resultStatus: string | undefined;
   try {
@@ -1020,9 +1002,10 @@ export async function executeCardRun({
             : typeof input.content === 'string'
               ? [{ content: input.content, status: input.status }]
               : null;
-          if (items && knownPlaybooks.length > 0) {
-            recordDeclaredPlaybook(playbookInPlay(items, knownPlaybooks));
-          }
+          // The playbook the session picked is a label on the card's screen, never a thing the run
+          // checks itself against.
+          const playbook = items && knownPlaybooks.length > 0 ? playbookInPlay(items, knownPlaybooks) : null;
+          if (playbook && !record.playbook) record.playbook = playbook;
         }
       }
       if (event?.type === 'subagent_start') {
@@ -1061,18 +1044,16 @@ export async function executeCardRun({
     resultStatus = result?.status;
     const finalReply = (typeof result?.text === 'string' && result.text.trim()) ? result.text : assistantText;
     record.lastReply = finalReply;
-    const stop = getStopReason();
-    status = !stop && (resultStatus === 'completed' || resultStatus === 'done') ? 'finished' : 'stopped';
+    status = resultStatus === 'completed' || resultStatus === 'done' ? 'finished' : 'stopped';
   } catch (error) {
     console.error('[card]', (error as Error)?.message ?? error);
   }
 
-  const stop = getStopReason();
-  const threadCheck = status === 'stopped' && !stop && resultStatus !== 'timeout'
+  const threadCheck = status === 'stopped' && resultStatus !== 'timeout'
     ? await failedCheckFn(dir, currentThreadId())
     : null;
   const failure = status === 'stopped'
-    ? runStopFailure({ resultStatus, stopReason: stop, settings, threadCheck })
+    ? runStopFailure({ resultStatus, settings, threadCheck })
     : null;
   record = {
     ...record,

@@ -1,7 +1,5 @@
 // GitHub's own record of where a pull request stands: whether it merged, and what the verifier's
-// verdict check run concluded on its head commit. A run decides Shipping's outcome from this and
-// never from the stage's reply: JUL-432 ended on its own sentence "No rebase needed", and a reply
-// claiming a merge GitHub never saw must not end a card either.
+// verdict check run concluded on its head commit.
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
