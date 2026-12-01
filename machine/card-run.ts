@@ -20,7 +20,7 @@ import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPa
 import { disagreementIn, PLAYBOOKS_DIR, playbookInPlay, readPlaybooks, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
-import type { MastraCodeConfig, MCRun, ResolutionPolicy } from '@mastra/code-sdk';
+import type { MastraCodeConfig, MCRun } from '@mastra/code-sdk';
 import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace';
 import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
 import { loadSettings, resolveLspSetting } from '@mastra/code-sdk/onboarding/settings';
@@ -562,63 +562,6 @@ export function cardSubagents(
   return [loadPotetoAgent(homeRoot, { verifierCredentials })];
 }
 
-const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern: RegExp }> = [
-  {
-    label: 'a deploy',
-    toolPattern: /^(?:deploy|vercel_deploy|firebase_deploy)$/i,
-    textPattern: /\b(?:vercel\s+(?:deploy|--prod)|firebase\s+deploy|wrangler\s+deploy|fly(?:ctl)?\s+deploy|npm\s+publish|gh\s+release\s+create)\b/i,
-  },
-  {
-    label: 'deleting data',
-    toolPattern: /^(?:delete_data|firestore_delete|drop_table)$/i,
-    textPattern: /\b(?:firebase\s+firestore:delete|firestore:delete|drop\s+(?:table|database)|truncate\s+table|delete\s+from|gsutil\s+rm|aws\s+s3\s+rm)\b|\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/(?:var\/lib|home\/ubuntu\/(?:home|julia-next|card-machine|Moneypenny)|etc|\s|$)/i,
-  },
-  {
-    label: 'a force-push to a shared branch',
-    textPattern: /\bgit\s+push\b[^\n]*\s(?:--force|-f|--force-with-lease)\b[^\n]*\b(?:main|master|production|HEAD:main|HEAD:master)\b|\bgit\s+push\b[^\n]*\b(?:main|master|production)\b[^\n]*\s(?:--force|-f|--force-with-lease)\b/i,
-  },
-  {
-    label: 'a message to someone outside the run',
-    toolPattern: /^(?:send_email|send_sms|send_slack|post_slack|send_discord)$/i,
-    textPattern: /\b(?:sendmail|mutt|mailx)\b|https:\/\/(?:hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|api\.resend\.com|api\.sendgrid\.com|api\.twilio\.com)/i,
-  },
-];
-
-export function stopListReason(toolName: string, args: unknown): string | null {
-  const serialized = typeof args === 'string' ? args : JSON.stringify(args ?? {});
-  for (const rule of STOP_LIST_RULES) {
-    if (rule.toolPattern?.test(toolName) || rule.textPattern.test(serialized)) {
-      return rule.label;
-    }
-  }
-  return null;
-}
-
-export function cardApprovalPolicy({
-  onStop,
-  basePolicy,
-}: {
-  onStop: (failure: Failure) => void;
-  basePolicy: ResolutionPolicy;
-}): ResolutionPolicy {
-  return {
-    onToolApproval(event) {
-      const reason = stopListReason(event.toolName, event.args);
-      if (reason) {
-        onStop({
-          check: `Stop-list action blocked: ${reason}`,
-          detail: `Tool "${event.toolName}" attempted ${reason}.`,
-        });
-        return 'deny';
-      }
-      return 'approve';
-    },
-    onSuspension(event) {
-      return basePolicy.onSuspension(event);
-    },
-  };
-}
-
 export function runStopFailure({
   resultStatus,
   stopReason,
@@ -1082,7 +1025,7 @@ export async function main() {
             thinkingLevel: 'off',
             timeoutMs: settings.timeLimitMs,
             maxTurns: settings.maxTurns,
-            policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy }),
+            policy: autoApprovePolicy,
             title: `${card.identifier} [${stageInput.stage}#${stageInput.attempt}] ${card.title}`,
             prompt: stageInput.prompt,
           });
@@ -1276,13 +1219,6 @@ export async function executeCardRun({
         recordDeclaredPlaybook(extractDeclaredPlaybook(assistantText));
       }
       if (event?.type === 'tool_start') {
-        const reason = stopListReason(event.toolName, event.args);
-        if (reason) {
-          triggerLocalStop({
-            check: `Stop-list action blocked: ${reason}`,
-            detail: `Tool "${event.toolName}" attempted ${reason}.`,
-          });
-        }
         if ((event.toolName === 'task_write' || event.toolName === 'task_update') && event.args && typeof event.args === 'object') {
           const input = event.args as { tasks?: Array<{ content?: unknown; status?: unknown }>; content?: unknown; status?: unknown };
           const items = Array.isArray(input.tasks)
