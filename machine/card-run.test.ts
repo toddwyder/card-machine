@@ -156,8 +156,16 @@ import {
   HELPERS_FILE,
   DISALLOWED_PLAYBOOKS,
   extractDeclaredPlaybook,
+  babysitOrder,
+  detectBabysitConflict,
+  extractPrUrl,
+  harnessDocPath,
   HOME_ROOT,
   order,
+  parseShippingOutcome,
+  readRoleModel,
+  runCardPipeline,
+  shippingOrder,
   PLAYBOOK,
   playbooksRequiringHelper,
   readCardRunSettings,
@@ -532,4 +540,146 @@ test('gh pr merge and GitHub merge API calls are blocked in build/Babysit and al
   assert.equal(run.aborted, true);
   assert.equal(record.status, 'stopped');
   assert.match(record.failure?.check ?? '', /Stop-list action blocked: merging a pull request/);
+});
+
+
+test('order, babysitOrder, and shippingOrder point at home docs/harness/mastra-code.md and roles.json defines shipping-verifier as Sol', () => {
+  const card = { identifier: 'JUL-431', title: 'Hook tests fail in worktree', description: 'Fix hook tests.' };
+  const prUrl = 'https://github.com/toddwyder/card-machine/pull/99';
+  const harness = harnessDocPath(HOME_ROOT);
+  assert.equal(harness, '/home/ubuntu/home/docs/harness/mastra-code.md');
+
+  const shippingModel = readRoleModel('shipping', REPO_ROOT);
+  const verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);
+  assert.equal(shippingModel, 'commandcode/deepseek/deepseek-v4.1-flash');
+  assert.equal(verifierModel, 'openai/gpt-6.1-sol');
+
+  assert.match(order(card, HOME_ROOT), /docs\/harness\/mastra-code\.md/);
+  const bText = babysitOrder({ card, prUrl, homeRoot: HOME_ROOT });
+  assert.match(bText, /playbooks\/babysit\.md/);
+  assert.match(bText, /drive/);
+  assert.match(bText, /docs\/harness\/mastra-code\.md/);
+  assert.match(bText, /Landing belongs to Shipping/);
+
+  const sText = shippingOrder({ card, prUrl, verifierModel, homeRoot: HOME_ROOT });
+  assert.match(sText, /playbooks\/shipping\.md/);
+  assert.match(sText, /docs\/harness\/mastra-code\.md/);
+  assert.match(sText, /openai\/gpt-6\.1-sol/);
+  assert.match(sText, /worker\.md before anything else\./);
+  assert.match(sText, /PASS, PASS\+NOTES, or FAIL/);
+});
+
+test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records every session', async () => {
+  const seen: Array<{ stage: string; attempt: number; model: string; subagentModel?: string; allowMerge: boolean; requireHelper: boolean }> = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
+    shippingModel: 'commandcode/deepseek/deepseek-v4.1-flash',
+    verifierModel: 'openai/gpt-6.1-sol',
+    runStage: async input => {
+      seen.push({
+        stage: input.stage,
+        attempt: input.attempt,
+        model: input.model,
+        subagentModel: input.subagentModel,
+        allowMerge: input.allowMerge,
+        requireHelper: input.requireHelper,
+      });
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/81', startedAt: 10, endedAt: 20, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return { status: 'finished', reply: 'CI green and PR #81 is merge-ready.', startedAt: 30, endedAt: 40, failure: null };
+      }
+      return { status: 'finished', reply: 'Verifier posted PASS. Merged PR #81 (state: MERGED, baseRefName: main).', startedAt: 50, endedAt: 60, failure: null };
+    },
+  });
+
+  assert.equal(result.status, 'finished');
+  assert.equal(result.failure, null);
+  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/81');
+  assert.deepEqual(seen, [
+    { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', allowMerge: false, requireHelper: false },
+    { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', allowMerge: false, requireHelper: false },
+    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'openai/gpt-6.1-sol', allowMerge: true, requireHelper: true },
+  ]);
+  assert.equal(result.sessions.length, 3);
+  assert.equal(result.sessions[2].verifierModel, 'openai/gpt-6.1-sol');
+  assert.equal(result.sessions[2].outcome, 'merged');
+});
+
+test('runCardPipeline stops when Babysit reports a merge conflict and never starts Shipping', async () => {
+  const stages: string[] = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    runStage: async input => {
+      stages.push(input.stage);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/82', startedAt: 1, endedAt: 2, failure: null };
+      }
+      return { status: 'finished', reply: 'Merge conflict on branch fix/jul-431; needs rebase onto main.', startedAt: 3, endedAt: 4, failure: null };
+    },
+  });
+
+  assert.equal(detectBabysitConflict('Merge conflict on branch fix/jul-431'), true);
+  assert.deepEqual(stages, ['build', 'babysit']);
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.failure?.check, 'Babysit reported a merge conflict');
+  assert.match(result.failure?.detail ?? '', /fix\/jul-431/);
+});
+
+test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and stops on a second FAIL', async () => {
+  // Case 1: First Shipping FAIL -> Babysit #2 fixes -> Second Shipping PASS -> finished
+  const stagesRecover: string[] = [];
+  const recovered = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    runStage: async input => {
+      stagesRecover.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        if (input.attempt === 2) assert.match(input.prompt, /Verdict: FAIL/);
+        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
+      }
+      if (input.attempt === 1) {
+        return { status: 'finished', reply: 'Verdict: FAIL. Missing hook test in worktree.', startedAt: 5, endedAt: 6, failure: null };
+      }
+      return { status: 'finished', reply: 'Verifier posted PASS+NOTES. Landed and confirmed merged.', startedAt: 7, endedAt: 8, failure: null };
+    },
+  });
+  assert.deepEqual(stagesRecover, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
+  assert.equal(recovered.status, 'finished');
+  assert.equal(recovered.sessions.length, 5);
+
+  // Case 2: Second Shipping FAIL -> stops with Shipping's reply (Todd's rule)
+  const stagesTwice: string[] = [];
+  const stopped = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    runStage: async input => {
+      stagesTwice.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/84', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
+      }
+      return { status: 'finished', reply: `Verdict: FAIL on attempt ${input.attempt}: still broken.`, startedAt: 5, endedAt: 6, failure: null };
+    },
+  });
+  assert.deepEqual(stagesTwice, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.failure?.check, 'Shipping FAIL (second failure on card)');
+  assert.match(stopped.failure?.detail ?? '', /Verdict: FAIL on attempt 2/);
+  assert.equal(extractPrUrl('PR: https://github.com/toddwyder/card-machine/pull/84'), 'https://github.com/toddwyder/card-machine/pull/84');
+  assert.equal(parseShippingOutcome('Verdict: FAIL'), 'fail');
 });

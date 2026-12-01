@@ -159,6 +159,12 @@
           "explanation": "The independent review of a pull request."
         },
         {
+          "id": "shipping-verifier",
+          "name": "Shipping verifier",
+          "default": "openai/gpt-6.1-sol",
+          "explanation": "The independent verifier Shipping starts to prove a pull request as a user would."
+        },
+        {
           "id": "remediation",
           "name": "Remediation",
           "default": "commandcode/deepseek/deepseek-v4.1-flash",

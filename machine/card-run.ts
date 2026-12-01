@@ -47,6 +47,20 @@ export type HelperRecord = {
   durationMs: number | null;
 };
 export type CardRunSettings = { timeLimitMs: number; maxTurns: number };
+export type StageName = 'build' | 'babysit' | 'shipping';
+export type StageSessionRecord = {
+  stage: StageName;
+  attempt: number;
+  model: string;
+  verifierModel?: string;
+  prUrl?: string | null;
+  startedAt: number;
+  endedAt: number;
+  status: string;
+  reply: string;
+  failure?: Failure | null;
+  outcome?: string;
+};
 type RunRecord = {
   card: string;
   title: string;
@@ -65,8 +79,10 @@ type RunRecord = {
   // the same sentence. A run carries on through it; it never changes the result.
   disagreement?: Disagreement | null;
   helpers?: HelperRecord[];
+  sessions?: StageSessionRecord[];
+  lastReply?: string;
 };
-type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string; homeRoot?: string };
+type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; subagentModel?: string; repo?: string; dir: string; homeRoot?: string };
 
 // A partial settings file is merged over the stock defaults. It carries only what the session
 // needs to behave: the built-in helpers, and a trace for each model call. The model every helper
@@ -102,11 +118,294 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
     "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
+    `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call; attempting a merge stops this session.',
     '',
     'Todd watches this card on the Run view, which shows the steps of the playbook you report and how long you have been on each.',
     "Write your declared playbook's steps as your to-do list, word for word, one item per step, and move the step you are on to in_progress.",
   ].filter(line => line !== '').join('\n');
+}
+
+
+export function harnessDocPath(homeRoot: string = HOME_ROOT): string {
+  return join(homeRoot, 'docs', 'harness', 'mastra-code.md');
+}
+
+export function readRoleModel(roleId: string, repoRoot: string = REPO_ROOT): string {
+  const file = join(repoRoot, 'dashboard', 'config', 'roles.json');
+  const data = JSON.parse(readFileSync(file, 'utf8')) as {
+    groups?: Array<{ roles?: Array<{ id?: string; default?: string | string[] }> }>;
+  };
+  for (const group of data.groups ?? []) {
+    for (const role of group.roles ?? []) {
+      if (role.id === roleId) {
+        const value = Array.isArray(role.default) ? role.default[0] : role.default;
+        if (typeof value === 'string' && value.trim()) return value.trim();
+      }
+    }
+  }
+  throw new Error(`Role "${roleId}" not found in ${file}`);
+}
+
+export function extractPrUrl(text: string, actions: readonly unknown[] = []): string | null {
+  const prRe = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/g;
+  const fromText = text.match(prRe);
+  if (fromText?.length) return fromText[fromText.length - 1];
+  for (let i = actions.length - 1; i >= 0; i -= 1) {
+    const serialized = JSON.stringify(actions[i] ?? '');
+    const hit = serialized.match(prRe);
+    if (hit?.length) return hit[hit.length - 1];
+  }
+  return null;
+}
+
+export function babysitOrder({
+  card,
+  prUrl,
+  reviewContext,
+  homeRoot = HOME_ROOT,
+}: {
+  card: Card;
+  prUrl: string;
+  reviewContext?: string;
+  homeRoot?: string;
+}): string {
+  const kickoffLine = expectedHelperKickoffLine(homeRoot);
+  return [
+    `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'babysit.md')} in \`drive\` mode on ${prUrl} for ${card.identifier}: ${card.title}.`,
+    'Playbook: babysit',
+    `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine (including running watcher commands as one shell command instead of /loop).`,
+    'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules: when delegating, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
+    reviewContext ? `Address this Shipping FAIL review finding before leaving the PR merge-ready:\n${reviewContext}` : '',
+    'End when the PR is merge-ready (all checks green, review findings resolved), or report any merge conflict and the exact branch that needs a rebase.',
+    'Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call; attempting a merge stops this session.',
+  ].filter(Boolean).join('\n');
+}
+
+export function shippingOrder({
+  card,
+  prUrl,
+  verifierModel,
+  homeRoot = HOME_ROOT,
+}: {
+  card: Card;
+  prUrl: string;
+  verifierModel: string;
+  homeRoot?: string;
+}): string {
+  const kickoffLine = expectedHelperKickoffLine(homeRoot);
+  return [
+    `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'shipping.md')} as written on ${prUrl} for ${card.identifier}: ${card.title}.`,
+    'Playbook: shipping',
+    `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
+    'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
+    `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), and post PASS, PASS+NOTES, or FAIL on the PR.`,
+    'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
+    'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
+  ].join('\n');
+}
+
+export function detectBabysitConflict(reply: string): boolean {
+  return /\b(?:merge conflict|conflicts?\s+(?:with|on|in)|needs?\s+(?:a\s+)?rebase|rebase\s+(?:needed|required)|cannot\s+be\s+merged\s+due\s+to\s+conflict)\b/i.test(reply);
+}
+
+export function parseShippingOutcome(reply: string): 'merged' | 'fail' | 'unknown' {
+  if (/\bverdict\s*:\s*fail\b/i.test(reply) || (/\bFAIL\b/.test(reply) && !/\b(?:PASS|PASS\+NOTES)\b/.test(reply))) {
+    return 'fail';
+  }
+  if (/\b(?:PASS\+NOTES|PASS)\b/.test(reply) && /\b(?:merged|landed|mergedAt|state["']?\s*[:=]\s*["']?MERGED)\b/i.test(reply)) {
+    return 'merged';
+  }
+  if (/\bFAIL\b/.test(reply)) return 'fail';
+  return 'unknown';
+}
+
+export type StageRunnerInput = {
+  stage: StageName;
+  attempt: number;
+  model: string;
+  subagentModel?: string;
+  allowMerge: boolean;
+  requireHelper: boolean;
+  prompt: string;
+  prUrl?: string | null;
+};
+
+export type StageRunnerResult = {
+  status: string;
+  reply: string;
+  startedAt: number;
+  endedAt: number;
+  failure: Failure | null;
+  prUrl?: string | null;
+};
+
+export async function runCardPipeline({
+  card,
+  buildModel,
+  shippingModel,
+  verifierModel,
+  homeRoot = HOME_ROOT,
+  runStage,
+  onSessionRecorded,
+}: {
+  card: Card;
+  buildModel: string;
+  shippingModel: string;
+  verifierModel: string;
+  homeRoot?: string;
+  runStage: (input: StageRunnerInput) => Promise<StageRunnerResult>;
+  onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
+}): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
+  const sessions: StageSessionRecord[] = [];
+  const pushSession = async (entry: StageSessionRecord) => {
+    sessions.push(entry);
+    await onSessionRecorded?.(entry);
+  };
+
+  // 1. Build stage
+  const build = await runStage({
+    stage: 'build',
+    attempt: 1,
+    model: buildModel,
+    subagentModel: buildModel,
+    allowMerge: false,
+    requireHelper: false,
+    prompt: order(card, homeRoot),
+  });
+  const prUrl = build.prUrl ?? extractPrUrl(build.reply);
+  await pushSession({
+    stage: 'build',
+    attempt: 1,
+    model: buildModel,
+    prUrl,
+    startedAt: build.startedAt,
+    endedAt: build.endedAt,
+    status: build.status,
+    reply: build.reply,
+    failure: build.failure,
+  });
+  if (build.status !== 'finished') {
+    return { status: 'stopped', failure: build.failure ?? { check: 'Build stage stopped' }, sessions, prUrl };
+  }
+  if (!prUrl) {
+    return {
+      status: 'stopped',
+      failure: { check: 'Build finished without opening a pull request', detail: build.reply },
+      sessions,
+      prUrl: null,
+    };
+  }
+
+  // 2. Babysit -> Shipping loop (at most one retry after a first Shipping FAIL; a second FAIL stops)
+  let reviewContext: string | undefined;
+  let shippingFails = 0;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const babysit = await runStage({
+      stage: 'babysit',
+      attempt,
+      model: buildModel,
+      subagentModel: buildModel,
+      allowMerge: false,
+      requireHelper: false,
+      prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
+      prUrl,
+    });
+    const conflict = detectBabysitConflict(babysit.reply);
+    await pushSession({
+      stage: 'babysit',
+      attempt,
+      model: buildModel,
+      prUrl,
+      startedAt: babysit.startedAt,
+      endedAt: babysit.endedAt,
+      status: conflict ? 'stopped' : babysit.status,
+      reply: babysit.reply,
+      failure: conflict ? { check: 'Babysit reported a merge conflict', detail: babysit.reply } : babysit.failure,
+      outcome: conflict ? 'conflict' : babysit.status === 'finished' ? 'merge-ready' : 'stopped',
+    });
+    if (conflict) {
+      return {
+        status: 'stopped',
+        failure: { check: 'Babysit reported a merge conflict', detail: babysit.reply },
+        sessions,
+        prUrl,
+      };
+    }
+    if (babysit.status !== 'finished') {
+      return {
+        status: 'stopped',
+        failure: babysit.failure ?? { check: 'Babysit stage stopped', detail: babysit.reply },
+        sessions,
+        prUrl,
+      };
+    }
+
+    const shipping = await runStage({
+      stage: 'shipping',
+      attempt,
+      model: shippingModel,
+      subagentModel: verifierModel,
+      allowMerge: true,
+      requireHelper: true,
+      prompt: shippingOrder({ card, prUrl, verifierModel, homeRoot }),
+      prUrl,
+    });
+    const outcome = shipping.status === 'finished' ? parseShippingOutcome(shipping.reply) : 'stopped';
+    await pushSession({
+      stage: 'shipping',
+      attempt,
+      model: shippingModel,
+      verifierModel,
+      prUrl,
+      startedAt: shipping.startedAt,
+      endedAt: shipping.endedAt,
+      status: shipping.status,
+      reply: shipping.reply,
+      failure: shipping.failure,
+      outcome,
+    });
+
+    if (shipping.status !== 'finished') {
+      return {
+        status: 'stopped',
+        failure: shipping.failure ?? { check: 'Shipping stage stopped', detail: shipping.reply },
+        sessions,
+        prUrl,
+      };
+    }
+    if (outcome === 'merged') {
+      return { status: 'finished', failure: null, sessions, prUrl };
+    }
+    if (outcome === 'fail') {
+      shippingFails += 1;
+      if (shippingFails >= 2) {
+        return {
+          status: 'stopped',
+          failure: { check: 'Shipping FAIL (second failure on card)', detail: shipping.reply },
+          sessions,
+          prUrl,
+        };
+      }
+      reviewContext = shipping.reply;
+      continue;
+    }
+    return {
+      status: 'stopped',
+      failure: { check: 'Shipping ended without a confirmed merge or FAIL verdict', detail: shipping.reply },
+      sessions,
+      prUrl,
+    };
+  }
+
+  return {
+    status: 'stopped',
+    failure: { check: 'Shipping FAIL (second failure on card)' },
+    sessions,
+    prUrl,
+  };
 }
 
 // The run works in a checkout of its own, so mission control's checkout stays on main and clean
@@ -517,14 +816,14 @@ export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { r
   };
 }
 
-export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT }: SessionOptions): MastraCodeConfig {
+export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT }: SessionOptions): MastraCodeConfig {
   let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
     cwd: repo,
     homeDir: homeRoot,
     settingsPath,
     createInitialThread: true,
-    ...(model ? { initialState: { subagentModelId: model } } : {}),
+    ...((subagentModel ?? model) ? { initialState: { subagentModelId: subagentModel ?? model } } : {}),
     storage: { backend: 'libsql', url: `file:${join(dir, STATE)}`, isRemote: false },
     subagents,
     disableBuiltinTools: ['ask_user', 'submit_plan'],
@@ -539,7 +838,7 @@ export function sessionConfig({ settingsPath, subagents, model, repo = REPO_ROOT
   };
 }
 
-export async function bootSession(dir: string, model: string, repo: string, homeRoot = HOME_ROOT) {
+export async function bootSession(dir: string, model: string, repo: string, homeRoot = HOME_ROOT, subagentModel?: string) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
   // The hooks read the playbook Start declared and write each accepted step report and each action
@@ -552,6 +851,7 @@ export async function bootSession(dir: string, model: string, repo: string, home
     settingsPath: settings,
     dir,
     model,
+    subagentModel,
     repo,
     homeRoot,
     subagents: cardSubagents(homeRoot),
@@ -601,7 +901,7 @@ export async function pruneRunTraces(dir: string, { maxBytes = TRACE_MAX_BYTES }
   return { found: true, bytesBefore, bytesAfter, dropped };
 }
 
-async function closeSession(booted: any, dir: string) {
+async function closeSession(booted: any, dir: string, { prune = true }: { prune?: boolean } = {}) {
   const { controller, storageMaintenance, observability } = booted;
   try { await controller.stopNotificationDispatch?.(); } catch {}
   try { await observability?.flush?.(); } catch {}
@@ -609,10 +909,12 @@ async function closeSession(booted: any, dir: string) {
   try { await observability?.shutdown?.(); } catch {}
   try { await storageMaintenance?.closeStorage?.(); } catch {}
   await new Promise(done => setTimeout(done, 1000));
-  try {
-    await pruneRunTraces(dir);
-  } catch (error) {
-    console.error('[card]', (error as Error)?.message ?? error);
+  if (prune) {
+    try {
+      await pruneRunTraces(dir);
+    } catch (error) {
+      console.error('[card]', (error as Error)?.message ?? error);
+    }
   }
 }
 
@@ -673,87 +975,128 @@ export async function main() {
   }, BEAT_MS);
   await writeRecord(dir, record);
 
-  let session: Awaited<ReturnType<typeof bootSession>>;
+  const settings = readCardRunSettings();
+  const shippingModel = readRoleModel('shipping', REPO_ROOT);
+  const verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);
   let restoreHooks: (() => void) | undefined;
+  record.sessions = [];
+
   try {
     restoreHooks = installCardHooks(worktree.path);
-    session = await bootSession(dir, model, worktree.path);
-  } catch (error) {
-    console.error('[card]', (error as Error)?.message ?? error);
-    restoreHooks?.();
-    clearInterval(beat);
-    const failure: Failure = { check: 'Boot the session for the card' };
-    record = { ...record, status: 'stopped', endedAt: Date.now(), failure };
-    await writeRecord(dir, record);
-    await commentStop(card, failure);
-    if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
-    process.exitCode = 1;
-    return;
-  }
-
-  const { booted, runMC, autoApprovePolicy } = session;
-  // The boot opens a first, empty thread; the run then works in a thread of its own. The record
-  // follows the session's current thread so the to-do list is read from the thread doing the work.
-  const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
-  record.threadId = currentThreadId();
-
-  const settings = readCardRunSettings();
-  let stopReason: Failure | null = null;
-  let runHandle: MCRun | null = null;
-  const triggerStop = (failure: Failure) => {
-    if (!stopReason) stopReason = failure;
-    runHandle?.abort();
-  };
-
-  const run = runMC({
-    controller: booted.controller,
-    session: booted.session,
-    model,
-    mode: 'build',
-    thinkingLevel: 'off',
-    timeoutMs: settings.timeLimitMs,
-    maxTurns: settings.maxTurns,
-    policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy }),
-    title: `${card.identifier} ${card.title}`,
-    prompt: order(card),
-  });
-  runHandle = run;
-
-  try {
-    await executeCardRun({
-      run,
-      dir,
+    const pipeline = await runCardPipeline({
       card,
-      startedAt,
-      go,
-      worktreePath: worktree.path,
-      settings,
+      buildModel: model,
+      shippingModel,
+      verifierModel,
       homeRoot: HOME_ROOT,
-      initialRecord: record,
-      currentThreadId,
-      getStopReason: () => stopReason,
-      setStopReason: triggerStop,
-      onRecordUpdate: updated => { record = updated; },
+      onSessionRecorded: async sessionEntry => {
+        record.sessions = [...(record.sessions ?? []), sessionEntry];
+        await writeRecord(dir, record);
+      },
+      runStage: async stageInput => {
+        const stageStartedAt = Date.now();
+        let bootedSession: Awaited<ReturnType<typeof bootSession>> | null = null;
+        try {
+          bootedSession = await bootSession(dir, stageInput.model, worktree.path, HOME_ROOT, stageInput.subagentModel);
+          const { booted, runMC, autoApprovePolicy } = bootedSession;
+          const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
+          record.threadId = currentThreadId();
+          let stopReason: Failure | null = null;
+          let runHandle: MCRun | null = null;
+          const triggerStop = (failure: Failure) => {
+            if (!stopReason) stopReason = failure;
+            runHandle?.abort();
+          };
+          const run = runMC({
+            controller: booted.controller,
+            session: booted.session,
+            model: stageInput.model,
+            mode: 'build',
+            thinkingLevel: 'off',
+            timeoutMs: settings.timeLimitMs,
+            maxTurns: settings.maxTurns,
+            policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy, allowMerge: stageInput.allowMerge }),
+            title: `${card.identifier} [${stageInput.stage}#${stageInput.attempt}] ${card.title}`,
+            prompt: stageInput.prompt,
+          });
+          runHandle = run;
+          const stageRecord = await executeCardRun({
+            run,
+            dir,
+            card,
+            startedAt,
+            go,
+            worktreePath: worktree.path,
+            settings,
+            homeRoot: HOME_ROOT,
+            allowMerge: stageInput.allowMerge,
+            requireHelper: stageInput.requireHelper,
+            initialRecord: {
+              ...record,
+              playbook: stageInput.stage === 'build' ? '' : stageInput.stage,
+              helpers: [],
+            },
+            currentThreadId,
+            getStopReason: () => stopReason,
+            setStopReason: triggerStop,
+            onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
+          });
+          const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
+          const reply = stageRecord.lastReply ?? '';
+          return {
+            status: stageRecord.status,
+            reply,
+            startedAt: stageStartedAt,
+            endedAt: Date.now(),
+            failure: stageRecord.failure,
+            prUrl: stageInput.prUrl ?? extractPrUrl(reply, actions),
+          };
+        } catch (error) {
+          console.error('[card]', (error as Error)?.message ?? error);
+          const failure: Failure = { check: `Boot the ${stageInput.stage} session for the card` };
+          return {
+            status: 'stopped',
+            reply: '',
+            startedAt: stageStartedAt,
+            endedAt: Date.now(),
+            failure,
+            prUrl: stageInput.prUrl ?? null,
+          };
+        } finally {
+          if (bootedSession) await closeSession(bootedSession.booted, dir, { prune: false });
+        }
+      },
     });
+    record = {
+      ...record,
+      status: pipeline.status,
+      failure: pipeline.failure,
+      sessions: pipeline.sessions,
+    };
   } finally {
     clearInterval(beat);
-    await closeSession(booted, dir);
+    try {
+      await pruneRunTraces(dir);
+    } catch (error) {
+      console.error('[card]', (error as Error)?.message ?? error);
+    }
     const current = ((await readJson(recordPath(dir))) ?? {}) as Partial<RunRecord>;
     const endedAt = Date.now();
     const failure: Failure | null = record.status === 'stopped'
       ? runStopFailure({
-          resultStatus: record.failure?.check ? undefined : undefined,
-          stopReason: record.failure ?? stopReason,
+          resultStatus: undefined,
+          stopReason: record.failure,
           settings,
-          threadCheck: await failedCheck(dir, currentThreadId()),
+          threadCheck: await failedCheck(dir, record.threadId),
         })
       : null;
     record = {
       ...current, card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
-      playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure,
-      threadId: currentThreadId(), tokens: record.tokens,
+      playbook: record.playbook, go: go ?? null, worktree: worktree.path, failure,
+      threadId: record.threadId, tokens: record.tokens,
       lastActivityAt: endedAt, heartbeatAt: endedAt,
       helpers: record.helpers,
+      sessions: record.sessions,
     };
     await writeRecord(dir, record);
     if (record.status === 'stopped') await commentStop(card, failure);
@@ -773,6 +1116,7 @@ export async function executeCardRun({
   homeRoot = HOME_ROOT,
   playbooksDir = PLAYBOOKS_DIR,
   allowMerge = false,
+  requireHelper = false,
   initialRecord,
   currentThreadId = () => initialRecord?.threadId ?? null,
   getStopReason = () => null,
@@ -791,6 +1135,7 @@ export async function executeCardRun({
   homeRoot?: string;
   playbooksDir?: string;
   allowMerge?: boolean;
+  requireHelper?: boolean;
   initialRecord?: RunRecord;
   currentThreadId?: () => string | null;
   getStopReason?: () => Failure | null;
@@ -934,12 +1279,19 @@ export async function executeCardRun({
       const firstBook = stepReports.find(report => typeof report?.playbook === 'string' && report.playbook)?.playbook ?? null;
       recordDeclaredPlaybook(firstBook);
     }
-    if (!localStopReason && !getStopReason() && (resultStatus === 'completed' || resultStatus === 'done') && record.playbook) {
-      const requiredRule = playbooksRequiringHelper(playbooksDir).find(rule => rule.id === record.playbook);
+    const finalReply = (typeof result?.text === 'string' && result.text.trim()) ? result.text : assistantText;
+    record.lastReply = finalReply;
+    if (!localStopReason && !getStopReason() && (resultStatus === 'completed' || resultStatus === 'done')) {
+      const requiredRule = record.playbook ? playbooksRequiringHelper(playbooksDir).find(rule => rule.id === record.playbook) : undefined;
       if (requiredRule && helpers.length === 0) {
         localStopReason = {
           check: `did not follow pstack: ${record.playbook} requires a helper and none was started`,
           detail: requiredRule.line,
+        };
+      } else if (requireHelper && helpers.length === 0) {
+        localStopReason = {
+          check: `did not follow pstack: ${record.playbook || 'shipping'} requires a helper and none was started`,
+          detail: 'This stage requires an independent helper subagent.',
         };
       }
     }
