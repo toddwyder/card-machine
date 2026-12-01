@@ -13,10 +13,11 @@ Do not restore `julia-agent`, the old learning helper, the retired build service
 Run commands that need Julia credentials through this wrapper from the repository root:
 
 ```sh
-node scripts/julia-agents.mjs -- <command> [args...]
+node scripts/julia-agents.ts -- <command> [args...]
+node scripts/julia-agents.ts --refresh
 ```
 
-The wrapper reads `/home/ubuntu/.config/julia-agents/service-account-token`, clears inherited 1Password authentication overrides, and invokes `op run --env-file=scripts/julia-agents.env`. It then runs the command through `scripts/linear-token.mjs`, which trades the "Julia controller" app's client pair for a Linear access token at the start of every run and passes it as `LINEAR_API_KEY` in the form `Bearer <token>`, so no long-lived Linear key sits on the machine. Never print credentials, OAuth links or codes, pairing material, or raw credential-bearing subprocess output.
+The wrapper reads `/home/ubuntu/.config/julia-agents/keys.json` (mode `0600` in a `0700` folder owned by `ubuntu`) and never calls 1Password on a normal start. Run `node scripts/julia-agents.ts --refresh` to rewrite that file from 1Password via `/home/ubuntu/.config/julia-agents/service-account-token` and `scripts/julia-agents.env` when a key changes. It then runs the command through `scripts/linear-token.mjs`, which trades the "Julia controller" app's client pair for a Linear access token at the start of every run and passes it as `LINEAR_API_KEY` in the form `Bearer <token>`, so no long-lived Linear key sits on the machine. Never print credentials, OAuth links or codes, pairing material, or raw credential-bearing subprocess output.
 
 ## Starting a card
 

@@ -24,7 +24,7 @@ export const LIST_FILE = 'docs/agents/machine-programs.md';
 const FIX = 'run `node scripts/machine-programs.ts --write` and commit the list with the change';
 
 export const PROGRAMS = [
-  ['scripts/julia-agents.mjs', 'Runs a machine command with the Julia keys it needs.'],
+  ['scripts/julia-agents.ts', 'Runs a machine command with the Julia keys it needs.'],
   ['dashboard/lib/card-session.ts', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
   ['machine/card-run.ts', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
   ['machine/github-app-identity.ts', 'Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent.'],

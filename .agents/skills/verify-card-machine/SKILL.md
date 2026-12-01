@@ -38,14 +38,14 @@ npx e2e run tests/smoke.e2e.ts        # starts Mission control, prepares a runni
 To also verify the model endpoint is reachable, load keys first:
 
 ```bash
-node scripts/julia-agents.mjs -- npx e2e doctor --check-model
+node scripts/julia-agents.ts -- npx e2e doctor --check-model
 ```
 
 `list` failing points to `e2e.config.ts` or dependencies. `run` failing with `APP_ALREADY_RUNNING` means something is already on port `4315`. `smoke.e2e.ts` prepares its own scene, so it passes alone and in a full run. Run Doctor first whenever anything looks off.
 
 ## Drive
 
-Live UI, over an `e2e mcp` server: `open_session`, then `observe`, the verbs, and `locate` before writing any locator (topic `mcp`). Scripted UI: tests under `tests/`, using `screen` for accessible roles and names, `agent.act` / `agent.assert` when exercising user flows with the configured model (loaded via `node scripts/julia-agents.mjs -- ...`), and `browser` for CSS properties or `prepare(...)` from `dashboard/tests/flow-fixture.ts`.
+Live UI, over an `e2e mcp` server: `open_session`, then `observe`, the verbs, and `locate` before writing any locator (topic `mcp`). Scripted UI: tests under `tests/`, using `screen` for accessible roles and names, `agent.act` / `agent.assert` when exercising user flows with the configured model (loaded via `node scripts/julia-agents.ts -- ...`), and `browser` for CSS properties or `prepare(...)` from `dashboard/tests/flow-fixture.ts`.
 
 When driving a session in the scripted lane, move the record under the open page:
 
@@ -55,7 +55,7 @@ When driving a session in the scripted lane, move the record under the open page
 
 The page polls `/control/api/run-view` every 2s, so wait for the change rather than asserting at once. Assert what the screen says against `/control/api/run-view`, and keep the same `startedAt` across reads to prove it is one run, not a new one.
 
-In the live lane, a card begins only when Todd presses Start on a real Ready card in the browser — never via a script calling `startCard`, and never on a synthetic scratch card (`AGENTS.md`). Watch the live run with `.agents/skills/verify-card-machine/scripts/watch-run.ts` and read per-call models with `.agents/skills/verify-card-machine/scripts/call-models.ts`. Load keys with `node scripts/julia-agents.mjs -- <command>` so the server can reach Linear and model providers.
+In the live lane, a card begins only when Todd presses Start on a real Ready card in the browser — never via a script calling `startCard`, and never on a synthetic scratch card (`AGENTS.md`). Watch the live run with `.agents/skills/verify-card-machine/scripts/watch-run.ts` and read per-call models with `.agents/skills/verify-card-machine/scripts/call-models.ts`. Load keys with `node scripts/julia-agents.ts -- <command>` so the server can reach Linear and model providers.
 
 ## Headless changes (control-cli)
 
@@ -86,7 +86,7 @@ For example, a builder proving `JUL-431` writes e2e output to `--output .e2e/pro
 
 ## Bug bash
 
-`e2e.bugbash.config.ts` (untracked) spreads `e2e.config.ts`, adds `tests/bugbash/**` to the glob, and defines the `skeptic` and `fuzzer` personas using `e2e.config.ts`'s configured `agents.default.model` with `maxSteps: 40`, `maxModelCalls: 40`, and app-specific `context` (fixture data is deterministic, no sign-in, never press Start on a live production instance). Charters live in [features/](features/) using `slug|target|agent|charter` lines (topic `bug-bash`). Run explorers with keys loaded via `node scripts/julia-agents.mjs -- npx e2e explore '<charter>' --config e2e.bugbash.config.ts --agent <persona> --max-steps 3 --output .e2e/proof/<run-or-card>/<agent>/bugbash/<slug>`. Confirm `run.explore` in `report.json` executed the mapped charter (not `aborted` and not a generic survey). A finding is a bug only once `tests/bugbash/<slug>.e2e.ts` reproduces it.
+`e2e.bugbash.config.ts` (untracked) spreads `e2e.config.ts`, adds `tests/bugbash/**` to the glob, and defines the `skeptic` and `fuzzer` personas using `e2e.config.ts`'s configured `agents.default.model` with `maxSteps: 40`, `maxModelCalls: 40`, and app-specific `context` (fixture data is deterministic, no sign-in, never press Start on a live production instance). Charters live in [features/](features/) using `slug|target|agent|charter` lines (topic `bug-bash`). Run explorers with keys loaded via `node scripts/julia-agents.ts -- npx e2e explore '<charter>' --config e2e.bugbash.config.ts --agent <persona> --max-steps 3 --output .e2e/proof/<run-or-card>/<agent>/bugbash/<slug>`. Confirm `run.explore` in `report.json` executed the mapped charter (not `aborted` and not a generic survey). A finding is a bug only once `tests/bugbash/<slug>.e2e.ts` reproduces it.
 
 ## Cleanup
 

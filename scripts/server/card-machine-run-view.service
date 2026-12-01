@@ -10,7 +10,7 @@ Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=NODE_ENV=production
 Environment=DASHBOARD_HOST=127.0.0.1
 Environment=DASHBOARD_PORT=4314
-ExecStart=/usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.mjs -- /usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 4314
+ExecStart=/usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.ts -- /usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 4314
 Restart=always
 RestartSec=5
 TimeoutStopSec=30

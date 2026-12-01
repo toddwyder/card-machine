@@ -17,7 +17,7 @@ This repository has two knowledge graphs built with [Graphify](https://docs.grap
 
 ## Server
 - Start keeps each card run's record in `.artifacts/run-view`, and the Run view reads that record; nothing else is a list of running cards.
-- Commands needing Julia keys: `node scripts/julia-agents.mjs -- <command>`.
+- Commands needing Julia keys: `node scripts/julia-agents.ts -- <command>`.
 
 ## Finish
 Mastra's storage retention prunes old trace rows at the end of every card.
