@@ -20,7 +20,7 @@ import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPa
 import { disagreementIn, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
-import type { MastraCodeConfig } from '@mastra/code-sdk';
+import type { MastraCodeConfig, MCRun, ResolutionPolicy } from '@mastra/code-sdk';
 import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace';
 import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
 import { loadSettings, resolveLspSetting } from '@mastra/code-sdk/onboarding/settings';
@@ -34,7 +34,19 @@ const STATE = 'state.db';
 const SETTINGS = 'settings.json';
 
 type Card = { identifier: string; title: string; description?: string; url?: string };
-type Failure = { check: string | null };
+export type Failure = { check: string | null; detail?: string };
+export type HelperRecord = {
+  toolCallId: string;
+  agentType: string;
+  kickoff: string;
+  modelId?: string;
+  startedAt: number;
+  endedAt: number | null;
+  result: string | null;
+  isError: boolean;
+  durationMs: number | null;
+};
+export type CardRunSettings = { timeLimitMs: number; maxTurns: number };
 type RunRecord = {
   card: string;
   title: string;
@@ -52,6 +64,7 @@ type RunRecord = {
   // The disagreement the run's own actions showed, written once so the Run view and the card say
   // the same sentence. A run carries on through it; it never changes the result.
   disagreement?: Disagreement | null;
+  helpers?: HelperRecord[];
 };
 type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; repo?: string; dir: string; homeRoot?: string };
 
@@ -148,6 +161,143 @@ export const PLAYBOOK = 'autopilot-full';
 // Home is the one place shared skills live. A card run keeps working in its own checkout, but
 // pstack and every other skill home carries load from here, not from a copy in the checkout.
 export const HOME_ROOT = '/home/ubuntu/home';
+
+export const CARD_RUN_SETTINGS_PATH = join(REPO_ROOT, 'machine', 'settings', 'card-run.json');
+export const HELPERS_FILE = 'helpers.jsonl';
+
+export function readCardRunSettings(file: string = CARD_RUN_SETTINGS_PATH): CardRunSettings {
+  const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<CardRunSettings>;
+  const timeLimitMs = Number(raw?.timeLimitMs);
+  const maxTurns = Number(raw?.maxTurns);
+  if (!Number.isFinite(timeLimitMs) || timeLimitMs <= 0) {
+    throw new Error(`card-run settings needs a positive timeLimitMs: ${file}`);
+  }
+  if (!Number.isFinite(maxTurns) || !Number.isInteger(maxTurns) || maxTurns <= 0) {
+    throw new Error(`card-run settings needs a positive integer maxTurns: ${file}`);
+  }
+  return Object.freeze({ timeLimitMs, maxTurns });
+}
+
+export function expectedHelperKickoffLine(homeRoot: string = HOME_ROOT): string {
+  return `Read ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'worker.md')} before anything else.`;
+}
+
+export function hasValidHelperKickoff(task: unknown, homeRoot: string = HOME_ROOT): boolean {
+  if (typeof task !== 'string') return false;
+  const firstLine = task.split(/\r?\n/)[0]?.trim() ?? '';
+  return firstLine === expectedHelperKickoffLine(homeRoot);
+}
+
+export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+  const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
+  const raw = readFileSync(file, 'utf8');
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  if (!match) {
+    throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
+  }
+  const frontmatter = match[1];
+  const instructions = match[2].trim();
+  const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
+  const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
+  const id = nameMatch?.[1]?.trim() || 'poteto-agent';
+  const description = descMatch?.[1]?.trim() || 'Poteto subagent';
+  return {
+    id,
+    name: id,
+    description,
+    instructions,
+    maxSteps: 1000,
+  };
+}
+
+export function cardSubagents(homeRoot: string = HOME_ROOT): AgentControllerSubagent[] {
+  return [loadPotetoAgent(homeRoot)];
+}
+
+const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern: RegExp }> = [
+  {
+    label: 'a deploy',
+    toolPattern: /^(?:deploy|vercel_deploy|firebase_deploy)$/i,
+    textPattern: /\b(?:vercel\s+(?:deploy|--prod)|firebase\s+deploy|wrangler\s+deploy|fly(?:ctl)?\s+deploy|npm\s+publish|gh\s+release\s+create)\b/i,
+  },
+  {
+    label: 'deleting data',
+    toolPattern: /^(?:delete_data|firestore_delete|drop_table)$/i,
+    textPattern: /\b(?:firebase\s+firestore:delete|firestore:delete|drop\s+(?:table|database)|truncate\s+table|delete\s+from|gsutil\s+rm|aws\s+s3\s+rm)\b|\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/(?:var\/lib|home\/ubuntu\/(?:home|julia-next|card-machine|Moneypenny)|etc|\s|$)/i,
+  },
+  {
+    label: 'a force-push to a shared branch',
+    textPattern: /\bgit\s+push\b[^\n]*\s(?:--force|-f|--force-with-lease)\b[^\n]*\b(?:main|master|production|HEAD:main|HEAD:master)\b|\bgit\s+push\b[^\n]*\b(?:main|master|production)\b[^\n]*\s(?:--force|-f|--force-with-lease)\b/i,
+  },
+  {
+    label: 'a message to someone outside the run',
+    toolPattern: /^(?:send_email|send_sms|send_slack|post_slack|send_discord)$/i,
+    textPattern: /\b(?:sendmail|mutt|mailx)\b|https:\/\/(?:hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|api\.resend\.com|api\.sendgrid\.com|api\.twilio\.com)/i,
+  },
+];
+
+export function stopListReason(toolName: string, args: unknown): string | null {
+  const serialized = typeof args === 'string' ? args : JSON.stringify(args ?? {});
+  for (const rule of STOP_LIST_RULES) {
+    if (rule.toolPattern?.test(toolName) || rule.textPattern.test(serialized)) {
+      return rule.label;
+    }
+  }
+  return null;
+}
+
+export function cardApprovalPolicy({
+  onStop,
+  basePolicy,
+}: {
+  onStop: (failure: Failure) => void;
+  basePolicy: ResolutionPolicy;
+}): ResolutionPolicy {
+  return {
+    onToolApproval(event) {
+      const reason = stopListReason(event.toolName, event.args);
+      if (reason) {
+        onStop({
+          check: `Stop-list action blocked: ${reason}`,
+          detail: `Tool "${event.toolName}" attempted ${reason}.`,
+        });
+        return 'deny';
+      }
+      return 'approve';
+    },
+    onSuspension(event) {
+      return basePolicy.onSuspension(event);
+    },
+  };
+}
+
+export function runStopFailure({
+  resultStatus,
+  stopReason,
+  settings,
+  threadCheck,
+}: {
+  resultStatus: string | undefined;
+  stopReason: Failure | null;
+  settings: CardRunSettings;
+  threadCheck: string | null;
+}): Failure {
+  if (stopReason) return stopReason;
+  if (resultStatus === 'timeout') {
+    return {
+      check: 'Card run time limit reached',
+      detail: `Stopped after ${Math.round(settings.timeLimitMs / 60_000)} minutes (${settings.timeLimitMs} ms).`,
+    };
+  }
+  if (resultStatus === 'max_turns') {
+    return {
+      check: 'Card run turn limit reached',
+      detail: `Stopped at ${settings.maxTurns} assistant turns.`,
+    };
+  }
+  return { check: threadCheck };
+}
+
 
 // The folders each root keeps skills in, in the order Mastra Code reads them.
 function skillFolders(root: string, configDir: string): string[] {
@@ -350,14 +500,14 @@ export async function bootSession(dir: string, model: string, repo: string, home
   process.env.RUN_PLAYBOOK = PLAYBOOK;
   process.env.RUN_DIR = dir;
   process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
-  const { bootLocalAgentController, builtinSubagents, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
+  const { bootLocalAgentController, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
   const booted = await bootLocalAgentController(sessionConfig({
     settingsPath: settings,
     dir,
     model,
     repo,
     homeRoot,
-    subagents: builtinSubagents.map(definition => ({ ...definition, maxSteps: definition.maxSteps ?? 1000 })),
+    subagents: cardSubagents(homeRoot),
   }));
   return { booted, runMC, autoApprovePolicy };
 }
@@ -500,58 +650,224 @@ export async function main() {
   const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
   record.threadId = currentThreadId();
 
+  const settings = readCardRunSettings();
+  let stopReason: Failure | null = null;
+  let runHandle: MCRun | null = null;
+  const triggerStop = (failure: Failure) => {
+    if (!stopReason) stopReason = failure;
+    runHandle?.abort();
+  };
+
   const run = runMC({
     controller: booted.controller,
     session: booted.session,
     model,
     mode: 'build',
     thinkingLevel: 'off',
-    policy: autoApprovePolicy,
+    timeoutMs: settings.timeLimitMs,
+    maxTurns: settings.maxTurns,
+    policy: cardApprovalPolicy({ onStop: triggerStop, basePolicy: autoApprovePolicy }),
     title: `${card.identifier} ${card.title}`,
     prompt: order(card),
   });
+  runHandle = run;
 
-  // What the run has spent, and when the session last did anything. Both come from the run's own
-  // events, so the screen never counts tokens it did not see the session report.
-  let lastWrite = 0;
-  const keepCurrent = async () => {
-    record.lastActivityAt = Date.now();
-    record.threadId = currentThreadId();
-    if (record.lastActivityAt - lastWrite < BEAT_MS) return;
-    lastWrite = record.lastActivityAt;
-    await writeRecord(dir, record);
-  };
-
-  let status = 'stopped';
   try {
-    for await (const event of run) {
-      if (event?.type === 'usage_update' && Number.isFinite(event.usage?.totalTokens)) {
-        record.tokens += event.usage.totalTokens;
-      }
-      if (event?.type === 'error') console.error('[card]', (event as { error?: Error }).error?.message ?? 'session error');
-      await keepCurrent();
-    }
-    const result = await run.result;
-    status = result?.status === 'completed' || result?.status === 'done' ? 'finished' : 'stopped';
-  } catch (error) {
-    console.error('[card]', (error as Error)?.message ?? error);
+    await executeCardRun({
+      run,
+      dir,
+      card,
+      startedAt,
+      go,
+      worktreePath: worktree.path,
+      settings,
+      homeRoot: HOME_ROOT,
+      initialRecord: record,
+      currentThreadId,
+      getStopReason: () => stopReason,
+      setStopReason: triggerStop,
+      onRecordUpdate: updated => { record = updated; },
+    });
   } finally {
     clearInterval(beat);
     await closeSession(booted, dir);
     const current = ((await readJson(recordPath(dir))) ?? {}) as Partial<RunRecord>;
     const endedAt = Date.now();
-    const failure: Failure | null = status === 'stopped' ? { check: await failedCheck(dir, currentThreadId()) } : null;
+    const failure: Failure | null = record.status === 'stopped'
+      ? runStopFailure({
+          resultStatus: record.failure?.check ? undefined : undefined,
+          stopReason: record.failure ?? stopReason,
+          settings,
+          threadCheck: await failedCheck(dir, currentThreadId()),
+        })
+      : null;
     record = {
-      ...current, card: card.identifier, title: card.title, startedAt, endedAt, status,
+      ...current, card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
       playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure,
       threadId: currentThreadId(), tokens: record.tokens,
       lastActivityAt: endedAt, heartbeatAt: endedAt,
+      helpers: record.helpers,
     };
     await writeRecord(dir, record);
-    if (status === 'stopped') await commentStop(card, failure);
+    if (record.status === 'stopped') await commentStop(card, failure);
     restoreHooks?.();
     if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
   }
+}
+
+export async function executeCardRun({
+  run,
+  dir,
+  card,
+  startedAt,
+  go,
+  worktreePath,
+  settings,
+  homeRoot = HOME_ROOT,
+  initialRecord,
+  currentThreadId = () => initialRecord?.threadId ?? null,
+  getStopReason = () => null,
+  setStopReason,
+  onRecordUpdate,
+  failedCheckFn = failedCheck,
+  writeRecordFn = writeRecord,
+}: {
+  run: MCRun;
+  dir: string;
+  card: Card;
+  startedAt: number;
+  go: unknown;
+  worktreePath: string | null;
+  settings: CardRunSettings;
+  homeRoot?: string;
+  initialRecord?: RunRecord;
+  currentThreadId?: () => string | null;
+  getStopReason?: () => Failure | null;
+  setStopReason?: (failure: Failure) => void;
+  onRecordUpdate?: (record: RunRecord) => void;
+  failedCheckFn?: (dir: string, threadId: unknown) => Promise<string | null>;
+  writeRecordFn?: (dir: string, record: Record<string, unknown>) => Promise<void>;
+}): Promise<RunRecord> {
+  let record: RunRecord = initialRecord ?? {
+    card: card.identifier,
+    title: card.title,
+    startedAt,
+    endedAt: null,
+    status: 'running',
+    playbook: PLAYBOOK,
+    go: go ?? null,
+    worktree: worktreePath,
+    failure: null,
+    threadId: null,
+    tokens: 0,
+    lastActivityAt: startedAt,
+    heartbeatAt: startedAt,
+    helpers: [],
+  };
+  const helpers: HelperRecord[] = [...(record.helpers ?? [])];
+  record.helpers = helpers;
+
+  const persistHelpers = async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, HELPERS_FILE), helpers.map(h => `${JSON.stringify(h)}\n`).join(''));
+  };
+
+  let lastWrite = 0;
+  const keepCurrent = async (force = false) => {
+    record.lastActivityAt = Date.now();
+    record.threadId = currentThreadId();
+    onRecordUpdate?.(record);
+    if (!force && record.lastActivityAt - lastWrite < BEAT_MS) return;
+    lastWrite = record.lastActivityAt;
+    await writeRecordFn(dir, record);
+  };
+
+  let localStopReason: Failure | null = null;
+  const triggerLocalStop = (failure: Failure) => {
+    if (!localStopReason) localStopReason = failure;
+    setStopReason?.(failure);
+    run.abort();
+  };
+
+  let status = 'stopped';
+  let resultStatus: string | undefined;
+  try {
+    for await (const event of run) {
+      if (event?.type === 'usage_update' && Number.isFinite(event.usage?.totalTokens)) {
+        record.tokens += event.usage.totalTokens;
+      }
+      if (event?.type === 'tool_start') {
+        const reason = stopListReason(event.toolName, event.args);
+        if (reason) {
+          triggerLocalStop({
+            check: `Stop-list action blocked: ${reason}`,
+            detail: `Tool "${event.toolName}" attempted ${reason}.`,
+          });
+        }
+      }
+      if (event?.type === 'subagent_start') {
+        const entry: HelperRecord = {
+          toolCallId: event.toolCallId,
+          agentType: event.agentType,
+          kickoff: event.task,
+          modelId: event.modelId,
+          startedAt: Date.now(),
+          endedAt: null,
+          result: null,
+          isError: false,
+          durationMs: null,
+        };
+        helpers.push(entry);
+        await persistHelpers();
+        if (!hasValidHelperKickoff(event.task, homeRoot)) {
+          triggerLocalStop({
+            check: 'Helper started without required worker.md kickoff',
+            detail: `Helper "${event.agentType}" kickoff must begin with: ${expectedHelperKickoffLine(homeRoot)}`,
+          });
+        }
+        await keepCurrent(true);
+      }
+      if (event?.type === 'subagent_end') {
+        const entry = helpers.findLast(h => h.toolCallId === event.toolCallId);
+        if (entry) {
+          entry.endedAt = Date.now();
+          entry.result = event.result;
+          entry.isError = event.isError;
+          entry.durationMs = event.durationMs;
+          await persistHelpers();
+        }
+        await keepCurrent(true);
+      }
+      if (event?.type === 'error') {
+        console.error('[card]', (event as { error?: Error }).error?.message ?? 'session error');
+      }
+      await keepCurrent();
+    }
+    const result = await run.result;
+    resultStatus = result?.status;
+    const stop = localStopReason ?? getStopReason();
+    status = !stop && (resultStatus === 'completed' || resultStatus === 'done') ? 'finished' : 'stopped';
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  }
+
+  const stop = localStopReason ?? getStopReason();
+  const threadCheck = status === 'stopped' && !stop && resultStatus !== 'timeout' && resultStatus !== 'max_turns'
+    ? await failedCheckFn(dir, currentThreadId())
+    : null;
+  const failure = status === 'stopped'
+    ? runStopFailure({ resultStatus, stopReason: stop, settings, threadCheck })
+    : null;
+  record = {
+    ...record,
+    status,
+    failure,
+    threadId: currentThreadId(),
+    helpers,
+  };
+  onRecordUpdate?.(record);
+  await writeRecordFn(dir, record);
+  return record;
 }
 
 // The card says which check stopped it, in the same words the Run view uses. A failure here must
