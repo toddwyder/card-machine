@@ -35,6 +35,7 @@ import {
   VERDICT_CHECK_NAME,
   type AppCredentials,
 } from './github-app-identity.ts';
+import { readPullRequestMergeable, type Mergeable } from './pull-request-mergeable.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -216,10 +217,6 @@ export function shippingOrder({
   ].join('\n');
 }
 
-export function detectBabysitConflict(reply: string): boolean {
-  return /\b(?:merge conflict|conflicts?\s+(?:with|on|in)|needs?\s+(?:a\s+)?rebase|rebase\s+(?:needed|required)|cannot\s+be\s+merged\s+due\s+to\s+conflict)\b/i.test(reply);
-}
-
 export function parseShippingOutcome(reply: string): 'merged' | 'fail' | 'unknown' {
   if (/\bverdict\s*:\s*fail\b/i.test(reply) || (/\bFAIL\b/.test(reply) && !/\b(?:PASS|PASS\+NOTES)\b/.test(reply))) {
     return 'fail';
@@ -258,6 +255,7 @@ export async function runCardPipeline({
   verifierModel,
   homeRoot = HOME_ROOT,
   runStage,
+  mergeableOfPr,
   onSessionRecorded,
 }: {
   card: Card;
@@ -266,6 +264,7 @@ export async function runCardPipeline({
   verifierModel: string;
   homeRoot?: string;
   runStage: (input: StageRunnerInput) => Promise<StageRunnerResult>;
+  mergeableOfPr: (prUrl: string) => Promise<Mergeable | null>;
   onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
 }): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
   const sessions: StageSessionRecord[] = [];
@@ -322,7 +321,14 @@ export async function runCardPipeline({
       prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
       prUrl,
     });
-    const conflict = detectBabysitConflict(babysit.reply);
+    // Only a conflict GitHub reports may stop the run here. Babysit's reply is prose, and JUL-432
+    // ended on its own sentence "No rebase needed". Everything else carries on to Shipping: a pull
+    // request that really conflicts cannot merge, so Shipping reports that failure itself.
+    const conflict = babysit.status === 'finished' && (await mergeableOfPr(prUrl)) === 'CONFLICTING';
+    const conflictFailure: Failure = {
+      check: 'Pull request has a merge conflict',
+      detail: `GitHub reports mergeable: CONFLICTING for ${prUrl}.`,
+    };
     await pushSession({
       stage: 'babysit',
       attempt,
@@ -332,16 +338,11 @@ export async function runCardPipeline({
       endedAt: babysit.endedAt,
       status: conflict ? 'stopped' : babysit.status,
       reply: babysit.reply,
-      failure: conflict ? { check: 'Babysit reported a merge conflict', detail: babysit.reply } : babysit.failure,
+      failure: conflict ? conflictFailure : babysit.failure,
       outcome: conflict ? 'conflict' : babysit.status === 'finished' ? 'merge-ready' : 'stopped',
     });
     if (conflict) {
-      return {
-        status: 'stopped',
-        failure: { check: 'Babysit reported a merge conflict', detail: babysit.reply },
-        sessions,
-        prUrl,
-      };
+      return { status: 'stopped', failure: conflictFailure, sessions, prUrl };
     }
     if (babysit.status !== 'finished') {
       return {
@@ -1039,6 +1040,25 @@ export async function main() {
       shippingModel,
       verifierModel,
       homeRoot: HOME_ROOT,
+      // GitHub's record of the pull request, read with the same machine identity the stages use.
+      // A mint that fails, or no credentials at all, reads as null and carries on to Shipping.
+      mergeableOfPr: async (prUrl: string) => {
+        if (!githubCredentials) return null;
+        try {
+          const { token } = await mintInstallationToken({
+            credentials: githubCredentials.machine,
+            permissions: MACHINE_TOKEN_PERMISSIONS,
+          });
+          return await readPullRequestMergeable({
+            prUrl,
+            env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }),
+            cwd: worktree.path,
+          });
+        } catch (error) {
+          console.error('[card]', (error as Error)?.message ?? error);
+          return null;
+        }
+      },
       onSessionRecorded: async sessionEntry => {
         record.sessions = [...(record.sessions ?? []), sessionEntry];
         await writeRecord(dir, record);
