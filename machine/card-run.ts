@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
-import { disagreementIn, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
+import { disagreementIn, PLAYBOOKS_DIR, playbookInPlay, readPlaybooks, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
 import type { MastraCodeConfig, MCRun, ResolutionPolicy } from '@mastra/code-sdk';
@@ -85,24 +85,27 @@ async function writeSessionSettings(dir: string): Promise<string> {
   return settings;
 }
 
-// Start is the operator's go, and stock pstack runs a card as one queue. The order says which
-// playbook that go began, so the session does not have to infer it from the card's text. It also
-// says how to report progress: Autopilot-full's items are standing rules, so the run reports each
-// piece of work by writing that piece's own playbook's steps as its to-do list.
-function order(card: Card): string {
+// Build-session instructions: match the card to one poteto-mode playbook and declare it,
+// replace "You are running alone" with autonomous helper-using guidance, explicitly override
+// Mastra Code's built-in Subagent Rules, require verification through the repo's verify skill
+// (and control-cli for headless changes), and stop at Opening a PR (never merge).
+export function order(card: Card, homeRoot: string = HOME_ROOT): string {
+  const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
-    `Follow pstack on ${card.identifier} with Autopilot-full: ${card.title}`,
+    `Follow pstack on ${card.identifier}: ${card.title}`,
     card.url ? card.url : '',
     '',
     card.description ?? '',
     '',
-    'Todd pressed Start on this card, so that press is the operator\'s go: run Autopilot-full as the card\'s whole queue.',
-    'You are running alone. Do not end your turn to wait for anything, and do not ask a question.',
+    'Match this card to a poteto-mode playbook and declare it on its own line in your first message as `Playbook: <playbook-id>` (for example `Playbook: bug-fix`, `Playbook: feature`, or `Playbook: refactoring`).',
+    'Declaring `autopilot-full` or `autopilot-stack` stops the run immediately.',
+    'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
+    "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
+    'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call; attempting a merge stops this session.',
     '',
     'Todd watches this card on the Run view, which shows the steps of the playbook you report and how long you have been on each.',
-    'So as you take each piece of work, write that piece\'s own playbook\'s steps as your to-do list, word for word, one item per step, and move the step you are on to in_progress.',
-    'A piece of work with no playbook of its own is a step you report yourself: keep one item naming each step as you reach it.',
-    'Autopilot-full\'s own items are standing rules, not progress, so do not write them as your to-do list.',
+    "Write your declared playbook's steps as your to-do list, word for word, one item per step, and move the step you are on to in_progress.",
   ].filter(line => line !== '').join('\n');
 }
 
@@ -156,7 +159,40 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
  */
 // Start begins every card on Autopilot-full. The Run view names it on the card's screen, and the
 // PreToolUse hook in `.mastracode/hooks.json` holds the session's to-do list to its steps.
-export const PLAYBOOK = 'autopilot-full';
+export const PLAYBOOK = '';
+
+export const DISALLOWED_PLAYBOOKS = new Set(['autopilot-full', 'autopilot-stack']);
+
+const DELEGATION_LINE_RE = /\b(?:delegate\s+(?:code-writing|implementation|the mechanical edits|the attempts|investigation and the fix)\s+to\s+a?\s*subagent|hand the change to a subagent|spawn\s+N\s+parallel\s+candidates)\b/i;
+
+export type PlaybookHelperRule = { id: string; line: string };
+
+// Reads pstack's playbooks in home (or CARD_PLAYBOOKS_DIR in tests) and lists every playbook
+// whose instructions require delegating to a subagent, quoting the matching line from each.
+export function playbooksRequiringHelper(playbooksDir: string = PLAYBOOKS_DIR): PlaybookHelperRule[] {
+  if (!existsSync(playbooksDir)) return [];
+  const rules: PlaybookHelperRule[] = [];
+  for (const name of readdirSync(playbooksDir).sort()) {
+    if (!name.endsWith('.md')) continue;
+    const id = name.slice(0, -3);
+    if (DISALLOWED_PLAYBOOKS.has(id)) continue;
+    const lines = readFileSync(join(playbooksDir, name), 'utf8').split(/\r?\n/);
+    const match = lines.find(line => DELEGATION_LINE_RE.test(line));
+    if (match) rules.push({ id, line: match.trim() });
+  }
+  return rules;
+}
+
+export function normalizePlaybookId(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '');
+}
+
+export function extractDeclaredPlaybook(text: string): string | null {
+  const match = text.match(/^\s*(?:[-*]\s*)?(?:\*\*)?playbook(?:\*\*)?\s*:\s*`?([a-z0-9][a-z0-9 _-]*)`?/im);
+  if (!match) return null;
+  const id = normalizePlaybookId(match[1]);
+  return id || null;
+}
 
 // Home is the one place shared skills live. A card run keeps working in its own checkout, but
 // pstack and every other skill home carries load from here, not from a copy in the checkout.
@@ -236,12 +272,21 @@ const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern:
   },
 ];
 
-export function stopListReason(toolName: string, args: unknown): string | null {
+const MERGE_STOP_RULE = {
+  label: 'merging a pull request (landing belongs to Shipping)',
+  toolPattern: /^(?:merge_pull_request|gh_pr_merge|pr_merge)$/i,
+  textPattern: /\b(?:gh\s+pr\s+merge|origin\s+pr\s+merge)\b|\bgh\s+api\b[^\n]*\/pulls\/\d+\/merge\b|\bapi\.github\.com\/repos\/[^\s]+\/pulls\/\d+\/merge\b|\bgithub\.com\/[^\s]+\/pulls\/\d+\/merge\b/i,
+};
+
+export function stopListReason(toolName: string, args: unknown, { allowMerge = false }: { allowMerge?: boolean } = {}): string | null {
   const serialized = typeof args === 'string' ? args : JSON.stringify(args ?? {});
   for (const rule of STOP_LIST_RULES) {
     if (rule.toolPattern?.test(toolName) || rule.textPattern.test(serialized)) {
       return rule.label;
     }
+  }
+  if (!allowMerge && (MERGE_STOP_RULE.toolPattern.test(toolName) || MERGE_STOP_RULE.textPattern.test(serialized))) {
+    return MERGE_STOP_RULE.label;
   }
   return null;
 }
@@ -249,13 +294,15 @@ export function stopListReason(toolName: string, args: unknown): string | null {
 export function cardApprovalPolicy({
   onStop,
   basePolicy,
+  allowMerge = false,
 }: {
   onStop: (failure: Failure) => void;
   basePolicy: ResolutionPolicy;
+  allowMerge?: boolean;
 }): ResolutionPolicy {
   return {
     onToolApproval(event) {
-      const reason = stopListReason(event.toolName, event.args);
+      const reason = stopListReason(event.toolName, event.args, { allowMerge });
       if (reason) {
         onStop({
           check: `Stop-list action blocked: ${reason}`,
@@ -724,6 +771,8 @@ export async function executeCardRun({
   worktreePath,
   settings,
   homeRoot = HOME_ROOT,
+  playbooksDir = PLAYBOOKS_DIR,
+  allowMerge = false,
   initialRecord,
   currentThreadId = () => initialRecord?.threadId ?? null,
   getStopReason = () => null,
@@ -740,6 +789,8 @@ export async function executeCardRun({
   worktreePath: string | null;
   settings: CardRunSettings;
   homeRoot?: string;
+  playbooksDir?: string;
+  allowMerge?: boolean;
   initialRecord?: RunRecord;
   currentThreadId?: () => string | null;
   getStopReason?: () => Failure | null;
@@ -789,6 +840,21 @@ export async function executeCardRun({
     run.abort();
   };
 
+  const knownPlaybooks = existsSync(playbooksDir) ? readPlaybooks(playbooksDir) : [];
+  let assistantText = '';
+  const recordDeclaredPlaybook = (candidate: string | null) => {
+    if (!candidate) return;
+    if (DISALLOWED_PLAYBOOKS.has(candidate)) {
+      record.playbook = candidate;
+      triggerLocalStop({
+        check: `Disallowed playbook declared: ${candidate}`,
+        detail: `Single-card runs must declare a working playbook, not ${candidate}.`,
+      });
+      return;
+    }
+    if (!record.playbook) record.playbook = candidate;
+  };
+
   let status = 'stopped';
   let resultStatus: string | undefined;
   try {
@@ -796,13 +862,28 @@ export async function executeCardRun({
       if (event?.type === 'usage_update' && Number.isFinite(event.usage?.totalTokens)) {
         record.tokens += event.usage.totalTokens;
       }
+      if (event?.type === 'message_update' && event.event?.type === 'text-delta' && typeof event.event.delta === 'string') {
+        assistantText += event.event.delta;
+        recordDeclaredPlaybook(extractDeclaredPlaybook(assistantText));
+      }
       if (event?.type === 'tool_start') {
-        const reason = stopListReason(event.toolName, event.args);
+        const reason = stopListReason(event.toolName, event.args, { allowMerge });
         if (reason) {
           triggerLocalStop({
             check: `Stop-list action blocked: ${reason}`,
             detail: `Tool "${event.toolName}" attempted ${reason}.`,
           });
+        }
+        if ((event.toolName === 'task_write' || event.toolName === 'task_update') && event.args && typeof event.args === 'object') {
+          const input = event.args as { tasks?: Array<{ content?: unknown; status?: unknown }>; content?: unknown; status?: unknown };
+          const items = Array.isArray(input.tasks)
+            ? input.tasks
+            : typeof input.content === 'string'
+              ? [{ content: input.content, status: input.status }]
+              : null;
+          if (items && knownPlaybooks.length > 0) {
+            recordDeclaredPlaybook(playbookInPlay(items, knownPlaybooks));
+          }
         }
       }
       if (event?.type === 'subagent_start') {
@@ -845,6 +926,23 @@ export async function executeCardRun({
     }
     const result = await run.result;
     resultStatus = result?.status;
+    if (typeof result?.text === 'string') {
+      recordDeclaredPlaybook(extractDeclaredPlaybook(result.text));
+    }
+    if (!record.playbook) {
+      const stepReports = (await readLines(join(dir, STEPS))) as StepReport[];
+      const firstBook = stepReports.find(report => typeof report?.playbook === 'string' && report.playbook)?.playbook ?? null;
+      recordDeclaredPlaybook(firstBook);
+    }
+    if (!localStopReason && !getStopReason() && (resultStatus === 'completed' || resultStatus === 'done') && record.playbook) {
+      const requiredRule = playbooksRequiringHelper(playbooksDir).find(rule => rule.id === record.playbook);
+      if (requiredRule && helpers.length === 0) {
+        localStopReason = {
+          check: `did not follow pstack: ${record.playbook} requires a helper and none was started`,
+          detail: requiredRule.line,
+        };
+      }
+    }
     const stop = localStopReason ?? getStopReason();
     status = !stop && (resultStatus === 'completed' || resultStatus === 'done') ? 'finished' : 'stopped';
   } catch (error) {

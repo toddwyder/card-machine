@@ -154,8 +154,12 @@ import {
   expectedHelperKickoffLine,
   hasValidHelperKickoff,
   HELPERS_FILE,
+  DISALLOWED_PLAYBOOKS,
+  extractDeclaredPlaybook,
   HOME_ROOT,
+  order,
   PLAYBOOK,
+  playbooksRequiringHelper,
   readCardRunSettings,
   stopListReason,
 } from './card-run.ts';
@@ -398,4 +402,134 @@ test('tool approvals approve ordinary work and stop on worker.md stop-list actio
   assert.match(record.failure?.check ?? '', /Stop-list action blocked: a force-push to a shared branch/);
   const view = foldRunView({ session: { ...record, endedAt: 2000 }, settings: viewSettings, now: 2000 });
   assert.match(view.warnings[0]?.text ?? '', /Stop-list action blocked: a force-push to a shared branch/);
+});
+
+
+test('order(card) declares playbook selection, helper override, verify skill, and no merge', () => {
+  const text = order({ identifier: 'JUL-431', title: 'Hook tests fail inside worktree', description: 'Fix hook tests.' });
+  assert.doesNotMatch(text, /You are running alone/i);
+  assert.doesNotMatch(text, /run Autopilot-full/i);
+  assert.match(text, /Match this card to a poteto-mode playbook and declare it/i);
+  assert.match(text, /Declaring `autopilot-full` or `autopilot-stack` stops the run/i);
+  assert.match(text, /No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says./);
+  assert.match(text, /On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a `poteto-agent` with the `subagent` tool even for a single task, kickoff first line `Read \/home\/ubuntu\/home\/\.agents\/skills\/poteto-mode\/worker\.md before anything else\.`./);
+  assert.match(text, /Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names./);
+  assert.match(text, /Landing belongs to Shipping/i);
+});
+
+test('playbooksRequiringHelper reads playbooks and quotes the delegation line from each', t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-playbooks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  write(dir, 'bug-fix.md', '### Bug fix\n3. Plan the fix. Delegate implementation to a subagent using your configured bug-fix model.\n');
+  write(dir, 'feature.md', '### Feature\n4. Delegate code-writing to a subagent using your configured feature model.\n');
+  write(dir, 'investigation.md', '### Investigation\n1. Read the logs and report findings.\n');
+  write(dir, 'autopilot-full.md', '### Autopilot-full\nDelegate everything to a subagent.\n');
+
+  const rules = playbooksRequiringHelper(dir);
+  assert.deepEqual(rules.map(r => r.id), ['bug-fix', 'feature']);
+  assert.match(rules[0].line, /Delegate implementation to a subagent/);
+  assert.match(rules[1].line, /Delegate code-writing to a subagent/);
+  assert.equal(DISALLOWED_PLAYBOOKS.has('autopilot-full'), true);
+  assert.equal(DISALLOWED_PLAYBOOKS.has('autopilot-stack'), true);
+  assert.equal(extractDeclaredPlaybook('Playbook: bug-fix\nStarting work.'), 'bug-fix');
+  assert.equal(extractDeclaredPlaybook('**Playbook**: Autopilot-Full'), 'autopilot-full');
+});
+
+test('declaring autopilot-full or autopilot-stack stops the run immediately', async t => {
+  for (const banned of ['autopilot-full', 'autopilot-stack']) {
+    const dir = mkdtempSync(join(scratchDir, `card-run-${banned}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const run = fakeRun([
+      { type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: `Playbook: ${banned}\n` } } as AgentControllerEvent,
+    ], { status: 'aborted', exitCode: 1 });
+
+    const record = await executeCardRun({
+      run,
+      dir,
+      card: { identifier: 'JUL-999', title: 'Banned playbook test' },
+      startedAt: 1000,
+      go: { by: 'operator', via: 'Start', at: 1000 },
+      worktreePath: null,
+      settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    });
+    assert.equal(run.aborted, true);
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.playbook, banned);
+    assert.equal(record.failure?.check, `Disallowed playbook declared: ${banned}`);
+  }
+});
+
+test('a run declaring a helper-requiring playbook without starting a helper stops with did not follow pstack', async t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-no-helper-'));
+  const playbooksDir = join(dir, 'playbooks');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  write(playbooksDir, 'bug-fix.md', '### Bug fix\n3. Plan the fix. Delegate implementation to a subagent using your configured bug-fix model.\n');
+
+  const noHelperRun = fakeRun([
+    { type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: 'Playbook: bug-fix\nFixing directly.' } } as AgentControllerEvent,
+  ], { status: 'completed' });
+  const failed = await executeCardRun({
+    run: noHelperRun,
+    dir,
+    card: { identifier: 'JUL-999', title: 'No helper test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    playbooksDir,
+  });
+  assert.equal(failed.status, 'stopped');
+  assert.equal(failed.playbook, 'bug-fix');
+  assert.equal(failed.failure?.check, 'did not follow pstack: bug-fix requires a helper and none was started');
+
+  const kickoff = `${expectedHelperKickoffLine(HOME_ROOT)}\nImplement the fix.`;
+  const withHelperRun = fakeRun([
+    { type: 'message_update', id: 'm2', event: { type: 'text-delta', delta: 'Playbook: bug-fix\nDelegating fix.' } } as AgentControllerEvent,
+    { type: 'subagent_start', toolCallId: 'tc-h1', agentType: 'poteto-agent', task: kickoff, modelId: 'm' },
+    { type: 'subagent_end', toolCallId: 'tc-h1', agentType: 'poteto-agent', result: 'Fixed', isError: false, durationMs: 25 },
+  ], { status: 'completed' });
+  const passed = await executeCardRun({
+    run: withHelperRun,
+    dir,
+    card: { identifier: 'JUL-999', title: 'With helper test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    playbooksDir,
+  });
+  assert.equal(passed.status, 'finished');
+  assert.equal(passed.playbook, 'bug-fix');
+  assert.equal(passed.failure, null);
+});
+
+test('gh pr merge and GitHub merge API calls are blocked in build/Babysit and allowed in Shipping', async t => {
+  const mergeCommands = [
+    'gh pr merge 75 --squash --delete-branch',
+    'gh api -X PUT repos/toddwyder/card-machine/pulls/75/merge',
+    'curl -X PUT https://api.github.com/repos/toddwyder/card-machine/pulls/75/merge',
+    'origin pr merge 75',
+  ];
+  for (const command of mergeCommands) {
+    assert.match(stopListReason('execute_command', { command }) ?? '', /merging a pull request/);
+    assert.equal(stopListReason('execute_command', { command }, { allowMerge: true }), null);
+  }
+
+  const dir = mkdtempSync(join(scratchDir, 'card-run-merge-block-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = fakeRun([
+    { type: 'tool_start', toolCallId: 'tc-merge', toolName: 'execute_command', args: { command: 'gh pr merge 75 --squash' } },
+  ], { status: 'aborted', exitCode: 1 });
+  const record = await executeCardRun({
+    run,
+    dir,
+    card: { identifier: 'JUL-999', title: 'Merge block test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+  });
+  assert.equal(run.aborted, true);
+  assert.equal(record.status, 'stopped');
+  assert.match(record.failure?.check ?? '', /Stop-list action blocked: merging a pull request/);
 });
