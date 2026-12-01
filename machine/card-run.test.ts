@@ -183,7 +183,6 @@ import {
   DISALLOWED_PLAYBOOKS,
   extractDeclaredPlaybook,
   babysitOrder,
-  detectBabysitConflict,
   extractPrUrl,
   harnessDocPath,
   HOME_ROOT,
@@ -602,6 +601,7 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
     buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
     shippingModel: 'commandcode/deepseek/deepseek-v4.1-flash',
     verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async () => 'MERGEABLE',
     runStage: async input => {
       seen.push({
         stage: input.stage,
@@ -634,13 +634,18 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
   assert.equal(result.sessions[2].outcome, 'merged');
 });
 
-test('runCardPipeline stops when Babysit reports a merge conflict and never starts Shipping', async () => {
+test('runCardPipeline stops when GitHub reports a merge conflict and never starts Shipping', async () => {
   const stages: string[] = [];
+  const asked: string[] = [];
   const result = await runCardPipeline({
     card: { identifier: 'JUL-431', title: 'Fix hook tests' },
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async prUrl => {
+      asked.push(prUrl);
+      return 'CONFLICTING';
+    },
     runStage: async input => {
       stages.push(input.stage);
       if (input.stage === 'build') {
@@ -650,11 +655,68 @@ test('runCardPipeline stops when Babysit reports a merge conflict and never star
     },
   });
 
-  assert.equal(detectBabysitConflict('Merge conflict on branch fix/jul-431'), true);
+  assert.deepEqual(asked, ['https://github.com/toddwyder/card-machine/pull/82']);
   assert.deepEqual(stages, ['build', 'babysit']);
   assert.equal(result.status, 'stopped');
-  assert.equal(result.failure?.check, 'Babysit reported a merge conflict');
-  assert.match(result.failure?.detail ?? '', /fix\/jul-431/);
+  assert.equal(result.failure?.check, 'Pull request has a merge conflict');
+  assert.match(result.failure?.detail ?? '', /mergeable: CONFLICTING for https:\/\/github\.com\/toddwyder\/card-machine\/pull\/82/);
+  assert.equal(result.sessions.at(-1)?.outcome, 'conflict');
+});
+
+test('runCardPipeline carries on to Shipping when Babysit says "No rebase needed" and GitHub reports the pull request mergeable', async () => {
+  const stages: string[] = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-432', title: 'Gate the verdict on the verifier' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async () => 'MERGEABLE',
+    runStage: async input => {
+      stages.push(input.stage);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return {
+          status: 'finished',
+          reply:
+            '1. **Conflicts** - none. `mergeable: MERGEABLE`, base is current, so no drift-sweep handoff. No rebase needed.',
+          startedAt: 3,
+          endedAt: 4,
+          failure: null,
+        };
+      }
+      return { status: 'finished', reply: 'Verifier posted PASS. Merged PR #83 (state: MERGED, baseRefName: main).', startedAt: 5, endedAt: 6, failure: null };
+    },
+  });
+
+  assert.deepEqual(stages, ['build', 'babysit', 'shipping']);
+  assert.equal(result.status, 'finished');
+  assert.equal(result.failure, null);
+  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/83');
+  assert.equal(result.sessions.at(-1)?.outcome, 'merged');
+});
+
+test('runCardPipeline stops before Shipping when Babysit never mentions a conflict but GitHub reports one', async () => {
+  const stages: string[] = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-433', title: 'Read the merge from GitHub' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async () => 'CONFLICTING',
+    runStage: async input => {
+      stages.push(input.stage);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
+      }
+      return { status: 'finished', reply: 'Checks green and the review findings are resolved.', startedAt: 3, endedAt: 4, failure: null };
+    },
+  });
+
+  assert.deepEqual(stages, ['build', 'babysit']);
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.failure?.check, 'Pull request has a merge conflict');
 });
 
 test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and stops on a second FAIL', async () => {
@@ -665,6 +727,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async () => 'MERGEABLE',
     runStage: async input => {
       stagesRecover.push(`${input.stage}#${input.attempt}`);
       if (input.stage === 'build') {
@@ -691,6 +754,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
+    mergeableOfPr: async () => 'MERGEABLE',
     runStage: async input => {
       stagesTwice.push(`${input.stage}#${input.attempt}`);
       if (input.stage === 'build') {
