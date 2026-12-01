@@ -12,7 +12,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -682,6 +682,17 @@ export function cardSkillPaths({ repo, homeRoot = HOME_ROOT, configDir = '.mastr
   });
 }
 
+// A card run's process starts from a systemd unit, so its PATH is the short one the unit sets, not
+// the one a login shell builds. Tools installed under the user's home (bun, anything in
+// ~/.local/bin) are therefore missing, and a test that spawns one fails for a reason CI does not
+// have: CI runs the setup-bun action. Prepend the user toolchain directories that exist, ahead of
+// the base PATH, dropping any the base PATH already carries.
+export function cardSessionPath({ userHome = homedir(), env = process.env }: { userHome?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  const base = (env.PATH ?? '').split(':').filter(Boolean);
+  const toolchain = [join(userHome, '.local', 'bin'), join(userHome, '.bun', 'bin')].filter(folder => existsSync(folder) && !base.includes(folder));
+  return [...new Set([...toolchain, ...base])].join(':');
+}
+
 // The default workspace discovers skills from the checkout first. This one uses the same pieces
 // Mastra Code's local workspace uses, with the skill list above, so the session works in the
 // checkout while shared skills come from home.
@@ -724,6 +735,7 @@ export function cardWorkspace({
       workingDirectory: repo,
       env: {
         ...process.env,
+        PATH: cardSessionPath(),
         FORCE_COLOR: '1',
         CLICOLOR_FORCE: '1',
         TERM: process.env.TERM || 'xterm-256color',
@@ -739,15 +751,19 @@ export function cardWorkspace({
 }
 
 // Card runs always get card-machine's hooks, whichever project's checkout they work in. The hook
-// commands name files in this repository absolutely, so they do not depend on the checkout.
+// commands name files in this repository absolutely, so they do not depend on the checkout. Both
+// forms are rebased because the file read here may already be one a card run installed: a run
+// writes its hooks into its own checkout's hooks file, absolute commands and all.
+const HOOK_COMMAND = /^node (?:.*\/)?machine\/([\w.-]+\.ts)$/;
+
 export function cardHooks(repoRoot = REPO_ROOT): Record<string, unknown> {
   const source = JSON.parse(readFileSync(join(repoRoot, '.mastracode', 'hooks.json'), 'utf8')) as Record<string, unknown>;
   for (const entries of Object.values(source)) {
     if (!Array.isArray(entries)) continue;
     for (const hook of entries as Array<{ command?: unknown }>) {
-      if (typeof hook.command === 'string' && hook.command.startsWith('node machine/')) {
-        hook.command = `node ${join(repoRoot, hook.command.slice('node '.length))}`;
-      }
+      if (typeof hook.command !== 'string') continue;
+      const match = hook.command.match(HOOK_COMMAND);
+      if (match) hook.command = `node ${join(repoRoot, 'machine', match[1])}`;
     }
   }
   return source;
