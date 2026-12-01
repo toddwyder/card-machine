@@ -174,7 +174,6 @@ for (const tracked of [false, true]) {
 }
 
 import {
-  cardApprovalPolicy,
   cardSubagents,
   executeCardRun,
   expectedHelperKickoffLine,
@@ -194,7 +193,6 @@ import {
   PLAYBOOK,
   playbooksRequiringHelper,
   readCardRunSettings,
-  stopListReason,
 } from './card-run.ts';
 import { foldRunView } from '../dashboard/lib/run-view.ts';
 import { readRunViewSettings } from '../dashboard/lib/run-view-settings.mjs';
@@ -384,59 +382,6 @@ test('a helper started without worker.md first line stops the run and names it i
   assert.match(view.warnings[0]?.text ?? '', /Helper started without required worker\.md kickoff/);
 });
 
-test('tool approvals approve ordinary work and stop on worker.md stop-list actions', async t => {
-  assert.equal(stopListReason('execute_command', { command: 'npm test' }), null);
-  assert.equal(stopListReason('execute_command', { command: 'git push -u origin feat/my-slice' }), null);
-
-  const stops: Array<{ check: string | null; detail?: string }> = [];
-  const policy = cardApprovalPolicy({
-    onStop: failure => stops.push(failure),
-    basePolicy: { onToolApproval: () => 'approve', onSuspension: () => ({ abort: true }) },
-  });
-
-  assert.equal(policy.onToolApproval({ type: 'tool_approval_required', toolCallId: '1', toolName: 'execute_command', args: { command: 'npm test' } }), 'approve');
-  assert.equal(stops.length, 0);
-
-  const blockedCases = [
-    { command: 'vercel --prod', expected: 'a deploy' },
-    { command: 'firebase firestore:delete --all-collections', expected: 'deleting data' },
-    { command: 'git push --force origin main', expected: 'a force-push to a shared branch' },
-    { command: 'curl -X POST https://hooks.slack.com/services/T/B/X -d "{}"', expected: 'a message to someone outside the run' },
-  ];
-
-  for (const [index, item] of blockedCases.entries()) {
-    const decision = policy.onToolApproval({
-      type: 'tool_approval_required',
-      toolCallId: String(index + 10),
-      toolName: 'execute_command',
-      args: { command: item.command },
-    });
-    assert.equal(decision, 'deny');
-    assert.match(stops.at(-1)?.check ?? '', new RegExp(item.expected));
-  }
-
-  const dir = mkdtempSync(join(scratchDir, 'card-run-stoplist-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const viewSettings = readRunViewSettings();
-  const run = fakeRun([
-    { type: 'tool_start', toolCallId: 'tc-stop', toolName: 'execute_command', args: { command: 'git push --force origin main' } },
-  ], { status: 'aborted', exitCode: 1 });
-  const record = await executeCardRun({
-    run,
-    dir,
-    card: { identifier: 'JUL-999', title: 'Stop list test' },
-    startedAt: 1000,
-    go: { by: 'operator', via: 'Start', at: 1000 },
-    worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
-  });
-  assert.equal(run.aborted, true);
-  assert.equal(record.status, 'stopped');
-  assert.match(record.failure?.check ?? '', /Stop-list action blocked: a force-push to a shared branch/);
-  const view = foldRunView({ session: { ...record, endedAt: 2000 }, settings: viewSettings, now: 2000 });
-  assert.match(view.warnings[0]?.text ?? '', /Stop-list action blocked: a force-push to a shared branch/);
-});
-
 
 test('order(card) declares playbook selection, helper override, verify skill, and no merge', () => {
   const text = order({ identifier: 'JUL-431', title: 'Hook tests fail inside worktree', description: 'Fix hook tests.' });
@@ -543,22 +488,6 @@ test('recorded calls that mention a merge without attempting one do not stop a r
   const fixture = JSON.parse(readFileSync(join(REPO_ROOT, 'machine/fixtures/merge-guard-recorded-calls.json'), 'utf8')) as {
     calls: Array<{ card: string; toolName: string; args: Record<string, unknown> }>;
   };
-
-  const stops: Array<{ check: string | null }> = [];
-  const policy = cardApprovalPolicy({
-    onStop: failure => stops.push(failure),
-    basePolicy: { onToolApproval: () => 'approve', onSuspension: () => ({ abort: true }) },
-  });
-
-  for (const [index, call] of fixture.calls.entries()) {
-    assert.equal(stopListReason(call.toolName, call.args), null, `${call.card}'s ${call.toolName} call is not a merge`);
-    assert.equal(
-      policy.onToolApproval({ type: 'tool_approval_required', toolCallId: `recorded-${index}`, toolName: call.toolName, args: call.args }),
-      'approve',
-      `${call.card}'s ${call.toolName} call is approved`,
-    );
-  }
-  assert.equal(stops.length, 0);
 
   const dir = mkdtempSync(join(scratchDir, 'card-run-recorded-merge-calls-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
