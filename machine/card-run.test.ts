@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { cardHooks, cardSkillPaths, cardWorkspace, installCardHooks, makeWorktree, REPO_ROOT } from './card-run.ts';
+import { cardHooks, cardSessionPath, cardSkillPaths, cardWorkspace, installCardHooks, makeWorktree, REPO_ROOT } from './card-run.ts';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
 import { HookManager } from '@mastra/code-sdk/hooks/manager';
 
@@ -104,6 +104,32 @@ test('a card run always gets card-machine hooks, whichever checkout it works in'
 
   restore();
   assert.ok(!existsSync(join(worktree, '.mastracode')));
+});
+
+// A card run's shell starts from the systemd unit's PATH, not a login shell's, so the directories
+// holding the user's own tools are put ahead of it: a test that spawns one of those tools finds it
+// here, as CI's setup does. A base PATH that already carries one keeps it once.
+test('a card session PATH carries the user toolchain directories that exist', t => {
+  const root = mkdtempSync(join(scratchDir, 'card-run-path-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = '/usr/local/bin:/usr/bin:/bin';
+  const withTools = join(root, 'with-tools');
+  mkdirSync(join(withTools, '.bun', 'bin'), { recursive: true });
+  mkdirSync(join(withTools, '.local', 'bin'), { recursive: true });
+  const bare = join(root, 'bare');
+  mkdirSync(bare, { recursive: true });
+
+  assert.equal(
+    cardSessionPath({ userHome: withTools, env: { PATH: base } }),
+    `${join(withTools, '.local', 'bin')}:${join(withTools, '.bun', 'bin')}:${base}`,
+    'both toolchain directories come ahead of the base PATH',
+  );
+  assert.equal(cardSessionPath({ userHome: bare, env: { PATH: base } }), base, 'a home with neither leaves the base PATH alone');
+  assert.equal(
+    cardSessionPath({ userHome: withTools, env: { PATH: `${join(withTools, '.bun', 'bin')}:${base}` } }),
+    `${join(withTools, '.local', 'bin')}:${join(withTools, '.bun', 'bin')}:${base}`,
+    'an entry the base PATH already carries is not duplicated',
+  );
 });
 
 // The hooks file is the run's, not the project's. If an agent runs `git add -A`, nothing under
