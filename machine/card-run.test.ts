@@ -712,13 +712,21 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
 
 test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
   const { cardSubagents } = await import('./card-run.ts');
-  const buildSubagents = cardSubagents();
-  assert.equal(buildSubagents[0].tools, undefined);
+  const { tmpdir } = await import('node:os');
+  const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
+  try {
+    mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
+    writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
+    const buildSubagents = cardSubagents(home);
+    assert.equal(buildSubagents[0].tools, undefined);
 
-  const shippingSubagents = cardSubagents(undefined, {
-    verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
-  });
-  assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+    const shippingSubagents = cardSubagents(home, {
+      verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+    });
+    assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
