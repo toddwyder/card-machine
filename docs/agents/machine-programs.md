@@ -10,9 +10,7 @@ of any size, not only a change to the sentence beside it.
 | Program | What it does | sha256 |
 | --- | --- | --- |
 | `scripts/julia-agents.ts` | Runs a machine command with the Julia keys it needs. | `fb430220dd6cbb021fbd4181356a01e925e2cab970dd36587f98b38ff7afc44a` |
-| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `23a11cd08734e957fee29b09e340b324935b7eebfa0299294d69f92d337788d9` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `306afb90486d4ba892164af965e414a3e23f4899b5c5bfd81a3008c90b30e97d` |
+| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `a2a4dde1723300abb0fb472134e44feb3db73b31b19ef5c7e4bd64d524d6082f` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `f9358076991f5814e70d10a084284f4bb44c08b65f9a971fdd145d7c1d0933a9` |
 | `machine/github-app-identity.ts` | Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent. | `6627baedd76d372bf161f617f69115e70dd57698e770006087f37ba53229f865` |
-| `machine/record-a-step.ts` | The card run's step report: refuses an item that names no step of the playbook the run reports in, and writes the items that do name one into the run's record at the moment the session writes them. | `d086e99e793478a8bab223abb460125d500298cb381fd18f4d099f9e48e762a5` |
-| `machine/record-an-action.ts` | The card run's actions: writes a pull request opened or merged into the run's record, so the screen can hold it against the step the run last reported. | `ca61f81ffa0b9324c6d475eac84425db24f92c4ae6d302b8eeefd5066c8c1ad4` |
-| `machine/pull-request-mergeable.ts` | Reads GitHub's own record of whether a pull request can merge, so the run never decides from Babysit's prose. | `1803e2c5a0b1a9ff6668aca56e3a7cce62bf73dbfd7e3b5b5c5ba3818df83107` |
+| `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `a11b5b94898880427913072a097ab147f567569153cb2cb46f6da12fb8c9ff4a` |

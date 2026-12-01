@@ -2,7 +2,7 @@
 // Replays a recorded card session through the model the Run view draws, so what the screen would
 // have shown can be held against what GitHub shows. A recording is one thread's to-do calls and
 // the times it was active; the pull requests are the ground truth for the actions a run took,
-// because the recorded runs predate the action hook.
+// because these recordings carry no actions of their own.
 //
 // Usage: node scripts/replay-run.ts [--db <state.db> --thread <id> | --recording <file>]
 //   [--prs <file>] [--every 60000]

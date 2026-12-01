@@ -10,14 +10,14 @@
 // session and to write the run's own numbers down.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
-import { disagreementIn, PLAYBOOKS_DIR, playbookInPlay, readPlaybooks, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
+import { BEAT_MS, readJson, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
+import { PLAYBOOKS_DIR, playbookInPlay, readPlaybooks } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
 import type { MastraCodeConfig, MCRun } from '@mastra/code-sdk';
@@ -35,7 +35,7 @@ import {
   VERDICT_CHECK_NAME,
   type AppCredentials,
 } from './github-app-identity.ts';
-import { readPullRequestMergeable, type Mergeable } from './pull-request-mergeable.ts';
+import { readPullRequestState, type PullRequestState } from './pull-request-state.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -56,7 +56,7 @@ export type HelperRecord = {
   isError: boolean;
   durationMs: number | null;
 };
-export type CardRunSettings = { timeLimitMs: number; maxTurns: number };
+export type CardRunSettings = { timeLimitMs: number };
 export type StageName = 'build' | 'babysit' | 'shipping';
 export type StageSessionRecord = {
   stage: StageName;
@@ -85,9 +85,6 @@ type RunRecord = {
   tokens: number;
   lastActivityAt: number | null;
   heartbeatAt: number;
-  // The disagreement the run's own actions showed, written once so the Run view and the card say
-  // the same sentence. A run carries on through it; it never changes the result.
-  disagreement?: Disagreement | null;
   helpers?: HelperRecord[];
   sessions?: StageSessionRecord[];
   lastReply?: string;
@@ -111,10 +108,10 @@ async function writeSessionSettings(dir: string): Promise<string> {
   return settings;
 }
 
-// Build-session instructions: match the card to one poteto-mode playbook and declare it,
-// replace "You are running alone" with autonomous helper-using guidance, explicitly override
-// Mastra Code's built-in Subagent Rules, require verification through the repo's verify skill
-// (and control-cli for headless changes), and stop at Opening a PR (never merge).
+// Build-session instructions: tell the session to follow pstack on the card and pick its own
+// playbook, replace "You are running alone" with autonomous helper-using guidance, explicitly
+// override Mastra Code's built-in Subagent Rules, require verification through the repo's verify
+// skill (and control-cli for headless changes), and stop at Opening a PR (never merge).
 export function order(card: Card, homeRoot: string = HOME_ROOT): string {
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
@@ -123,8 +120,6 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
     '',
     card.description ?? '',
     '',
-    'Match this card to a poteto-mode playbook and declare it on its own line in your first message as `Playbook: <playbook-id>` (for example `Playbook: bug-fix`, `Playbook: feature`, or `Playbook: refactoring`).',
-    'Declaring `autopilot-full` or `autopilot-stack` stops the run immediately.',
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
     "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
@@ -141,31 +136,33 @@ export function harnessDocPath(homeRoot: string = HOME_ROOT): string {
   return join(homeRoot, 'docs', 'harness', 'mastra-code.md');
 }
 
-export function readRoleModel(roleId: string, repoRoot: string = REPO_ROOT): string {
-  const file = join(repoRoot, 'dashboard', 'config', 'roles.json');
-  const data = JSON.parse(readFileSync(file, 'utf8')) as {
-    groups?: Array<{ roles?: Array<{ id?: string; default?: string | string[] }> }>;
-  };
-  for (const group of data.groups ?? []) {
-    for (const role of group.roles ?? []) {
-      if (role.id === roleId) {
-        const value = Array.isArray(role.default) ? role.default[0] : role.default;
-        if (typeof value === 'string' && value.trim()) return value.trim();
-      }
-    }
-  }
-  throw new Error(`Role "${roleId}" not found in ${file}`);
+// The models pstack gives each role, read from the file pstack itself reads. A role with no line,
+// or one set to `inherit-parent` / `auto`, runs on the model the run itself runs on, exactly as
+// that file describes: a stage never stops a card because a line is missing.
+export function pstackModelsFile(home = homedir()): string {
+  return process.env.PSTACK_MODELS_FILE || join(home, '.agents', 'pstack-models.md');
 }
 
-export function extractPrUrl(text: string, actions: readonly unknown[] = []): string | null {
+export function readStageModel(roleId: string, fallback: string, file: string = pstackModelsFile()): string {
+  if (!existsSync(file)) return fallback;
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text || text.startsWith('#')) continue;
+    const split = text.indexOf(':');
+    if (split === -1) continue;
+    const roles = text.slice(0, split).split(',').map(role => role.trim().toLowerCase());
+    if (!roles.includes(roleId.trim().toLowerCase())) continue;
+    const value = text.slice(split + 1).trim();
+    if (!value || value === 'inherit-parent' || value === 'auto') return fallback;
+    return value;
+  }
+  return fallback;
+}
+
+export function extractPrUrl(text: string): string | null {
   const prRe = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/g;
   const fromText = text.match(prRe);
   if (fromText?.length) return fromText[fromText.length - 1];
-  for (let i = actions.length - 1; i >= 0; i -= 1) {
-    const serialized = JSON.stringify(actions[i] ?? '');
-    const hit = serialized.match(prRe);
-    if (hit?.length) return hit[hit.length - 1];
-  }
   return null;
 }
 
@@ -183,7 +180,6 @@ export function babysitOrder({
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'babysit.md')} in \`drive\` mode on ${prUrl} for ${card.identifier}: ${card.title}.`,
-    'Playbook: babysit',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine (including running watcher commands as one shell command instead of /loop).`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules: when delegating, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
@@ -207,7 +203,6 @@ export function shippingOrder({
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'shipping.md')} as written on ${prUrl} for ${card.identifier}: ${card.title}.`,
-    'Playbook: shipping',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
@@ -217,23 +212,11 @@ export function shippingOrder({
   ].join('\n');
 }
 
-export function parseShippingOutcome(reply: string): 'merged' | 'fail' | 'unknown' {
-  if (/\bverdict\s*:\s*fail\b/i.test(reply) || (/\bFAIL\b/.test(reply) && !/\b(?:PASS|PASS\+NOTES)\b/.test(reply))) {
-    return 'fail';
-  }
-  if (/\b(?:PASS\+NOTES|PASS)\b/.test(reply) && /\b(?:merged|landed|mergedAt|state["']?\s*[:=]\s*["']?MERGED)\b/i.test(reply)) {
-    return 'merged';
-  }
-  if (/\bFAIL\b/.test(reply)) return 'fail';
-  return 'unknown';
-}
-
 export type StageRunnerInput = {
   stage: StageName;
   attempt: number;
   model: string;
   subagentModel?: string;
-  requireHelper: boolean;
   prompt: string;
   prUrl?: string | null;
 };
@@ -254,7 +237,7 @@ export async function runCardPipeline({
   verifierModel,
   homeRoot = HOME_ROOT,
   runStage,
-  mergeableOfPr,
+  pullRequestStateOf,
   onSessionRecorded,
 }: {
   card: Card;
@@ -263,7 +246,7 @@ export async function runCardPipeline({
   verifierModel: string;
   homeRoot?: string;
   runStage: (input: StageRunnerInput) => Promise<StageRunnerResult>;
-  mergeableOfPr: (prUrl: string) => Promise<Mergeable | null>;
+  pullRequestStateOf: (prUrl: string) => Promise<PullRequestState | null>;
   onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
 }): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
   const sessions: StageSessionRecord[] = [];
@@ -278,7 +261,6 @@ export async function runCardPipeline({
     attempt: 1,
     model: buildModel,
     subagentModel: buildModel,
-    requireHelper: false,
     prompt: order(card, homeRoot),
   });
   const prUrl = build.prUrl ?? extractPrUrl(build.reply);
@@ -314,18 +296,9 @@ export async function runCardPipeline({
       attempt,
       model: buildModel,
       subagentModel: buildModel,
-      requireHelper: false,
       prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
       prUrl,
     });
-    // Only a conflict GitHub reports may stop the run here. Babysit's reply is prose, and JUL-432
-    // ended on its own sentence "No rebase needed". Everything else carries on to Shipping: a pull
-    // request that really conflicts cannot merge, so Shipping reports that failure itself.
-    const conflict = babysit.status === 'finished' && (await mergeableOfPr(prUrl)) === 'CONFLICTING';
-    const conflictFailure: Failure = {
-      check: 'Pull request has a merge conflict',
-      detail: `GitHub reports mergeable: CONFLICTING for ${prUrl}.`,
-    };
     await pushSession({
       stage: 'babysit',
       attempt,
@@ -333,14 +306,13 @@ export async function runCardPipeline({
       prUrl,
       startedAt: babysit.startedAt,
       endedAt: babysit.endedAt,
-      status: conflict ? 'stopped' : babysit.status,
+      status: babysit.status,
       reply: babysit.reply,
-      failure: conflict ? conflictFailure : babysit.failure,
-      outcome: conflict ? 'conflict' : babysit.status === 'finished' ? 'merge-ready' : 'stopped',
+      failure: babysit.failure,
+      outcome: babysit.status === 'finished' ? 'merge-ready' : 'stopped',
     });
-    if (conflict) {
-      return { status: 'stopped', failure: conflictFailure, sessions, prUrl };
-    }
+    // Babysit's own report decides nothing here. JUL-432 ended on its sentence "No rebase needed";
+    // a pull request that really conflicts cannot merge, and Shipping reports that itself.
     if (babysit.status !== 'finished') {
       return {
         status: 'stopped',
@@ -355,11 +327,19 @@ export async function runCardPipeline({
       attempt,
       model: shippingModel,
       subagentModel: verifierModel,
-      requireHelper: true,
       prompt: shippingOrder({ card, prUrl, verifierModel, homeRoot }),
       prUrl,
     });
-    const outcome = shipping.status === 'finished' ? parseShippingOutcome(shipping.reply) : 'stopped';
+    // GitHub's record, not the stage's reply: a run that reports a merge GitHub never saw, or a
+    // PASS the verifier never posted, must not end the card.
+    const state = await pullRequestStateOf(prUrl);
+    const outcome = state?.merged
+      ? 'merged'
+      : state?.verdict === 'failure'
+        ? 'fail'
+        : shipping.status === 'finished'
+          ? 'unknown'
+          : 'stopped';
     await pushSession({
       stage: 'shipping',
       attempt,
@@ -374,6 +354,9 @@ export async function runCardPipeline({
       outcome,
     });
 
+    if (outcome === 'merged') {
+      return { status: 'finished', failure: null, sessions, prUrl };
+    }
     if (shipping.status !== 'finished') {
       return {
         status: 'stopped',
@@ -381,9 +364,6 @@ export async function runCardPipeline({
         sessions,
         prUrl,
       };
-    }
-    if (outcome === 'merged') {
-      return { status: 'finished', failure: null, sessions, prUrl };
     }
     if (outcome === 'fail') {
       shippingFails += 1;
@@ -395,12 +375,15 @@ export async function runCardPipeline({
           prUrl,
         };
       }
-      reviewContext = shipping.reply;
+      reviewContext = `The verifier posted a FAIL verdict on ${prUrl}. Read its findings in its comment there and fix them before leaving the pull request merge-ready.`;
       continue;
     }
     return {
       status: 'stopped',
-      failure: { check: 'Shipping ended without a confirmed merge or FAIL verdict', detail: shipping.reply },
+      failure: {
+        check: 'Shipping ended without a merge or a FAIL verdict on GitHub',
+        detail: `GitHub reports ${prUrl} not merged and its verdict check not failed.`,
+      },
       sessions,
       prUrl,
     };
@@ -462,43 +445,6 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
  * runs on `model`, the model the run itself runs on, so a delegated step cannot drift onto a
  * different account's model than the run it serves.
  */
-// Start begins every card on Autopilot-full. The Run view names it on the card's screen, and the
-// PreToolUse hook in `.mastracode/hooks.json` holds the session's to-do list to its steps.
-export const PLAYBOOK = '';
-
-export const DISALLOWED_PLAYBOOKS = new Set(['autopilot-full', 'autopilot-stack']);
-
-const DELEGATION_LINE_RE = /\b(?:delegate\s+(?:code-writing|implementation|the mechanical edits|the attempts|investigation and the fix)\s+to\s+a?\s*subagent|hand the change to a subagent|spawn\s+N\s+parallel\s+candidates)\b/i;
-
-export type PlaybookHelperRule = { id: string; line: string };
-
-// Reads pstack's playbooks in home (or CARD_PLAYBOOKS_DIR in tests) and lists every playbook
-// whose instructions require delegating to a subagent, quoting the matching line from each.
-export function playbooksRequiringHelper(playbooksDir: string = PLAYBOOKS_DIR): PlaybookHelperRule[] {
-  if (!existsSync(playbooksDir)) return [];
-  const rules: PlaybookHelperRule[] = [];
-  for (const name of readdirSync(playbooksDir).sort()) {
-    if (!name.endsWith('.md')) continue;
-    const id = name.slice(0, -3);
-    if (DISALLOWED_PLAYBOOKS.has(id)) continue;
-    const lines = readFileSync(join(playbooksDir, name), 'utf8').split(/\r?\n/);
-    const match = lines.find(line => DELEGATION_LINE_RE.test(line));
-    if (match) rules.push({ id, line: match.trim() });
-  }
-  return rules;
-}
-
-export function normalizePlaybookId(raw: string): string {
-  return raw.trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '');
-}
-
-export function extractDeclaredPlaybook(text: string): string | null {
-  const match = text.match(/^\s*(?:[-*]\s*)?(?:\*\*)?playbook(?:\*\*)?\s*:\s*`?([a-z0-9][a-z0-9 _-]*)`?/im);
-  if (!match) return null;
-  const id = normalizePlaybookId(match[1]);
-  return id || null;
-}
-
 // Home is the one place shared skills live. A card run keeps working in its own checkout, but
 // pstack and every other skill home carries load from here, not from a copy in the checkout.
 export const HOME_ROOT = '/home/ubuntu/home';
@@ -509,24 +455,14 @@ export const HELPERS_FILE = 'helpers.jsonl';
 export function readCardRunSettings(file: string = CARD_RUN_SETTINGS_PATH): CardRunSettings {
   const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<CardRunSettings>;
   const timeLimitMs = Number(raw?.timeLimitMs);
-  const maxTurns = Number(raw?.maxTurns);
   if (!Number.isFinite(timeLimitMs) || timeLimitMs <= 0) {
     throw new Error(`card-run settings needs a positive timeLimitMs: ${file}`);
   }
-  if (!Number.isFinite(maxTurns) || !Number.isInteger(maxTurns) || maxTurns <= 0) {
-    throw new Error(`card-run settings needs a positive integer maxTurns: ${file}`);
-  }
-  return Object.freeze({ timeLimitMs, maxTurns });
+  return Object.freeze({ timeLimitMs });
 }
 
 export function expectedHelperKickoffLine(homeRoot: string = HOME_ROOT): string {
   return `Read ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'worker.md')} before anything else.`;
-}
-
-export function hasValidHelperKickoff(task: unknown, homeRoot: string = HOME_ROOT): boolean {
-  if (typeof task !== 'string') return false;
-  const firstLine = task.split(/\r?\n/)[0]?.trim() ?? '';
-  return firstLine === expectedHelperKickoffLine(homeRoot);
 }
 
 export function loadPotetoAgent(
@@ -578,12 +514,6 @@ export function runStopFailure({
     return {
       check: 'Card run time limit reached',
       detail: `Stopped after ${Math.round(settings.timeLimitMs / 60_000)} minutes (${settings.timeLimitMs} ms).`,
-    };
-  }
-  if (resultStatus === 'max_turns') {
-    return {
-      check: 'Card run turn limit reached',
-      detail: `Stopped at ${settings.maxTurns} assistant turns.`,
     };
   }
   return { check: threadCheck };
@@ -699,88 +629,6 @@ export function cardWorkspace({
   });
 }
 
-// Card runs always get card-machine's hooks, whichever project's checkout they work in. The hook
-// commands name files in this repository absolutely, so they do not depend on the checkout. Both
-// forms are rebased because the file read here may already be one a card run installed: a run
-// writes its hooks into its own checkout's hooks file, absolute commands and all.
-const HOOK_COMMAND = /^node (?:.*\/)?machine\/([\w.-]+\.ts)$/;
-
-export function cardHooks(repoRoot = REPO_ROOT): Record<string, unknown> {
-  const source = JSON.parse(readFileSync(join(repoRoot, '.mastracode', 'hooks.json'), 'utf8')) as Record<string, unknown>;
-  for (const entries of Object.values(source)) {
-    if (!Array.isArray(entries)) continue;
-    for (const hook of entries as Array<{ command?: unknown }>) {
-      if (typeof hook.command !== 'string') continue;
-      const match = hook.command.match(HOOK_COMMAND);
-      if (match) hook.command = `node ${join(repoRoot, 'machine', match[1])}`;
-    }
-  }
-  return source;
-}
-
-function git(worktree: string, ...args: string[]): string | null {
-  try {
-    return execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
-  }
-}
-
-// The hooks file lives in the checkout for the length of the run, but it must never look like the
-// run's work: an agent's `git add -A` would otherwise commit card-machine's absolute commands into
-// the project. Git can hide it from this worktree alone. A tracked file (card-machine's own) is
-// marked skip-worktree, which keeps modifications out of status and out of `git add -A`. An
-// untracked file is hidden by a per-worktree excludes file, so no other checkout is affected.
-function hideHooksFromGit(worktree: string): () => void {
-  const path = '.mastracode/hooks.json';
-  const tracked = git(worktree, 'ls-files', '--error-unmatch', '--', path) !== null;
-  if (tracked) {
-    const before = git(worktree, 'ls-files', '-v', '--', path) ?? '';
-    if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--skip-worktree', '--', path);
-    return () => {
-      if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--no-skip-worktree', '--', path);
-    };
-  }
-
-  const gitDir = git(worktree, 'rev-parse', '--absolute-git-dir');
-  if (!gitDir) return () => {};
-  const exclude = join(gitDir, 'card-hooks-exclude');
-  const worktreeConfig = join(gitDir, 'config.worktree');
-  const hadWorktreeConfig = existsSync(worktreeConfig);
-  const hadExtension = (git(worktree, 'config', '--get', 'extensions.worktreeConfig') ?? '') === 'true';
-  const beforeExclude = git(worktree, 'config', '--worktree', '--get', 'core.excludesFile');
-  git(worktree, 'config', 'extensions.worktreeConfig', 'true');
-  git(worktree, 'config', '--worktree', 'core.excludesFile', exclude);
-  writeFileSync(exclude, `${path}\n`);
-  return () => {
-    if (beforeExclude === null) git(worktree, 'config', '--worktree', '--unset', 'core.excludesFile');
-    else git(worktree, 'config', '--worktree', 'core.excludesFile', beforeExclude);
-    rmSync(exclude, { force: true });
-    if (!hadExtension) {
-      git(worktree, 'config', '--unset', 'extensions.worktreeConfig');
-      if (!hadWorktreeConfig) rmSync(worktreeConfig, { force: true });
-    }
-  };
-}
-
-// Write the hooks into the checkout for the length of the run, then put back exactly what was
-// there. A checkout with no hooks file is left with none, so the run can still be dropped clean.
-export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { repoRoot?: string } = {}): () => void {
-  const folder = join(worktree, '.mastracode');
-  const file = join(folder, 'hooks.json');
-  const hadFolder = existsSync(folder);
-  const before = existsSync(file) ? readFileSync(file) : null;
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(file, `${JSON.stringify(cardHooks(repoRoot), null, 2)}\n`);
-  const restoreGit = hideHooksFromGit(worktree);
-  return () => {
-    restoreGit();
-    if (before) writeFileSync(file, before);
-    else rmSync(file, { force: true });
-    if (!hadFolder) rmSync(folder, { recursive: true, force: true });
-  };
-}
-
 export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT, githubToken, ghConfigDir }: SessionOptions): MastraCodeConfig {
   let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
@@ -817,10 +665,6 @@ export async function bootSession(
 ) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
-  // The hooks read the playbook Start declared and write each accepted step report and each action
-  // into the session's own folder, which is where the Run view reads them back.
-  process.env.RUN_PLAYBOOK = PLAYBOOK;
-  process.env.RUN_DIR = dir;
   process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
   const { bootLocalAgentController, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
   const booted = await bootLocalAgentController(sessionConfig({
@@ -915,7 +759,7 @@ export async function main() {
     const failure: Failure = { check: 'Open a checkout of its own off main' };
     await writeRecord(dir, {
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: PLAYBOOK, go: go ?? null, worktree: null, failure,
+      playbook: '', go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -927,41 +771,23 @@ export async function main() {
   // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
   let record: RunRecord = {
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure: null,
+    playbook: '', go: go ?? null, worktree: worktree.path, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
   };
-  // A run's actions can outrun its report: a pull request opens while the reported step is still
-  // earlier. The Run view and the card then say the same sentence, once, and the run carries on.
-  let told = false;
-  const noteDisagreement = async (): Promise<void> => {
-    if (told || record.disagreement) return;
-    const reports = (await readLines(join(dir, STEPS))) as StepReport[];
-    const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
-    const mismatch = disagreementIn({ reports, actions, playbook: record.playbook });
-    if (!mismatch) return;
-    told = true;
-    record.disagreement = mismatch;
-    try {
-      await postComment(card.identifier, mismatch.text);
-    } catch (error) {
-      console.error('[card]', (error as Error)?.message ?? error);
-    }
-  };
-
   const beat = setInterval(() => {
     record.heartbeatAt = Date.now();
-    void noteDisagreement().then(() => writeRecord(dir, record));
+    void writeRecord(dir, record);
   }, BEAT_MS);
   await writeRecord(dir, record);
 
   const settings = readCardRunSettings();
-  const shippingModel = readRoleModel('shipping', REPO_ROOT);
-  const verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);
-  let restoreHooks: (() => void) | undefined;
+  // A stage's model comes from pstack's own models file, and a role the file does not name runs on
+  // the model Start chose for the card. Nothing here refuses to boot over a missing line.
+  const shippingModel = readStageModel('shipping', model);
+  const verifierModel = readStageModel('shipping-verifier', model);
   record.sessions = [];
 
   try {
-    restoreHooks = installCardHooks(worktree.path);
     const pipeline = await runCardPipeline({
       card,
       buildModel: model,
@@ -970,15 +796,16 @@ export async function main() {
       homeRoot: HOME_ROOT,
       // GitHub's record of the pull request, read with the same machine identity the stages use.
       // A mint that fails, or no credentials at all, reads as null and carries on to Shipping.
-      mergeableOfPr: async (prUrl: string) => {
+      pullRequestStateOf: async (prUrl: string) => {
         if (!githubCredentials) return null;
         try {
           const { token } = await mintInstallationToken({
             credentials: githubCredentials.machine,
             permissions: MACHINE_TOKEN_PERMISSIONS,
           });
-          return await readPullRequestMergeable({
+          return await readPullRequestState({
             prUrl,
+            verdictCheck: VERDICT_CHECK_NAME,
             env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }),
             cwd: worktree.path,
           });
@@ -1011,12 +838,7 @@ export async function main() {
           const { booted, runMC, autoApprovePolicy } = bootedSession;
           const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
           record.threadId = currentThreadId();
-          let stopReason: Failure | null = null;
-          let runHandle: MCRun | null = null;
-          const triggerStop = (failure: Failure) => {
-            if (!stopReason) stopReason = failure;
-            runHandle?.abort();
-          };
+          const stopReason: Failure | null = null;
           const run = runMC({
             controller: booted.controller,
             session: booted.session,
@@ -1024,12 +846,10 @@ export async function main() {
             mode: 'build',
             thinkingLevel: 'off',
             timeoutMs: settings.timeLimitMs,
-            maxTurns: settings.maxTurns,
             policy: autoApprovePolicy,
             title: `${card.identifier} [${stageInput.stage}#${stageInput.attempt}] ${card.title}`,
             prompt: stageInput.prompt,
           });
-          runHandle = run;
           const stageRecord = await executeCardRun({
             run,
             dir,
@@ -1038,8 +858,6 @@ export async function main() {
             go,
             worktreePath: worktree.path,
             settings,
-            homeRoot: HOME_ROOT,
-            requireHelper: stageInput.requireHelper,
             initialRecord: {
               ...record,
               playbook: stageInput.stage === 'build' ? '' : stageInput.stage,
@@ -1047,10 +865,8 @@ export async function main() {
             },
             currentThreadId,
             getStopReason: () => stopReason,
-            setStopReason: triggerStop,
             onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
           });
-          const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
           const reply = stageRecord.lastReply ?? '';
           return {
             status: stageRecord.status,
@@ -1058,7 +874,7 @@ export async function main() {
             startedAt: stageStartedAt,
             endedAt: Date.now(),
             failure: stageRecord.failure,
-            prUrl: stageInput.prUrl ?? extractPrUrl(reply, actions),
+            prUrl: stageInput.prUrl ?? extractPrUrl(reply),
           };
         } catch (error) {
           console.error('[card]', (error as Error)?.message ?? error);
@@ -1109,7 +925,6 @@ export async function main() {
     };
     await writeRecord(dir, record);
     if (record.status === 'stopped') await commentStop(card, failure);
-    restoreHooks?.();
     if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
   }
 }
@@ -1122,13 +937,10 @@ export async function executeCardRun({
   go,
   worktreePath,
   settings,
-  homeRoot = HOME_ROOT,
   playbooksDir = PLAYBOOKS_DIR,
-  requireHelper = false,
   initialRecord,
   currentThreadId = () => initialRecord?.threadId ?? null,
   getStopReason = () => null,
-  setStopReason,
   onRecordUpdate,
   failedCheckFn = failedCheck,
   writeRecordFn = writeRecord,
@@ -1140,13 +952,10 @@ export async function executeCardRun({
   go: unknown;
   worktreePath: string | null;
   settings: CardRunSettings;
-  homeRoot?: string;
   playbooksDir?: string;
-  requireHelper?: boolean;
   initialRecord?: RunRecord;
   currentThreadId?: () => string | null;
   getStopReason?: () => Failure | null;
-  setStopReason?: (failure: Failure) => void;
   onRecordUpdate?: (record: RunRecord) => void;
   failedCheckFn?: (dir: string, threadId: unknown) => Promise<string | null>;
   writeRecordFn?: (dir: string, record: Record<string, unknown>) => Promise<void>;
@@ -1157,7 +966,7 @@ export async function executeCardRun({
     startedAt,
     endedAt: null,
     status: 'running',
-    playbook: PLAYBOOK,
+    playbook: '',
     go: go ?? null,
     worktree: worktreePath,
     failure: null,
@@ -1185,26 +994,12 @@ export async function executeCardRun({
     await writeRecordFn(dir, record);
   };
 
-  let localStopReason: Failure | null = null;
-  const triggerLocalStop = (failure: Failure) => {
-    if (!localStopReason) localStopReason = failure;
-    setStopReason?.(failure);
-    run.abort();
-  };
-
   const knownPlaybooks = existsSync(playbooksDir) ? readPlaybooks(playbooksDir) : [];
   let assistantText = '';
+  // The playbook the session picked, as the Run view shows it. It is a label on the card's screen
+  // and never a thing the run checks itself against.
   const recordDeclaredPlaybook = (candidate: string | null) => {
-    if (!candidate) return;
-    if (DISALLOWED_PLAYBOOKS.has(candidate)) {
-      record.playbook = candidate;
-      triggerLocalStop({
-        check: `Disallowed playbook declared: ${candidate}`,
-        detail: `Single-card runs must declare a working playbook, not ${candidate}.`,
-      });
-      return;
-    }
-    if (!record.playbook) record.playbook = candidate;
+    if (candidate && !record.playbook) record.playbook = candidate;
   };
 
   let status = 'stopped';
@@ -1216,7 +1011,6 @@ export async function executeCardRun({
       }
       if (event?.type === 'message_update' && event.event?.type === 'text-delta' && typeof event.event.delta === 'string') {
         assistantText += event.event.delta;
-        recordDeclaredPlaybook(extractDeclaredPlaybook(assistantText));
       }
       if (event?.type === 'tool_start') {
         if ((event.toolName === 'task_write' || event.toolName === 'task_update') && event.args && typeof event.args === 'object') {
@@ -1245,12 +1039,6 @@ export async function executeCardRun({
         };
         helpers.push(entry);
         await persistHelpers();
-        if (!hasValidHelperKickoff(event.task, homeRoot)) {
-          triggerLocalStop({
-            check: 'Helper started without required worker.md kickoff',
-            detail: `Helper "${event.agentType}" kickoff must begin with: ${expectedHelperKickoffLine(homeRoot)}`,
-          });
-        }
         await keepCurrent(true);
       }
       if (event?.type === 'subagent_end') {
@@ -1271,38 +1059,16 @@ export async function executeCardRun({
     }
     const result = await run.result;
     resultStatus = result?.status;
-    if (typeof result?.text === 'string') {
-      recordDeclaredPlaybook(extractDeclaredPlaybook(result.text));
-    }
-    if (!record.playbook) {
-      const stepReports = (await readLines(join(dir, STEPS))) as StepReport[];
-      const firstBook = stepReports.find(report => typeof report?.playbook === 'string' && report.playbook)?.playbook ?? null;
-      recordDeclaredPlaybook(firstBook);
-    }
     const finalReply = (typeof result?.text === 'string' && result.text.trim()) ? result.text : assistantText;
     record.lastReply = finalReply;
-    if (!localStopReason && !getStopReason() && (resultStatus === 'completed' || resultStatus === 'done')) {
-      const requiredRule = record.playbook ? playbooksRequiringHelper(playbooksDir).find(rule => rule.id === record.playbook) : undefined;
-      if (requiredRule && helpers.length === 0) {
-        localStopReason = {
-          check: `did not follow pstack: ${record.playbook} requires a helper and none was started`,
-          detail: requiredRule.line,
-        };
-      } else if (requireHelper && helpers.length === 0) {
-        localStopReason = {
-          check: `did not follow pstack: ${record.playbook || 'shipping'} requires a helper and none was started`,
-          detail: 'This stage requires an independent helper subagent.',
-        };
-      }
-    }
-    const stop = localStopReason ?? getStopReason();
+    const stop = getStopReason();
     status = !stop && (resultStatus === 'completed' || resultStatus === 'done') ? 'finished' : 'stopped';
   } catch (error) {
     console.error('[card]', (error as Error)?.message ?? error);
   }
 
-  const stop = localStopReason ?? getStopReason();
-  const threadCheck = status === 'stopped' && !stop && resultStatus !== 'timeout' && resultStatus !== 'max_turns'
+  const stop = getStopReason();
+  const threadCheck = status === 'stopped' && !stop && resultStatus !== 'timeout'
     ? await failedCheckFn(dir, currentThreadId())
     : null;
   const failure = status === 'stopped'

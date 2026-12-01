@@ -24,7 +24,7 @@ const RECORD = 'run.json';
 const PAYLOAD = 'run-payload.json';
 const STATE = 'state.db';
 // What the run itself says about the step it is on and the work it did, appended one line at a
-// time by the session's hooks (see machine/record-a-step.ts and machine/record-an-action.ts).
+// time into the run's own folder.
 export const STEPS = 'steps.jsonl';
 export const ACTIONS = 'actions.jsonl';
 

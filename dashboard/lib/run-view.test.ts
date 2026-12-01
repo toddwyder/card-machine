@@ -194,7 +194,7 @@ test('the playbook Start declared carries the stage until the run reports', () =
 });
 
 test('a report the playbook does not have is not on the screen', () => {
-  // The hook refuses such a report when it is made; the model refuses to draw one that slipped in.
+  // The model refuses to draw a report that names no step of the playbook.
   const outside = runSteps([report('bug-fix', 12, now, 'in_progress', 'Its own work item')]);
   assert.equal(outside.stage, '');
   assert.deepEqual(outside.list, []);

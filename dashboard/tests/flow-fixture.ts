@@ -128,8 +128,8 @@ type RunRecord = {
 // The times a scene may set on a live record; the rest come from `baseRecord`.
 type RecordOverrides = { startedAt?: number; tokens?: number; lastActivityAt?: number };
 
-// Every scene carries what the run wrote down as it worked: the to-do list, the step reports the
-// step hook wrote beside it, and the pull requests the action hook saw it open.
+// Every scene carries what the run wrote down as it worked: the to-do list, the step reports
+// written beside it, and the pull requests it opened.
 type Scene = { tasks: Task[] | null; reports: StepReport[]; actions: RunAction[]; record: RunRecord | null };
 
 // Each scene is the record a real run would leave plus its to-do list. A live scene beats at the
@@ -276,8 +276,8 @@ export function prepare({ scene = 'running', readings = 'normal', now = NOW, rea
   const { tasks, reports, actions, record } = build(now);
   if (record) writeFileSync(RUN_FILE, `${JSON.stringify(record, null, 2)}\n`);
   writeState(tasks, now);
-  // The run's own record of what it reported and what it did, one JSON object per line, the way
-  // the hooks append them. An empty file is the honest shape for a run that has not reported yet.
+  // The run's own record of what it reported and what it did, one JSON object per line. An
+  // empty file is the honest shape for a run that has not reported yet.
   writeFileSync(REPORTS_FILE, reports.map(line => `${JSON.stringify(line)}\n`).join(''));
   writeFileSync(ACTIONS_FILE, actions.map(line => `${JSON.stringify(line)}\n`).join(''));
   writeFileSync(SUBSCRIPTIONS_FILE, JSON.stringify(READINGS[readings](now), null, 2));
