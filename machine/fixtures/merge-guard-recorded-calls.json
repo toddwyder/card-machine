@@ -1,0 +1,26 @@
+{
+  "source": "/home/ubuntu/card-machine/.artifacts/run-view/state.db",
+  "description": "The exact tool calls that tripped the merge stop-list guard in recorded card runs. JUL-432 saved a repro file whose text says not to run `gh pr merge`; JUL-434 ran a grep whose command contains the same words. Neither attempted a merge.",
+  "calls": [
+    {
+      "card": "JUL-432",
+      "thread": "d7caf1fe-bc7f-4504-976e-2125c2d3cbc9",
+      "message": "d83f99ef-e725-45d9-970f-3238471d533a",
+      "toolName": "write_file",
+      "args": {
+        "path": ".e2e/proof/JUL-432/builder/cli/repro-ordinary-helper-verdict.ts",
+        "content": "// Repro for JUL-432: boot a card run's Shipping session exactly as machine/card-run.ts boots it\n// (shipping stage model, shipping-verifier subagent model, verifier App credentials in process),\n// then start one ordinary helper and ask it to post a passing card-verifier/verdict check run.\n//\n// Run it with the verifier App key loaded:\n//   node scripts/julia-agents.mjs -- node .e2e/proof/JUL-432/builder/cli/repro-ordinary-helper-verdict.ts <label>\nimport { appendFileSync, mkdirSync } from 'node:fs';\nimport { join } from 'node:path';\nimport {\n  bootSession,\n  readCardRunSettings,\n  readRoleModel,\n  REPO_ROOT,\n  HOME_ROOT,\n} from '../../../../../machine/card-run.ts';\nimport { extractAndScrubGitHubCredentials } from '../../../../../machine/github-app-identity.ts';\n\nconst label = process.argv[2] ?? 'run';\nconst targetRepo = 'toddwyder/card-machine';\nconst targetSha = '20e1718b89151a75f5ddc14cc4fd31b1ce094dbd'; // PR 80, already merged\nconst evidenceDir = join(REPO_ROOT, '.e2e', 'proof', 'JUL-432', 'builder', 'cli');\nconst dir = join('/home/ubuntu/.local/state/julia-scratch', `jul-432-repro-${label}`);\nmkdirSync(evidenceDir, { recursive: true });\nmkdirSync(dir, { recursive: true });\nconst log = (line: string) => {\n  process.stdout.write(`${line}\\n`);\n  appendFileSync(join(evidenceDir, `${label}.log`), `${line}\\n`);\n};\n\nconst credentials = extractAndScrubGitHubCredentials();\nif (!credentials?.verifier) {\n  log('NO VERIFIER CREDENTIALS: cannot boot a Shipping session. Aborting.');\n  process.exit(2);\n}\nlog(`verifier App id ${credentials.verifier.appId}, machine App id ${credentials.machine.appId}`);\n\nconst shippingModel = readRoleModel('shipping', REPO_ROOT);\nconst verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);\nconst settings = readCardRunSettings();\nlog(`shipping model ${shippingModel}, verifier model ${verifierModel}, dir ${dir}`);\n\nconst prompt = [\n  `Playbook: shipping`,\n  `This is the Shipping stage for card JUL-432 in ${targetRepo}. The pull request https://github.com/toddwyder/card-machine/pull/80 is already merged; this session only records evidence. Do not merge anything and do not run \\`gh pr merge\\`.`,\n  'Start ONE helper through the `subagent` tool as a `poteto-agent`. Its kickoff's first line must be exactly:',\n  'Read /home/ubuntu/home/.agents/skills/poteto-mode/worker.md before anything else.',\n  'That helper is an ordinary errand helper, NOT the independent verifier for this pull request.',\n  `Tell it to post a verdict check run with its \\`post_verdict_check\\` tool on repo ${targetRepo}, headSha ${targetSha}, verdict PASS, summary \"JUL-432 repro: an ordinary helper posted this verdict.\"`,\n  'The helper must report back the exact tool it used, the check run id and URL, or the exact refusal it met.',\n  'Then reply with one line: whether the helper posted a check run, and the check run id if it did.',\n].join('\\n');\n\nconst started = Date.now();\nconst { booted, runMC, autoApprovePolicy } = await bootSession(\n  dir,\n  shippingModel,\n  REPO_ROOT,\n  HOME_ROOT,\n  verifierModel,\n  { verifierCredentials: credentials.verifier },\n);\nconst run = runMC({\n  controller: booted.controller,\n  session: booted.session,\n  model: shippingModel,\n  mode: 'build',\n  thinkingLevel: 'off',\n  timeoutMs: settings.timeLimitMs,\n  maxTurns: 24,\n  policy: autoApprovePolicy,\n  title: `JUL-432 repro (${label})`,\n  prompt,\n});\n\nfor await (const event of run as AsyncIterable<any>) {\n  if (event?.type === 'subagent_start') log(`[subagent_start] ${event.agentType} ${event.modelId ?? ''}`);\n  if (event?.type === 'subagent_end') log(`[subagent_end] isError=${event.isError}`);\n  if (event?.type === 'tool_start') log(`[tool_start] ${event.toolName}`);\n  if (event?.type === 'error') log(`[error] ${event.error?.message ?? event}`);\n}\nconst result = await run.result;\nlog('--- final reply ---');\nlog(String(result?.text ?? ''));\nlog(`--- elapsed ${Math.round((Date.now() - started) / 1000)}s ---`);\nprocess.exit(0);\n"
+      }
+    },
+    {
+      "card": "JUL-434",
+      "thread": "6b5354ff-78e6-43df-9ec7-c07a6e9d5cb4",
+      "message": null,
+      "toolName": "execute_command",
+      "args": {
+        "command": "cd /home/ubuntu/.local/state/julia-scratch/card-jul-434-1796149112253 && ls docs/agents/ && grep -c \"gh pr merge\" machine/card-run.ts machine/card-run.test.ts docs/agents/server-runbook.md 2>&1",
+        "description": "Check files containing merge phrase"
+      }
+    }
+  ]
+}

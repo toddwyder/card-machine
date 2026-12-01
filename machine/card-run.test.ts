@@ -536,35 +536,48 @@ test('a run declaring a helper-requiring playbook without starting a helper stop
   assert.equal(passed.failure, null);
 });
 
-test('gh pr merge and GitHub merge API calls are blocked in build/Babysit and allowed in Shipping', async t => {
-  const mergeCommands = [
-    'gh pr merge 75 --squash --delete-branch',
-    'gh api -X PUT repos/toddwyder/card-machine/pulls/75/merge',
-    'curl -X PUT https://api.github.com/repos/toddwyder/card-machine/pulls/75/merge',
-    'origin pr merge 75',
-  ];
-  for (const command of mergeCommands) {
-    assert.match(stopListReason('execute_command', { command }) ?? '', /merging a pull request/);
-    assert.equal(stopListReason('execute_command', { command }, { allowMerge: true }), null);
-  }
+// The guard read every tool input as if it were a merge. These are the calls recorded in card
+// runs that it stopped: JUL-432 saved a file whose text says not to merge, and JUL-434 grepped
+// for the words. Neither was merging anything, so both runs must carry on.
+test('recorded calls that mention a merge without attempting one do not stop a run', async t => {
+  const fixture = JSON.parse(readFileSync(join(REPO_ROOT, 'machine/fixtures/merge-guard-recorded-calls.json'), 'utf8')) as {
+    calls: Array<{ card: string; toolName: string; args: Record<string, unknown> }>;
+  };
 
-  const dir = mkdtempSync(join(scratchDir, 'card-run-merge-block-'));
+  const stops: Array<{ check: string | null }> = [];
+  const policy = cardApprovalPolicy({
+    onStop: failure => stops.push(failure),
+    basePolicy: { onToolApproval: () => 'approve', onSuspension: () => ({ abort: true }) },
+  });
+
+  for (const [index, call] of fixture.calls.entries()) {
+    assert.equal(stopListReason(call.toolName, call.args), null, `${call.card}'s ${call.toolName} call is not a merge`);
+    assert.equal(
+      policy.onToolApproval({ type: 'tool_approval_required', toolCallId: `recorded-${index}`, toolName: call.toolName, args: call.args }),
+      'approve',
+      `${call.card}'s ${call.toolName} call is approved`,
+    );
+  }
+  assert.equal(stops.length, 0);
+
+  const dir = mkdtempSync(join(scratchDir, 'card-run-recorded-merge-calls-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const run = fakeRun([
-    { type: 'tool_start', toolCallId: 'tc-merge', toolName: 'execute_command', args: { command: 'gh pr merge 75 --squash' } },
-  ], { status: 'aborted', exitCode: 1 });
+  const run = fakeRun(
+    fixture.calls.map((call, index) => ({ type: 'tool_start', toolCallId: `recorded-${index}`, toolName: call.toolName, args: call.args })),
+    { status: 'completed', exitCode: 0 },
+  );
   const record = await executeCardRun({
     run,
     dir,
-    card: { identifier: 'JUL-999', title: 'Merge block test' },
+    card: { identifier: 'JUL-434', title: 'The machine stops card runs on words an agent wrote' },
     startedAt: 1000,
     go: { by: 'operator', via: 'Start', at: 1000 },
     worktreePath: null,
     settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
   });
-  assert.equal(run.aborted, true);
-  assert.equal(record.status, 'stopped');
-  assert.match(record.failure?.check ?? '', /Stop-list action blocked: merging a pull request/);
+  assert.equal(run.aborted, false);
+  assert.equal(record.status, 'finished');
+  assert.equal(record.failure, null);
 });
 
 
@@ -595,7 +608,7 @@ test('order, babysitOrder, and shippingOrder point at home docs/harness/mastra-c
 });
 
 test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records every session', async () => {
-  const seen: Array<{ stage: string; attempt: number; model: string; subagentModel?: string; allowMerge: boolean; requireHelper: boolean }> = [];
+  const seen: Array<{ stage: string; attempt: number; model: string; subagentModel?: string; requireHelper: boolean }> = [];
   const result = await runCardPipeline({
     card: { identifier: 'JUL-431', title: 'Fix hook tests' },
     buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
@@ -608,7 +621,6 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
         attempt: input.attempt,
         model: input.model,
         subagentModel: input.subagentModel,
-        allowMerge: input.allowMerge,
         requireHelper: input.requireHelper,
       });
       if (input.stage === 'build') {
@@ -625,9 +637,9 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
   assert.equal(result.failure, null);
   assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/81');
   assert.deepEqual(seen, [
-    { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', allowMerge: false, requireHelper: false },
-    { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', allowMerge: false, requireHelper: false },
-    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'openai/gpt-6.1-sol', allowMerge: true, requireHelper: true },
+    { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', requireHelper: false },
+    { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', requireHelper: false },
+    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'openai/gpt-6.1-sol', requireHelper: true },
   ]);
   assert.equal(result.sessions.length, 3);
   assert.equal(result.sessions[2].verifierModel, 'openai/gpt-6.1-sol');
