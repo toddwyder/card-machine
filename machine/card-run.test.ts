@@ -709,3 +709,25 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.equal(extractPrUrl('PR: https://github.com/toddwyder/card-machine/pull/84'), 'https://github.com/toddwyder/card-machine/pull/84');
   assert.equal(parseShippingOutcome('Verdict: FAIL'), 'fail');
 });
+
+test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
+  const { cardSubagents } = await import('./card-run.ts');
+  const buildSubagents = cardSubagents();
+  assert.equal(buildSubagents[0].tools, undefined);
+
+  const shippingSubagents = cardSubagents(undefined, {
+    verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+  });
+  assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+});
+
+test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
+  const { shippingOrder } = await import('./card-run.ts');
+  const prompt = shippingOrder({
+    card: { identifier: 'JUL-999', title: 'Test card' },
+    prUrl: 'https://github.com/toddwyder/card-machine/pull/99',
+    verifierModel: 'test/model',
+  });
+  assert.match(prompt, /card-verifier\/verdict/);
+  assert.match(prompt, /post_verdict_check/);
+});

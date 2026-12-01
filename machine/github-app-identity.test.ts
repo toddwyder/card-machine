@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  buildSandboxGitHubEnv,
+  buildVerdictCheckPayload,
+  createVerifierVerdictTool,
+  extractAndScrubGitHubCredentials,
+  MACHINE_APP_ID,
+  MACHINE_BOT_EMAIL,
+  MACHINE_BOT_NAME,
+  MACHINE_TOKEN_PERMISSIONS,
+  VERDICT_CHECK_NAME,
+  VERIFIER_APP_ID,
+} from './github-app-identity.ts';
+
+test('extractAndScrubGitHubCredentials reads both keys into memory and removes secrets and OP_* from env', () => {
+  const env: NodeJS.ProcessEnv = {
+    PATH: '/usr/bin',
+    OP_SERVICE_ACCOUNT_TOKEN: 'sa-secret',
+    OP_CACHE: 'false',
+    GITHUB_APP_ID: '6003075',
+    GITHUB_APP_PRIVATE_KEY: 'machine-key-pem',
+    GITHUB_VERIFIER_APP_ID: '6003704',
+    GITHUB_VERIFIER_PRIVATE_KEY: 'verifier-key-pem',
+    GH_TOKEN: 'stale-personal-token',
+  };
+
+  const creds = extractAndScrubGitHubCredentials(env);
+  assert.deepEqual(creds, {
+    machine: { appId: MACHINE_APP_ID, privateKeyPem: 'machine-key-pem' },
+    verifier: { appId: VERIFIER_APP_ID, privateKeyPem: 'verifier-key-pem' },
+  });
+  assert.equal(env.GITHUB_APP_PRIVATE_KEY, undefined);
+  assert.equal(env.GITHUB_VERIFIER_PRIVATE_KEY, undefined);
+  assert.equal(env.OP_SERVICE_ACCOUNT_TOKEN, undefined);
+  assert.equal(env.OP_CACHE, undefined);
+  assert.equal(env.GH_TOKEN, undefined);
+  assert.equal(env.PATH, '/usr/bin');
+});
+
+test('extractAndScrubGitHubCredentials returns null when neither key is set and throws when only one is set', () => {
+  assert.equal(extractAndScrubGitHubCredentials({ PATH: '/usr/bin' }), null);
+  assert.throws(
+    () => extractAndScrubGitHubCredentials({ GITHUB_APP_PRIVATE_KEY: 'only-machine' }),
+    /Both GITHUB_APP_PRIVATE_KEY and GITHUB_VERIFIER_PRIVATE_KEY must be set/,
+  );
+});
+
+test('buildSandboxGitHubEnv strips secrets, isolates GH_CONFIG_DIR, and sets bot git identity', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'gh-sandbox-env-'));
+  const ghConfigDir = join(scratch, 'gh-config');
+  try {
+    const out = buildSandboxGitHubEnv({
+      baseEnv: {
+        PATH: '/usr/bin',
+        OP_SERVICE_ACCOUNT_TOKEN: 'secret-op',
+        GITHUB_APP_PRIVATE_KEY: 'secret-machine',
+        GITHUB_VERIFIER_PRIVATE_KEY: 'secret-verifier',
+        GITHUB_TOKEN: 'old-token',
+      },
+      token: 'inst-token-123',
+      ghConfigDir,
+    });
+    assert.equal(out.OP_SERVICE_ACCOUNT_TOKEN, undefined);
+    assert.equal(out.GITHUB_APP_PRIVATE_KEY, undefined);
+    assert.equal(out.GITHUB_VERIFIER_PRIVATE_KEY, undefined);
+    assert.equal(out.GITHUB_TOKEN, undefined);
+    assert.equal(out.GH_TOKEN, 'inst-token-123');
+    assert.equal(out.GH_CONFIG_DIR, ghConfigDir);
+    assert.equal(existsSync(ghConfigDir), true);
+    assert.equal(out.GIT_AUTHOR_NAME, MACHINE_BOT_NAME);
+    assert.equal(out.GIT_AUTHOR_EMAIL, MACHINE_BOT_EMAIL);
+    assert.equal(out.GIT_COMMITTER_NAME, MACHINE_BOT_NAME);
+    assert.equal(out.GIT_COMMITTER_EMAIL, MACHINE_BOT_EMAIL);
+    assert.equal(out.GIT_CONFIG_VALUE_1, '!/usr/bin/gh auth git-credential');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('machine token permissions never grant checks:write', () => {
+  assert.equal(MACHINE_TOKEN_PERMISSIONS.checks, 'read');
+  assert.equal(MACHINE_TOKEN_PERMISSIONS.contents, 'write');
+  assert.equal(MACHINE_TOKEN_PERMISSIONS.pull_requests, 'write');
+});
+
+test('buildVerdictCheckPayload maps PASS, PASS+NOTES, and FAIL to check-run conclusions and rejects bad inputs', () => {
+  const sha = 'a'.repeat(40);
+  const pass = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: 'Verified live.' });
+  assert.equal(pass.body.name, VERDICT_CHECK_NAME);
+  assert.equal(pass.body.conclusion, 'success');
+  assert.equal(pass.body.output.title, 'PASS');
+
+  const notes = buildVerdictCheckPayload({ repo: 'owner/sample-repo', headSha: sha, verdict: 'PASS+NOTES', summary: 'Verified with note.', details: 'Minor note.' });
+  assert.equal(notes.body.conclusion, 'success');
+  assert.equal(notes.body.output.text, 'Minor note.');
+
+  const fail = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'FAIL', summary: 'Broken check.' });
+  assert.equal(fail.body.conclusion, 'failure');
+
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'not-a-repo', headSha: sha, verdict: 'PASS', summary: 'ok' }), /Invalid repository/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: 'short', verdict: 'PASS', summary: 'ok' }), /Invalid 40-character headSha/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: '   ' }), /summary must not be empty/);
+});
+
+test('createVerifierVerdictTool builds a Mastra tool named post_verdict_check', () => {
+  const tool = createVerifierVerdictTool({ appId: VERIFIER_APP_ID, privateKeyPem: 'pem' });
+  assert.equal(tool.id, 'post_verdict_check');
+  assert.ok(tool.inputSchema);
+});

@@ -26,6 +26,15 @@ import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-ava
 import { loadSettings, resolveLspSetting } from '@mastra/code-sdk/onboarding/settings';
 import { postComment } from '../scripts/linear-cli.mjs';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
+import {
+  buildSandboxGitHubEnv,
+  createVerifierVerdictTool,
+  extractAndScrubGitHubCredentials,
+  MACHINE_TOKEN_PERMISSIONS,
+  mintInstallationToken,
+  VERDICT_CHECK_NAME,
+  type AppCredentials,
+} from './github-app-identity.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -82,7 +91,7 @@ type RunRecord = {
   sessions?: StageSessionRecord[];
   lastReply?: string;
 };
-type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; subagentModel?: string; repo?: string; dir: string; homeRoot?: string };
+type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; subagentModel?: string; repo?: string; dir: string; homeRoot?: string; githubToken?: string; ghConfigDir?: string };
 
 // A partial settings file is merged over the stock defaults. It carries only what the session
 // needs to behave: the built-in helpers, and a trace for each model call. The model every helper
@@ -201,7 +210,7 @@ export function shippingOrder({
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
-    `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), and post PASS, PASS+NOTES, or FAIL on the PR.`,
+    `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), post its verdict check run (${VERDICT_CHECK_NAME}) on the PR's current head SHA with its \`post_verdict_check\` tool, and post a short PASS, PASS+NOTES, or FAIL comment on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
   ].join('\n');
@@ -523,7 +532,10 @@ export function hasValidHelperKickoff(task: unknown, homeRoot: string = HOME_ROO
   return firstLine === expectedHelperKickoffLine(homeRoot);
 }
 
-export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+export function loadPotetoAgent(
+  homeRoot: string = HOME_ROOT,
+  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
+): AgentControllerSubagent {
   const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
   const raw = readFileSync(file, 'utf8');
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -541,12 +553,16 @@ export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSu
     name: id,
     description,
     instructions,
+    ...(verifierCredentials ? { tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) } } : {}),
     maxSteps: 1000,
   };
 }
 
-export function cardSubagents(homeRoot: string = HOME_ROOT): AgentControllerSubagent[] {
-  return [loadPotetoAgent(homeRoot)];
+export function cardSubagents(
+  homeRoot: string = HOME_ROOT,
+  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
+): AgentControllerSubagent[] {
+  return [loadPotetoAgent(homeRoot, { verifierCredentials })];
 }
 
 const STOP_LIST_RULES: Array<{ label: string; toolPattern?: RegExp; textPattern: RegExp }> = [
@@ -702,12 +718,16 @@ export function cardWorkspace({
   configDir = '.mastracode',
   plansDir,
   backgroundToolsEnabled = false,
+  githubToken,
+  ghConfigDir,
 }: {
   repo: string;
   homeRoot?: string;
   configDir?: string;
   plansDir?: string;
   backgroundToolsEnabled?: boolean;
+  githubToken?: string;
+  ghConfigDir?: string;
 }) {
   const skillPaths = cardSkillPaths({ repo, homeRoot, configDir });
   const allowedPaths = [...new Set([...skillPaths, tmpdir(), '/tmp', ...(plansDir ? [resolve(plansDir)] : [])])];
@@ -734,7 +754,7 @@ export function cardWorkspace({
       timeout: 30_000,
       workingDirectory: repo,
       env: {
-        ...process.env,
+        ...buildSandboxGitHubEnv({ baseEnv: process.env, token: githubToken, ghConfigDir }),
         PATH: cardSessionPath(),
         FORCE_COLOR: '1',
         CLICOLOR_FORCE: '1',
@@ -832,7 +852,7 @@ export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { r
   };
 }
 
-export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT }: SessionOptions): MastraCodeConfig {
+export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT, githubToken, ghConfigDir }: SessionOptions): MastraCodeConfig {
   let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
     cwd: repo,
@@ -845,7 +865,7 @@ export function sessionConfig({ settingsPath, subagents, model, subagentModel, r
     disableBuiltinTools: ['ask_user', 'submit_plan'],
     plansDir: join(dir, 'plans'),
     planApprovalStartsGoal: false,
-    workspace: () => (workspace ??= cardWorkspace({ repo, homeRoot, plansDir: join(dir, 'plans') })),
+    workspace: () => (workspace ??= cardWorkspace({ repo, homeRoot, plansDir: join(dir, 'plans'), githubToken, ghConfigDir })),
     hostInstructions: readFileSync(join(homeRoot, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), 'utf8'),
     coAuthor: {
       name: 'mastracode',
@@ -854,7 +874,18 @@ export function sessionConfig({ settingsPath, subagents, model, subagentModel, r
   };
 }
 
-export async function bootSession(dir: string, model: string, repo: string, homeRoot = HOME_ROOT, subagentModel?: string) {
+export async function bootSession(
+  dir: string,
+  model: string,
+  repo: string,
+  homeRoot = HOME_ROOT,
+  subagentModel?: string,
+  {
+    githubToken,
+    ghConfigDir,
+    verifierCredentials,
+  }: { githubToken?: string; ghConfigDir?: string; verifierCredentials?: AppCredentials } = {},
+) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
   // The hooks read the playbook Start declared and write each accepted step report and each action
@@ -870,7 +901,9 @@ export async function bootSession(dir: string, model: string, repo: string, home
     subagentModel,
     repo,
     homeRoot,
-    subagents: cardSubagents(homeRoot),
+    githubToken,
+    ghConfigDir,
+    subagents: cardSubagents(homeRoot, { verifierCredentials }),
   }));
   return { booted, runMC, autoApprovePolicy };
 }
@@ -940,6 +973,7 @@ const valueAfter = (name: string): string | null => {
 };
 
 export async function main() {
+  const githubCredentials = extractAndScrubGitHubCredentials(process.env);
   const payloadPath = valueAfter('--payload');
   if (!payloadPath || !existsSync(payloadPath)) throw new Error('No card to run.');
   const { card, model, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
@@ -1013,7 +1047,19 @@ export async function main() {
         const stageStartedAt = Date.now();
         let bootedSession: Awaited<ReturnType<typeof bootSession>> | null = null;
         try {
-          bootedSession = await bootSession(dir, stageInput.model, worktree.path, HOME_ROOT, stageInput.subagentModel);
+          const githubToken = githubCredentials
+            ? (await mintInstallationToken({
+                credentials: githubCredentials.machine,
+                permissions: MACHINE_TOKEN_PERMISSIONS,
+              })).token
+            : undefined;
+          const ghConfigDir = githubToken ? join(dir, 'gh-config') : undefined;
+          const verifierCredentials = stageInput.stage === 'shipping' ? githubCredentials?.verifier : undefined;
+          bootedSession = await bootSession(dir, stageInput.model, worktree.path, HOME_ROOT, stageInput.subagentModel, {
+            githubToken,
+            ghConfigDir,
+            verifierCredentials,
+          });
           const { booted, runMC, autoApprovePolicy } = bootedSession;
           const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
           record.threadId = currentThreadId();
