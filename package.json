@@ -25,8 +25,9 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@e2e-dev/core": "^0.24.0",
-    "@e2e-dev/web": "^0.16.1",
+    "@ai-sdk/openai-compatible": "^3.0.97",
+    "@e2e-dev/core": "^0.26.0",
+    "@e2e-dev/web": "^0.17.1",
     "@firebase/rules-unit-testing": "6.0.0",
     "@mastra/code-sdk": "1.21.0",
     "@mastra/core": "1.86.0",
@@ -37,8 +38,9 @@
     "@types/node": "24.10.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "ai": "^7.0.186",
     "dependency-cruiser": "18.8.0",
-    "e2e": "^0.24.0",
+    "e2e": "^0.26.0",
     "firebase-tools": "15.37.0",
     "oxlint": "1.95.0",
     "typescript": "5.9.3"
