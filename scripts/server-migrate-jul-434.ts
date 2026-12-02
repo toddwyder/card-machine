@@ -115,7 +115,17 @@ export function parseLatestRunnerRelease(release: unknown): RunnerReleaseAsset {
 }
 
 export function resolveLatestRunnerRelease(): RunnerReleaseAsset {
-  const raw = execFileSync('gh', ['api', 'repos/actions/runner/releases/latest'], { encoding: 'utf8' });
+  const headers = [
+    '-H', 'Accept: application/vnd.github+json',
+    '-H', 'User-Agent: card-machine',
+  ];
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  if (token) headers.push('-H', `Authorization: Bearer ${token}`);
+  const raw = execFileSync(
+    'curl',
+    ['-fsSL', ...headers, 'https://api.github.com/repos/actions/runner/releases/latest'],
+    { encoding: 'utf8' },
+  );
   return parseLatestRunnerRelease(JSON.parse(raw));
 }
 
