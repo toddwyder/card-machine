@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-  LEAD_DEFAULT_MODEL,
-  VERIFIER_DEFAULT_MODEL,
   parsePstackModels,
   pstackModelsFile,
   readCardStageModels,
@@ -31,16 +29,16 @@ test('parsePstackModels reads comma-separated roles and normalizes spaces and hy
   const parsed = parsePstackModels([
     '# comment',
     'feature, refactoring: prov/m-feat',
-    'Shipping verifier: openai/gpt-6.1-sol',
-    'shipping: commandcode/deepseek/deepseek-v4.1-flash',
+    'Shipping verifier: prov/m-verif',
+    'shipping: prov/m-ship',
   ].join('\n'));
   assert.equal(parsed.get('feature'), 'prov/m-feat');
   assert.equal(parsed.get('refactoring'), 'prov/m-feat');
-  assert.equal(parsed.get('shipping-verifier'), 'openai/gpt-6.1-sol');
-  assert.equal(parsed.get('shipping'), 'commandcode/deepseek/deepseek-v4.1-flash');
+  assert.equal(parsed.get('shipping-verifier'), 'prov/m-verif');
+  assert.equal(parsed.get('shipping'), 'prov/m-ship');
 });
 
-test('readStartModel and readCardStageModels read stages and verifier from pstack-models.md', () => {
+test('readStartModel and readCardStageModels read every distinct stage line from pstack-models.md', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pstack-models-test-'));
   try {
     const file = join(dir, 'pstack-models.md');
@@ -51,32 +49,49 @@ test('readStartModel and readCardStageModels read stages and verifier from pstac
       'shipping-verifier: prov/verifier-a',
     ].join('\n'));
     assert.equal(readStartModel(file), 'prov/build-a');
-    assert.deepEqual(readCardStageModels('fallback', file), {
+    assert.equal(readStageModel('shipping-verifier', file), 'prov/verifier-a');
+    assert.deepEqual(readCardStageModels(file), {
       build: 'prov/build-a',
       babysit: 'prov/babysit-a',
       shipping: 'prov/shipping-a',
       verifier: 'prov/verifier-a',
     });
-
-    writeFileSync(file, [
-      'build: prov/build-a',
-      'babysit: inherit-parent',
-      'shipping: auto',
-      'shipping-verifier: prov/verifier-b',
-    ].join('\n'));
-    assert.equal(readStageModel('shipping-verifier', 'fallback', file), 'prov/verifier-b');
-    assert.equal(readCardStageModels('fallback', file).verifier, 'prov/verifier-b');
-    assert.equal(readCardStageModels('fallback', file).babysit, 'prov/build-a');
-    assert.equal(readCardStageModels('fallback', file).shipping, 'prov/build-a');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('missing pstack-models.md falls back to default constants without reading roles.json or lead-model', () => {
+test('empty or missing pstack-models.md refuses with the missing lines and models file path', () => {
   const source = readFileSync(new URL('./model-settings.ts', import.meta.url), 'utf8');
   assert.equal(source.includes('roles.json'), false);
   assert.equal(source.includes('lead-model'), false);
-  assert.equal(readStartModel('/nonexistent/pstack-models.md'), LEAD_DEFAULT_MODEL);
-  assert.equal(readCardStageModels(LEAD_DEFAULT_MODEL, '/nonexistent/pstack-models.md').verifier, VERIFIER_DEFAULT_MODEL);
+
+  const dir = mkdtempSync(join(tmpdir(), 'pstack-models-empty-'));
+  try {
+    const empty = join(dir, 'empty-models.md');
+    writeFileSync(empty, '');
+    assert.throws(() => readStartModel(empty), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('build') && msg.includes(empty);
+    });
+    assert.throws(() => readCardStageModels(empty), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('build') && msg.includes('babysit') && msg.includes('shipping') && msg.includes('shipping-verifier') && msg.includes(empty);
+    });
+
+    const missingVerifier = join(dir, 'no-verifier.md');
+    writeFileSync(missingVerifier, 'build: prov/b\nbabysit: prov/bab\nshipping: prov/s\n');
+    assert.throws(() => readCardStageModels(missingVerifier), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('shipping-verifier') && msg.includes(missingVerifier);
+    });
+
+    const nonexistent = join(dir, 'does-not-exist.md');
+    assert.throws(() => readCardStageModels(nonexistent), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes(nonexistent);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

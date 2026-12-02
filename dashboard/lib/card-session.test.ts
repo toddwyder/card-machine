@@ -305,3 +305,39 @@ test('Start refuses a card when free-space threshold exceeds what the server has
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Start refuses a card when shipping-verifier line is missing from models file, writes stopped record with no worktree, and launches no unit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-missing-verifier-'));
+  const modelsFile = join(dir, 'pstack-models.md');
+  writeFileSync(modelsFile, ['build: prov/b', 'babysit: prov/bab', 'shipping: prov/s'].join('\n') + '\n');
+  let launched = false;
+  try {
+    await assert.rejects(
+      () => startCard(
+        { identifier: 'JUL-434', title: 'Missing verifier line' },
+        {
+          dir,
+          modelsFile,
+          now: 1796166459999,
+          checkResources: async () => ({ ok: true, problems: [] }),
+          launch: async () => { launched = true; },
+          confirm: async () => {},
+        },
+      ),
+      (error: unknown) => {
+        const message = String((error as Error)?.message ?? error);
+        return (error as { status?: number }).status === 400
+          && message.includes('shipping-verifier')
+          && message.includes(modelsFile);
+      },
+    );
+    assert.equal(launched, false);
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.worktree, null);
+    assert.equal(String(record.failure?.detail ?? '').includes('shipping-verifier'), true);
+    assert.equal(String(record.failure?.detail ?? '').includes(modelsFile), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

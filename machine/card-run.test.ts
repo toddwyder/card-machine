@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,6 @@ import {
   HOME_ROOT,
   makeWorktree,
   order,
-  pstackModelsFile,
   readCardRunSettings,
   readStageModel,
   REPO_ROOT,
@@ -162,41 +162,36 @@ test('a card-run settings file carrying only timeLimitMs is accepted and maxTurn
 // A stage's model comes from the file pstack itself reads. A role the file never names, or one set
 // to inherit-parent or auto, runs on the model Start chose for the card, and a stage never stops a
 // card over a missing line: reading this file must not throw.
-test('readStageModel reads the model pstack names for a role and falls back for inherit-parent, auto, and a missing role', t => {
-  const dir = mkdtempSync(join(scratchDir, 'card-run-stage-models-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+test('readStageModel reads the model pstack names for a role and throws for inherit-parent, auto, and a missing role', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-models-'));
   const file = join(dir, 'pstack-models.md');
-  writeFileSync(
-    file,
-    [
-      '# defaults: 3',
-      '',
-      'shipping: openai/gpt-6.1-sol',
-      'shipping-verifier, verifier: commandcode/deepseek/deepseek-v4.1-flash',
-      'judgment and prose: inherit-parent',
-      'swarm workers: auto',
-      'a line with no colon at all',
-      'feature: ',
-    ].join('\n') + '\n',
-  );
-
-  const previous = process.env.PSTACK_MODELS_FILE;
-  process.env.PSTACK_MODELS_FILE = file;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PSTACK_MODELS_FILE;
-    else process.env.PSTACK_MODELS_FILE = previous;
-  });
-
-  assert.equal(pstackModelsFile(), file, 'the file pstack reads is the one the run reads');
-  assert.equal(readStageModel('shipping', 'fallback/model'), 'openai/gpt-6.1-sol');
-  assert.equal(readStageModel('shipping-verifier', 'fallback/model'), 'commandcode/deepseek/deepseek-v4.1-flash');
-  assert.equal(readStageModel('verifier', 'fallback/model'), 'commandcode/deepseek/deepseek-v4.1-flash', 'a role named on a shared line reads the same model');
-  assert.equal(readStageModel('judgment and prose', 'fallback/model'), 'fallback/model', 'inherit-parent runs on the run\'s own model');
-  assert.equal(readStageModel('swarm workers', 'fallback/model'), 'fallback/model', 'auto runs on the run own model');
-  assert.equal(readStageModel('perf-issue', 'fallback/model'), 'fallback/model', 'a role the file never names falls back');
-  assert.equal(readStageModel('feature', 'fallback/model'), 'fallback/model', 'a role set to nothing falls back');
-  assert.equal(readStageModel('shipping', 'fallback/model', join(dir, 'not-written.md')), 'fallback/model', 'a file that is not there falls back');
-  assert.doesNotThrow(() => readStageModel('shipping', 'fallback/model', file));
+  try {
+    writeFileSync(file, [
+      '# comment',
+      'build: prov/build-model',
+      'shipping: prov/shipping-model',
+      'shipping-verifier: prov/verifier-model',
+      'babysit: inherit-parent',
+      'retro: auto',
+    ].join('\n'));
+    assert.equal(readStageModel('build', file), 'prov/build-model');
+    assert.equal(readStageModel('shipping', file), 'prov/shipping-model');
+    assert.equal(readStageModel('shipping-verifier', file), 'prov/verifier-model');
+    assert.throws(() => readStageModel('babysit', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('babysit') && msg.includes(file);
+    });
+    assert.throws(() => readStageModel('retro', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('retro') && msg.includes(file);
+    });
+    assert.throws(() => readStageModel('missing-role', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('missing-role') && msg.includes(file);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun {
@@ -797,4 +792,110 @@ test('shippingOrder instructs the verifier to post card-verifier/verdict with po
   });
   assert.ok(prompt.includes('card-verifier/verdict'));
   assert.ok(prompt.includes('post_verdict_check'));
+});
+
+test('replayed run with distinct stage lines records every session and helper start with its model from pstack-models.md', async () => {
+  const { readCardStageModels, executeCardRun, VERIFIER_SUBAGENT_ID } = await import('./card-run.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-replay-models-'));
+  const modelsFile = join(dir, 'pstack-models.md');
+  writeFileSync(modelsFile, [
+    'build: prov/distinct-build-model',
+    'babysit: prov/distinct-babysit-model',
+    'shipping: prov/distinct-shipping-model',
+    'shipping-verifier: prov/distinct-verifier-model',
+  ].join('\n') + '\n');
+  try {
+    const stageModels = readCardStageModels(modelsFile);
+    let record: any = {
+      card: 'JUL-434',
+      title: 'Replay distinct stage models',
+      startedAt: 1000,
+      endedAt: null,
+      status: 'running',
+      playbook: '',
+      go: { by: 'test' },
+      worktree: null,
+      failure: null,
+      threadId: null,
+      tokens: 0,
+      lastActivityAt: 1000,
+      heartbeatAt: 1000,
+      helpers: [],
+      sessions: [],
+    };
+    const makeReplayRun = (events: any[], finalText: string) => ({
+      async *[Symbol.asyncIterator]() {
+        for (const ev of events) yield ev;
+      },
+      result: Promise.resolve({ status: 'completed', text: finalText }),
+    });
+
+    const pipeline = await runCardPipeline({
+      card: { identifier: 'JUL-434', title: 'Replay distinct stage models' },
+      buildModel: stageModels.build,
+      babysitModel: stageModels.babysit,
+      shippingModel: stageModels.shipping,
+      verifierModel: stageModels.verifier,
+      pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+      pullRequestStateOf: async () => ({ merged: true, headSha: '64a675e', verdict: 'success' }),
+      onSessionRecorded: async entry => {
+        record.sessions = [...record.sessions, entry];
+      },
+      runStage: async stageInput => {
+        const events = stageInput.stage === 'shipping'
+          ? [
+              { type: 'subagent_start', toolCallId: 'ship-helper', agentType: 'poteto-agent', task: 'check pr' },
+              { type: 'subagent_end', toolCallId: 'ship-helper', result: 'ok', isError: false, durationMs: 10 },
+              { type: 'subagent_start', toolCallId: 'ship-verifier', agentType: VERIFIER_SUBAGENT_ID, task: 'verify pr' },
+              { type: 'subagent_end', toolCallId: 'ship-verifier', result: 'PASS', isError: false, durationMs: 15 },
+            ]
+          : [
+              { type: 'subagent_start', toolCallId: `${stageInput.stage}-helper`, agentType: 'poteto-agent', task: `work ${stageInput.stage}` },
+              { type: 'subagent_end', toolCallId: `${stageInput.stage}-helper`, result: 'ok', isError: false, durationMs: 10 },
+            ];
+        const stageRec = await executeCardRun({
+          run: makeReplayRun(events, `Done ${stageInput.stage}`) as any,
+          dir,
+          card: { identifier: 'JUL-434', title: 'Replay distinct stage models' },
+          startedAt: 1000,
+          go: { by: 'test' },
+          worktreePath: null,
+          settings: { timeLimitMs: 60_000 },
+          initialRecord: { ...record, helpers: [...record.helpers] },
+          defaultHelperModel: stageInput.subagentModel ?? stageInput.model,
+          verifierModel: stageInput.stage === 'shipping' ? stageModels.verifier : undefined,
+          onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
+        });
+        return {
+          status: stageRec.status,
+          reply: stageRec.lastReply ?? '',
+          startedAt: 1001,
+          endedAt: 1002,
+          failure: stageRec.failure,
+          prUrl: stageInput.prUrl ?? null,
+        };
+      },
+    });
+
+    assert.equal(pipeline.status, 'finished');
+    assert.deepEqual(
+      pipeline.sessions.map(s => ({ stage: s.stage, model: s.model, verifierModel: s.verifierModel })),
+      [
+        { stage: 'build', model: 'prov/distinct-build-model', verifierModel: undefined },
+        { stage: 'babysit', model: 'prov/distinct-babysit-model', verifierModel: undefined },
+        { stage: 'shipping', model: 'prov/distinct-shipping-model', verifierModel: 'prov/distinct-verifier-model' },
+      ],
+    );
+    assert.deepEqual(
+      record.helpers.map((h: any) => ({ id: h.toolCallId, agentType: h.agentType, modelId: h.modelId })),
+      [
+        { id: 'build-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-build-model' },
+        { id: 'babysit-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-babysit-model' },
+        { id: 'ship-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-shipping-model' },
+        { id: 'ship-verifier', agentType: VERIFIER_SUBAGENT_ID, modelId: 'prov/distinct-verifier-model' },
+      ],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
