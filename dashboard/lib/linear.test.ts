@@ -1,20 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listReady, getReadyCard, getCard } from './linear.js';
+import { listReady, getReadyCard, getCard } from './linear.ts';
 
-const card = (identifier, createdAt = '2026-10-28T00:00:00Z', state = 'Ready') => ({
+type CardNode = {
+  id: string;
+  identifier: string;
+  title: string;
+  createdAt: string;
+  state: { name: string };
+  team: { name: string };
+};
+
+const card = (identifier: string, createdAt = '2026-10-28T00:00:00Z', state = 'Ready'): CardNode => ({
   id: identifier, identifier, title: `Title ${identifier}`, createdAt,
   state: { name: state }, team: { name: 'Julia-next' },
 });
-const response = (nodes, pageInfo = { hasNextPage: false, endCursor: null }) =>
+const response = (nodes: unknown[], pageInfo: { hasNextPage: boolean; endCursor: unknown } = { hasNextPage: false, endCursor: null }) =>
   Response.json({ data: { issues: { nodes, pageInfo } } });
-const opts = fetchImpl => ({ apiKey: 'test-secret', fetchImpl });
+const opts = (fetchImpl: typeof fetch) => ({ apiKey: 'test-secret', fetchImpl });
 
 test('reads every page fresh and sorts every Ready card newest first', async () => {
-  const calls = [];
+  const calls: RequestInit[] = [];
   const options = opts(async (_url, init) => {
+    if (!init) throw new Error('expected a request');
     calls.push(init);
-    const { variables, query } = JSON.parse(init.body);
+    const { variables, query } = JSON.parse(String(init.body));
     assert.ok(query.includes('Julia-next'));
     assert.match(query, /Ready/);
     return variables.after === null
@@ -50,7 +60,7 @@ test('names configuration, provider, HTTP and connection failures without leakin
 });
 
 test('non-2xx replies keep the provider explanation, stay bounded and survive non-JSON bodies', async () => {
-  const reply = (body, status) => opts(async () => new Response(body, { status }));
+  const reply = (body: string, status: number) => opts(async () => new Response(body, { status }));
   await assert.rejects(listReady(reply(JSON.stringify({ errors: [{ message: 'Field "team" is unknown test-secret' }] }), 400)), /HTTP 400\. Field "team" is unknown \[redacted\]/);
   await assert.rejects(listReady(reply('<html>Bad gateway</html>', 502)), /HTTP 502\.$/);
   await assert.rejects(listReady(reply('', 401)), /HTTP 401\.$/);
@@ -60,7 +70,7 @@ test('non-2xx replies keep the provider explanation, stay bounded and survive no
 });
 
 test('replies that fail partway through are connection failures, not malformed JSON', async () => {
-  const brokenReply = name => async () => new Response(new ReadableStream({
+  const brokenReply = (name: string) => async () => new Response(new ReadableStream({
     start(controller) {
       controller.enqueue(new TextEncoder().encode('{"data":{"issues":'));
       controller.error(Object.assign(new Error('reply broke'), { name }));
@@ -79,31 +89,52 @@ test('rejects broken pagination and duplicate cards instead of dropping cards', 
 });
 
 test('Start lookup is a fresh read and rejects non-Ready or missing cards', async () => {
-  assert.equal((await getReadyCard('JUL-1', opts(async () => response([card('JUL-1')])))).title, 'Title JUL-1');
+  assert.equal((await getReadyCard('JUL-1', opts(async () => response([card('JUL-1')]))))?.title, 'Title JUL-1');
   assert.equal(await getReadyCard('JUL-2', opts(async () => response([card('JUL-1')]))), null);
 });
 
-const full = (overrides = {}) => ({
+const project = (name = 'recipes', labels: Array<{ name: string; parent: { name: string } | null }> = [{ name: 'julia-next', parent: { name: 'Repo' } }]) => ({
+  name, labels: { nodes: labels },
+});
+const full = (overrides: Record<string, unknown> = {}) => ({
   id: 'uuid', identifier: 'JUL-419', title: 'Start on the Run view', description: 'The card body',
   url: 'https://linear.app/julia-next/issue/JUL-419/start', createdAt: '2026-11-27T00:00:00Z',
-  state: { name: 'Ready' }, team: { name: 'Julia-next' }, ...overrides,
+  state: { name: 'Ready' }, team: { name: 'Julia-next' }, project: project(), ...overrides,
 });
-const issue = node => opts(async () => Response.json({ data: { issue: node } }));
+const issue = (node: unknown) => opts(async () => Response.json({ data: { issue: node } }));
+const refusedAsUnexpected = (error: unknown): boolean => error instanceof Error && error.message.includes('unexpected card');
 
-test('the card Start hands the session carries its title, body and address', async () => {
-  let asked;
-  const fetchImpl = async (_url, init) => {
-    asked = JSON.parse(init.body);
+test('the card Start hands the session carries its title, body, address and the repo its project names', async () => {
+  let asked: { variables: { id?: string }; query: string } | undefined;
+  const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
+    asked = JSON.parse(String(init?.body));
     return Response.json({ data: { issue: full() } });
   };
-  const read = await getCard('JUL-419', opts(fetchImpl));
-  assert.equal(asked.variables.id, 'JUL-419');
-  assert.match(asked.query, /description/);
+  const read = await getCard('JUL-419', { apiKey: 'test-secret', fetchImpl });
+  assert.equal(asked?.variables.id, 'JUL-419');
+  assert.match(String(asked?.query), /description/);
   assert.deepEqual(read, {
     id: 'uuid', identifier: 'JUL-419', title: 'Start on the Run view',
     description: 'The card body', url: 'https://linear.app/julia-next/issue/JUL-419/start',
+    repo: 'julia-next', project: 'recipes',
   });
   assert.equal((await getCard('JUL-419', issue(full({ description: null })))).description, '');
+});
+
+test('a card whose project names no single repo reads back with no repo, so Start can refuse it', async () => {
+  const repoOf = async (node: unknown) => (await getCard('JUL-419', issue(node))).repo;
+  assert.equal(await repoOf(full()), 'julia-next');
+  // A label from any other group is not the repo label, however it is spelled.
+  assert.equal(await repoOf(full({ project: project('recipes', [{ name: 'future', parent: { name: 'Area' } }]) })), null);
+  assert.equal(await repoOf(full({ project: project('recipes', []) })), null);
+  assert.equal(await repoOf(full({ project: null })), null);
+  assert.equal(await repoOf(full({ project: { name: 'recipes', labels: { nodes: [{ name: 'julia-next', parent: null }] } } })), null);
+  // Two repo labels, or a project Linear cannot describe, is a card nothing can route.
+  await assert.rejects(repoOf(full({ project: project('recipes', [
+    { name: 'julia-next', parent: { name: 'Repo' } }, { name: 'card-machine', parent: { name: 'Repo' } },
+  ]) })), refusedAsUnexpected);
+  await assert.rejects(repoOf(full({ project: { name: 'recipes' } })), refusedAsUnexpected);
+  await assert.rejects(repoOf(full({ project: { labels: { nodes: [] } } })), refusedAsUnexpected);
 });
 
 test('a card that is not Ready or not Julia-next is refused rather than started', async () => {

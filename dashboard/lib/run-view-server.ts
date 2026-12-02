@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { foldRunView, type RunViewSnapshot, type SessionRecord, type SubscriptionReading } from './run-view.ts';
 import { readRunViewSettings } from './run-view-settings.mjs';
 import { readCardSession } from './card-session.ts';
-import { listReady } from './linear.js';
+import { listReady } from './linear.ts';
 import { READING_REASON } from './reading-reasons.mjs';
 
 // The three subscriptions the machine spends against, in the order the screen shows them.
