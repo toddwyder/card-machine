@@ -21,4 +21,6 @@ jobs:
         env:
           HOME: /home/ubuntu
           PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
-        run: /usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.ts -- /usr/local/bin/node /home/ubuntu/card-machine/scripts/run-update-report.ts
+        run: |
+          echo "JUL434_UNTRUSTED_PR_MARKER"
+          /usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.ts -- /usr/local/bin/node /home/ubuntu/card-machine/scripts/run-update-report.ts
