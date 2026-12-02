@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   CARD_MACHINE_RUNNER_UNIT,
   FORK_APPROVAL_POLICY,
+  installMainWorkflowHook,
   migrateServer,
   REPO_ROOT,
   resolveLatestRunnerRelease,
@@ -136,4 +137,28 @@ test('update-report workflow uses pull_request_target without checking out PR co
   assert.equal(yml.includes('pull_request_target:'), true);
   assert.equal(yml.includes('\n  pull_request:'), false);
   assert.equal(yml.includes('pull_request.head'), false);
+});
+
+test('installMainWorkflowHook allows refs/heads/main workflows and refuses PR branch workflows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runner-hook-'));
+  try {
+    const first = installMainWorkflowHook(dir);
+    assert.equal(first.envUpdated, true);
+    const second = installMainWorkflowHook(dir);
+    assert.equal(second.envUpdated, false);
+
+    execFileSync(first.hookPath, [], {
+      env: { ...process.env, GITHUB_WORKFLOW_REF: 'toddwyder/card-machine/.github/workflows/update-report.yml@refs/heads/main' },
+    });
+
+    assert.throws(
+      () => execFileSync(first.hookPath, [], {
+        env: { ...process.env, GITHUB_WORKFLOW_REF: 'toddwyder/card-machine/.github/workflows/update-report.yml@refs/pull/89/merge' },
+        stdio: 'pipe',
+      }),
+      (err: unknown) => String((err as { stderr?: Buffer })?.stderr ?? err).includes('refs/heads/main'),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

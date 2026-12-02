@@ -9,7 +9,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,55 @@ function removeUnitAndWants(baseDir: string, unit: string, removed: string[], us
   }
 }
 
+export const MAIN_WORKFLOW_HOOK_NAME = 'verify-main-workflow.sh';
+
+export function mainWorkflowHookScript(): string {
+  return [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'case "${GITHUB_WORKFLOW_REF:-}" in',
+    '  *@refs/heads/main) exit 0 ;;',
+    '  *)',
+    '    echo "Refusing job: workflow ref \\"${GITHUB_WORKFLOW_REF:-}\\" is not on refs/heads/main." >&2',
+    '    exit 1',
+    '    ;;',
+    'esac',
+    '',
+  ].join('\n');
+}
+
+export function installMainWorkflowHook(runnerDir: string): { hookPath: string; envUpdated: boolean } {
+  mkdirSync(runnerDir, { recursive: true });
+  const hookPath = join(runnerDir, MAIN_WORKFLOW_HOOK_NAME);
+  writeFileSync(hookPath, mainWorkflowHookScript());
+  chmodSync(hookPath, 0o755);
+
+  const envPath = join(runnerDir, '.env');
+  const key = 'ACTIONS_RUNNER_HOOK_JOB_STARTED';
+  const desired = `${key}=${hookPath}`;
+  const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
+  const lines = existing ? existing.replaceAll('\r', '').split('\n') : [];
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  let found = false;
+  let changed = false;
+  const next = lines.map(line => {
+    if (line.startsWith(`${key}=`)) {
+      found = true;
+      if (line !== desired) changed = true;
+      return desired;
+    }
+    return line;
+  });
+  if (!found) {
+    next.push(desired);
+    changed = true;
+  }
+  if (changed || !existsSync(envPath)) {
+    writeFileSync(envPath, `${next.join('\n')}\n`);
+  }
+  return { hookPath, envUpdated: changed };
+}
+
 function runnerUnitContent(optDir: string): string {
   const runnerDir = join(optDir, 'card-machine', 'actions-runner');
   return [
@@ -317,17 +366,23 @@ export function migrateServer(options: MigrateOptions = {}): MigrateReport {
         ],
         { cwd: runnerDir, stdio: 'inherit' },
       );
+      installMainWorkflowHook(runnerDir);
       if (!existsSync(runnerUnitPath)) {
         execFileSync('sudo', [join(runnerDir, 'svc.sh'), 'install', 'ubuntu'], { cwd: runnerDir, stdio: 'inherit' });
       }
       execFileSync('sudo', [join(runnerDir, 'svc.sh'), 'start'], { cwd: runnerDir, stdio: 'inherit' });
       unitsInstalled.push(runnerUnitPath);
     } else {
-      // Idempotent second run: ensure the installed runner service is active.
-      try {
-        execFileSync('sudo', ['systemctl', 'is-active', '--quiet', CARD_MACHINE_RUNNER_UNIT], { stdio: 'ignore' });
-      } catch {
-        execFileSync('sudo', [join(runnerDir, 'svc.sh'), 'start'], { cwd: runnerDir, stdio: 'inherit' });
+      const { envUpdated } = installMainWorkflowHook(runnerDir);
+      // Idempotent second run: restart if hook env changed, else ensure active.
+      if (envUpdated) {
+        execFileSync('sudo', ['systemctl', 'restart', CARD_MACHINE_RUNNER_UNIT], { stdio: 'inherit' });
+      } else {
+        try {
+          execFileSync('sudo', ['systemctl', 'is-active', '--quiet', CARD_MACHINE_RUNNER_UNIT], { stdio: 'ignore' });
+        } catch {
+          execFileSync('sudo', [join(runnerDir, 'svc.sh'), 'start'], { cwd: runnerDir, stdio: 'inherit' });
+        }
       }
     }
     tryExec('systemctl', ['--user', 'daemon-reload']);

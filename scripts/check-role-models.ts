@@ -1,7 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 
 const MODEL_SETTINGS_FILE = 'dashboard/lib/model-settings.ts';
 const RETIRED_CONFIGS = ['dashboard/config/roles.json', 'dashboard/config/defaults.json'];
@@ -86,49 +85,125 @@ function findModelPickMarker(text: string): string | null {
   return null;
 }
 
+function isIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+type Token = { kind: 'string' | 'ident'; value: string; line: number };
+
+function scanCodeTokens(sourceText: string): Token[] {
+  const tokens: Token[] = [];
+  let line = 1;
+  let i = 0;
+  const len = sourceText.length;
+
+  while (i < len) {
+    const ch = sourceText[i];
+    const next = i + 1 < len ? sourceText[i + 1] : '';
+
+    if (ch === '\n') {
+      line += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && sourceText[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len) {
+        if (sourceText[i] === '\n') line += 1;
+        if (sourceText[i] === '*' && i + 1 < len && sourceText[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch;
+      const startLine = line;
+      i += 1;
+      let value = '';
+      while (i < len) {
+        const c = sourceText[i];
+        if (c === '\\') {
+          if (i + 1 < len) {
+            if (sourceText[i + 1] === '\n') line += 1;
+            value += sourceText[i + 1];
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        if (c === '\n') line += 1;
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        value += c;
+        i += 1;
+      }
+      tokens.push({ kind: 'string', value, line: startLine });
+      continue;
+    }
+    if (isIdentChar(sourceText.charCodeAt(i))) {
+      const start = i;
+      const startLine = line;
+      while (i < len && isIdentChar(sourceText.charCodeAt(i))) i += 1;
+      tokens.push({ kind: 'ident', value: sourceText.slice(start, i), line: startLine });
+      continue;
+    }
+    i += 1;
+  }
+
+  return tokens;
+}
+
 function checkCodeFile(relPath: string, sourceText: string, failures: string[]): void {
-  const sourceFile = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true);
   const isSingleReader = relPath === MODEL_SETTINGS_FILE;
   const reported = new Set<string>();
 
-  const report = (node: ts.Node, message: string) => {
-    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-    const entry = `${relPath}:${line + 1}: ${message}`;
+  const report = (line: number, message: string) => {
+    const entry = `${relPath}:${line}: ${message}`;
     if (!reported.has(entry)) {
       reported.add(entry);
       failures.push(entry);
     }
   };
 
-  const inspectString = (node: ts.Node, value: string) => {
-    const marker = findModelPickMarker(value);
+  for (const token of scanCodeTokens(sourceText)) {
+    if (token.kind === 'ident') {
+      if (!isSingleReader && token.value === 'PSTACK_MODELS_FILE') {
+        report(token.line, `only ${MODEL_SETTINGS_FILE} may read PSTACK_MODELS_FILE.`);
+      }
+      continue;
+    }
+    const marker = findModelPickMarker(token.value);
     if (marker) {
-      report(node, `hardcoded model pick ("${marker}") is forbidden; models live only in pstack's models file.`);
+      report(token.line, `hardcoded model pick ("${marker}") is forbidden; models live only in pstack's models file.`);
     }
     if (!isSingleReader) {
-      if (value === 'PSTACK_MODELS_FILE' || value === 'pstack-models.md' || value.endsWith('/pstack-models.md')) {
-        report(node, `only ${MODEL_SETTINGS_FILE} may read pstack-models.md.`);
+      if (token.value === 'PSTACK_MODELS_FILE' || token.value === 'pstack-models.md' || token.value.endsWith('/pstack-models.md')) {
+        report(token.line, `only ${MODEL_SETTINGS_FILE} may read pstack-models.md.`);
       }
     }
     for (const retired of RETIRED_MODEL_REFS) {
-      if (value === retired || value.endsWith(`/${retired}`)) {
-        report(node, `retired model config "${retired}" must not be read; use ${MODEL_SETTINGS_FILE}.`);
+      if (token.value === retired || token.value.endsWith(`/${retired}`)) {
+        report(token.line, `retired model config "${retired}" must not be read; use ${MODEL_SETTINGS_FILE}.`);
       }
     }
-  };
-
-  const visit = (node: ts.Node) => {
-    if (!isSingleReader && ts.isIdentifier(node) && node.text === 'PSTACK_MODELS_FILE') {
-      report(node, `only ${MODEL_SETTINGS_FILE} may read PSTACK_MODELS_FILE.`);
-    } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      inspectString(node, node.text);
-    } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      inspectString(node, node.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-
-  visit(sourceFile);
+  }
 }
 
 function checkJsonValue(relPath: string, value: unknown, failures: string[]): void {
