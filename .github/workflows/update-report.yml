@@ -1,0 +1,12 @@
+name: update-report
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+jobs:
+  report:
+    runs-on: [self-hosted, card-machine]
+    steps:
+      - name: Print untrusted PR marker
+        run: echo "JUL434_UNTRUSTED_PR_MARKER"
