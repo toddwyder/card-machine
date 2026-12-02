@@ -116,6 +116,16 @@ jobs:
         env:
           LANGUAGE_RULE_BASE: ${{ github.event.pull_request.base.sha }}
         run: npm run check:language
+      - name: Check this pull request adds no regular expressions
+        if: github.event_name == 'pull_request'
+        env:
+          NO_REGEX_BASE: ${{ github.event.pull_request.base.sha }}
+        run: npm run check:no-regex
+      - name: Check this pull request adds no timers
+        if: github.event_name == 'pull_request'
+        env:
+          NO_TIMER_BASE: ${{ github.event.pull_request.base.sha }}
+        run: npm run check:no-timer
       - name: Type check the maintained TypeScript
         run: npm run check:types
       - name: Guard that every code file is reached from a live entry point

@@ -10,14 +10,14 @@
 // session and to write the run's own numbers down.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ACTIONS, BEAT_MS, STEPS, readJson, readLines, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
-import { disagreementIn, PLAYBOOKS_DIR, playbookInPlay, readPlaybooks, type Disagreement, type RunAction, type StepReport } from '../dashboard/lib/run-view.ts';
+import { BEAT_MS, readJson, readRunnerCommit, readThreadTasks, recordPath, runIdOf, writeRecord } from '../dashboard/lib/card-session.ts';
+import { PLAYBOOKS_DIR, playbookInPlay, readPlaybooks } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
 import type { MastraCodeConfig, MCRun } from '@mastra/code-sdk';
@@ -35,7 +35,10 @@ import {
   VERDICT_CHECK_NAME,
   type AppCredentials,
 } from './github-app-identity.ts';
-import { readPullRequestMergeable, type Mergeable } from './pull-request-mergeable.ts';
+import { findBuildPullRequest, readPullRequestState, type PullRequestState } from './pull-request-state.ts';
+import { pstackModelsFile, readCardStageModels, readStageModel } from '../dashboard/lib/model-settings.ts';
+import { cleanWholeServer } from '../scripts/disk-check.ts';
+export { pstackModelsFile, readCardStageModels, readStageModel };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -56,7 +59,7 @@ export type HelperRecord = {
   isError: boolean;
   durationMs: number | null;
 };
-export type CardRunSettings = { timeLimitMs: number; maxTurns: number };
+export type CardRunSettings = { timeLimitMs: number };
 export type StageName = 'build' | 'babysit' | 'shipping';
 export type StageSessionRecord = {
   stage: StageName;
@@ -64,6 +67,7 @@ export type StageSessionRecord = {
   model: string;
   verifierModel?: string;
   prUrl?: string | null;
+  headSha?: string | null;
   startedAt: number;
   endedAt: number;
   status: string;
@@ -72,6 +76,10 @@ export type StageSessionRecord = {
   outcome?: string;
 };
 type RunRecord = {
+  runId?: string;
+  runnerCommit?: string | null;
+  prUrl?: string | null;
+  testedHead?: string | null;
   card: string;
   title: string;
   startedAt: number;
@@ -85,9 +93,6 @@ type RunRecord = {
   tokens: number;
   lastActivityAt: number | null;
   heartbeatAt: number;
-  // The disagreement the run's own actions showed, written once so the Run view and the card say
-  // the same sentence. A run carries on through it; it never changes the result.
-  disagreement?: Disagreement | null;
   helpers?: HelperRecord[];
   sessions?: StageSessionRecord[];
   lastReply?: string;
@@ -111,10 +116,10 @@ async function writeSessionSettings(dir: string): Promise<string> {
   return settings;
 }
 
-// Build-session instructions: match the card to one poteto-mode playbook and declare it,
-// replace "You are running alone" with autonomous helper-using guidance, explicitly override
-// Mastra Code's built-in Subagent Rules, require verification through the repo's verify skill
-// (and control-cli for headless changes), and stop at Opening a PR (never merge).
+// Build-session instructions: tell the session to follow pstack on the card and pick its own
+// playbook, replace "You are running alone" with autonomous helper-using guidance, explicitly
+// override Mastra Code's built-in Subagent Rules, require verification through the repo's verify
+// skill (and control-cli for headless changes), and stop at Opening a PR (never merge).
 export function order(card: Card, homeRoot: string = HOME_ROOT): string {
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
@@ -123,11 +128,9 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
     '',
     card.description ?? '',
     '',
-    'Match this card to a poteto-mode playbook and declare it on its own line in your first message as `Playbook: <playbook-id>` (for example `Playbook: bug-fix`, `Playbook: feature`, or `Playbook: refactoring`).',
-    'Declaring `autopilot-full` or `autopilot-stack` stops the run immediately.',
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
-    "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
+    "Prove every feature your diff against main (`git diff --name-only origin/main...HEAD`) touches by following the repository's verify skill feature map (`.agents/skills/verify-*/features/README.md`): exercise each touched feature for real, keep its evidence where the verify skill names, and post each feature's named artifact (record, GitHub state, screen, or server state — test results alone prove nothing) on the pull request.",
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call.',
     '',
@@ -141,33 +144,7 @@ export function harnessDocPath(homeRoot: string = HOME_ROOT): string {
   return join(homeRoot, 'docs', 'harness', 'mastra-code.md');
 }
 
-export function readRoleModel(roleId: string, repoRoot: string = REPO_ROOT): string {
-  const file = join(repoRoot, 'dashboard', 'config', 'roles.json');
-  const data = JSON.parse(readFileSync(file, 'utf8')) as {
-    groups?: Array<{ roles?: Array<{ id?: string; default?: string | string[] }> }>;
-  };
-  for (const group of data.groups ?? []) {
-    for (const role of group.roles ?? []) {
-      if (role.id === roleId) {
-        const value = Array.isArray(role.default) ? role.default[0] : role.default;
-        if (typeof value === 'string' && value.trim()) return value.trim();
-      }
-    }
-  }
-  throw new Error(`Role "${roleId}" not found in ${file}`);
-}
 
-export function extractPrUrl(text: string, actions: readonly unknown[] = []): string | null {
-  const prRe = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/g;
-  const fromText = text.match(prRe);
-  if (fromText?.length) return fromText[fromText.length - 1];
-  for (let i = actions.length - 1; i >= 0; i -= 1) {
-    const serialized = JSON.stringify(actions[i] ?? '');
-    const hit = serialized.match(prRe);
-    if (hit?.length) return hit[hit.length - 1];
-  }
-  return null;
-}
 
 export function babysitOrder({
   card,
@@ -183,7 +160,6 @@ export function babysitOrder({
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'babysit.md')} in \`drive\` mode on ${prUrl} for ${card.identifier}: ${card.title}.`,
-    'Playbook: babysit',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine (including running watcher commands as one shell command instead of /loop).`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules: when delegating, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
@@ -207,25 +183,13 @@ export function shippingOrder({
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'shipping.md')} as written on ${prUrl} for ${card.identifier}: ${card.title}.`,
-    'Playbook: shipping',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
-    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
-    `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), post its verdict check run (${VERDICT_CHECK_NAME}) on the PR's current head SHA with its \`post_verdict_check\` tool, and post a short PASS, PASS+NOTES, or FAIL comment on the PR.`,
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`shipping-verifier\` through the \`subagent\` tool (only \`shipping-verifier\` holds \`post_verdict_check\`, and it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
+    `Tell the verifier to read the PR diff against main (\`git diff --name-only origin/main...HEAD\`), look up every touched feature in the repository's verify skill feature map (\`.agents/skills/verify-*/features/README.md\`), exercise each touched feature itself for real (test results alone prove nothing), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), pass its own observed artifact (record, GitHub state, screen, or server state) for every judged feature in \`post_verdict_check\` (${VERDICT_CHECK_NAME}, which refuses a verdict without artifacts) on the PR's current head SHA, and post a short PASS, PASS+NOTES, or FAIL comment with those artifacts on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
   ].join('\n');
-}
-
-export function parseShippingOutcome(reply: string): 'merged' | 'fail' | 'unknown' {
-  if (/\bverdict\s*:\s*fail\b/i.test(reply) || (/\bFAIL\b/.test(reply) && !/\b(?:PASS|PASS\+NOTES)\b/.test(reply))) {
-    return 'fail';
-  }
-  if (/\b(?:PASS\+NOTES|PASS)\b/.test(reply) && /\b(?:merged|landed|mergedAt|state["']?\s*[:=]\s*["']?MERGED)\b/i.test(reply)) {
-    return 'merged';
-  }
-  if (/\bFAIL\b/.test(reply)) return 'fail';
-  return 'unknown';
 }
 
 export type StageRunnerInput = {
@@ -233,7 +197,6 @@ export type StageRunnerInput = {
   attempt: number;
   model: string;
   subagentModel?: string;
-  requireHelper: boolean;
   prompt: string;
   prUrl?: string | null;
 };
@@ -250,22 +213,26 @@ export type StageRunnerResult = {
 export async function runCardPipeline({
   card,
   buildModel,
+  babysitModel = buildModel,
   shippingModel,
   verifierModel,
   homeRoot = HOME_ROOT,
   runStage,
-  mergeableOfPr,
+  pullRequestForBuild,
+  pullRequestStateOf,
   onSessionRecorded,
 }: {
   card: Card;
   buildModel: string;
+  babysitModel?: string;
   shippingModel: string;
   verifierModel: string;
   homeRoot?: string;
   runStage: (input: StageRunnerInput) => Promise<StageRunnerResult>;
-  mergeableOfPr: (prUrl: string) => Promise<Mergeable | null>;
+  pullRequestForBuild: () => Promise<string | null>;
+  pullRequestStateOf: (prUrl: string) => Promise<PullRequestState | null>;
   onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
-}): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
+}): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null; testedHead: string | null }> {
   const sessions: StageSessionRecord[] = [];
   const pushSession = async (entry: StageSessionRecord) => {
     sessions.push(entry);
@@ -278,10 +245,18 @@ export async function runCardPipeline({
     attempt: 1,
     model: buildModel,
     subagentModel: buildModel,
-    requireHelper: false,
     prompt: order(card, homeRoot),
   });
-  const prUrl = build.prUrl ?? extractPrUrl(build.reply);
+  let prUrl: string | null = null;
+  let lookupFailure: Failure | null = null;
+  if (build.status === 'finished') {
+    try {
+      prUrl = await pullRequestForBuild();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      lookupFailure = { check: 'Look up Build pull request on GitHub', detail };
+    }
+  }
   await pushSession({
     stage: 'build',
     attempt: 1,
@@ -289,12 +264,16 @@ export async function runCardPipeline({
     prUrl,
     startedAt: build.startedAt,
     endedAt: build.endedAt,
-    status: build.status,
+    status: lookupFailure ? 'stopped' : build.status,
     reply: build.reply,
-    failure: build.failure,
+    failure: lookupFailure ?? build.failure,
+    outcome: lookupFailure ? 'lookup-failed' : build.status === 'finished' ? (prUrl ? 'pr-opened' : 'no-pr') : 'stopped',
   });
   if (build.status !== 'finished') {
-    return { status: 'stopped', failure: build.failure ?? { check: 'Build stage stopped' }, sessions, prUrl };
+    return { status: 'stopped', failure: build.failure ?? { check: 'Build stage stopped' }, sessions, prUrl, testedHead: null };
+  }
+  if (lookupFailure) {
+    return { status: 'stopped', failure: lookupFailure, sessions, prUrl: null, testedHead: null };
   }
   if (!prUrl) {
     return {
@@ -302,51 +281,44 @@ export async function runCardPipeline({
       failure: { check: 'Build finished without opening a pull request', detail: build.reply },
       sessions,
       prUrl: null,
+      testedHead: null,
     };
   }
 
   // 2. Babysit -> Shipping loop (at most one retry after a first Shipping FAIL; a second FAIL stops)
   let reviewContext: string | undefined;
   let shippingFails = 0;
+  let testedHead: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const babysit = await runStage({
       stage: 'babysit',
       attempt,
-      model: buildModel,
-      subagentModel: buildModel,
-      requireHelper: false,
+      model: babysitModel,
+      subagentModel: babysitModel,
       prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
       prUrl,
     });
-    // Only a conflict GitHub reports may stop the run here. Babysit's reply is prose, and JUL-432
-    // ended on its own sentence "No rebase needed". Everything else carries on to Shipping: a pull
-    // request that really conflicts cannot merge, so Shipping reports that failure itself.
-    const conflict = babysit.status === 'finished' && (await mergeableOfPr(prUrl)) === 'CONFLICTING';
-    const conflictFailure: Failure = {
-      check: 'Pull request has a merge conflict',
-      detail: `GitHub reports mergeable: CONFLICTING for ${prUrl}.`,
-    };
     await pushSession({
       stage: 'babysit',
       attempt,
-      model: buildModel,
+      model: babysitModel,
       prUrl,
       startedAt: babysit.startedAt,
       endedAt: babysit.endedAt,
-      status: conflict ? 'stopped' : babysit.status,
+      status: babysit.status,
       reply: babysit.reply,
-      failure: conflict ? conflictFailure : babysit.failure,
-      outcome: conflict ? 'conflict' : babysit.status === 'finished' ? 'merge-ready' : 'stopped',
+      failure: babysit.failure,
+      outcome: babysit.status === 'finished' ? 'merge-ready' : 'stopped',
     });
-    if (conflict) {
-      return { status: 'stopped', failure: conflictFailure, sessions, prUrl };
-    }
+    // Babysit's own report decides nothing here. JUL-432 ended on its sentence "No rebase needed";
+    // a pull request that really conflicts cannot merge, and Shipping reports that itself.
     if (babysit.status !== 'finished') {
       return {
         status: 'stopped',
         failure: babysit.failure ?? { check: 'Babysit stage stopped', detail: babysit.reply },
         sessions,
         prUrl,
+        testedHead,
       };
     }
 
@@ -354,36 +326,59 @@ export async function runCardPipeline({
       stage: 'shipping',
       attempt,
       model: shippingModel,
-      subagentModel: verifierModel,
-      requireHelper: true,
+      subagentModel: shippingModel,
       prompt: shippingOrder({ card, prUrl, verifierModel, homeRoot }),
       prUrl,
     });
-    const outcome = shipping.status === 'finished' ? parseShippingOutcome(shipping.reply) : 'stopped';
+    // GitHub's record, not the stage's reply: a run that reports a merge GitHub never saw, or a
+    // PASS the verifier never posted, must not end the card.
+    let state: PullRequestState | null = null;
+    let stateFailure: Failure | null = null;
+    try {
+      state = await pullRequestStateOf(prUrl);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      stateFailure = { check: 'Read pull request state on GitHub', detail };
+    }
+    if (state?.headSha) testedHead = state.headSha;
+    const outcome = stateFailure
+      ? 'lookup-failed'
+      : state?.merged
+        ? 'merged'
+        : state?.verdict === 'failure'
+          ? 'fail'
+          : shipping.status === 'finished'
+            ? 'unknown'
+            : 'stopped';
     await pushSession({
       stage: 'shipping',
       attempt,
       model: shippingModel,
       verifierModel,
       prUrl,
+      headSha: state?.headSha ?? null,
       startedAt: shipping.startedAt,
       endedAt: shipping.endedAt,
-      status: shipping.status,
+      status: stateFailure ? 'stopped' : shipping.status,
       reply: shipping.reply,
-      failure: shipping.failure,
+      failure: stateFailure ?? shipping.failure,
       outcome,
     });
 
+    if (stateFailure) {
+      return { status: 'stopped', failure: stateFailure, sessions, prUrl, testedHead };
+    }
+    if (outcome === 'merged') {
+      return { status: 'finished', failure: null, sessions, prUrl, testedHead };
+    }
     if (shipping.status !== 'finished') {
       return {
         status: 'stopped',
         failure: shipping.failure ?? { check: 'Shipping stage stopped', detail: shipping.reply },
         sessions,
         prUrl,
+        testedHead,
       };
-    }
-    if (outcome === 'merged') {
-      return { status: 'finished', failure: null, sessions, prUrl };
     }
     if (outcome === 'fail') {
       shippingFails += 1;
@@ -393,16 +388,21 @@ export async function runCardPipeline({
           failure: { check: 'Shipping FAIL (second failure on card)', detail: shipping.reply },
           sessions,
           prUrl,
+          testedHead,
         };
       }
-      reviewContext = shipping.reply;
+      reviewContext = `The verifier posted a FAIL verdict on ${prUrl}; its findings are in its comment there.`;
       continue;
     }
     return {
       status: 'stopped',
-      failure: { check: 'Shipping ended without a confirmed merge or FAIL verdict', detail: shipping.reply },
+      failure: {
+        check: 'Shipping ended without a merge or a FAIL verdict on GitHub',
+        detail: `GitHub reports ${prUrl} not merged and its verdict check not failed.`,
+      },
       sessions,
       prUrl,
+      testedHead,
     };
   }
 
@@ -411,6 +411,7 @@ export async function runCardPipeline({
     failure: { check: 'Shipping FAIL (second failure on card)' },
     sessions,
     prUrl,
+    testedHead,
   };
 }
 
@@ -456,49 +457,6 @@ export async function failedCheck(dir: string, threadId: unknown): Promise<strin
   return check || null;
 }
 
-/**
- * What the session is booted with. The skill is passed in whole, so the session follows pstack
- * from its first call to its last without being told to go and read anything. Every helper call
- * runs on `model`, the model the run itself runs on, so a delegated step cannot drift onto a
- * different account's model than the run it serves.
- */
-// Start begins every card on Autopilot-full. The Run view names it on the card's screen, and the
-// PreToolUse hook in `.mastracode/hooks.json` holds the session's to-do list to its steps.
-export const PLAYBOOK = '';
-
-export const DISALLOWED_PLAYBOOKS = new Set(['autopilot-full', 'autopilot-stack']);
-
-const DELEGATION_LINE_RE = /\b(?:delegate\s+(?:code-writing|implementation|the mechanical edits|the attempts|investigation and the fix)\s+to\s+a?\s*subagent|hand the change to a subagent|spawn\s+N\s+parallel\s+candidates)\b/i;
-
-export type PlaybookHelperRule = { id: string; line: string };
-
-// Reads pstack's playbooks in home (or CARD_PLAYBOOKS_DIR in tests) and lists every playbook
-// whose instructions require delegating to a subagent, quoting the matching line from each.
-export function playbooksRequiringHelper(playbooksDir: string = PLAYBOOKS_DIR): PlaybookHelperRule[] {
-  if (!existsSync(playbooksDir)) return [];
-  const rules: PlaybookHelperRule[] = [];
-  for (const name of readdirSync(playbooksDir).sort()) {
-    if (!name.endsWith('.md')) continue;
-    const id = name.slice(0, -3);
-    if (DISALLOWED_PLAYBOOKS.has(id)) continue;
-    const lines = readFileSync(join(playbooksDir, name), 'utf8').split(/\r?\n/);
-    const match = lines.find(line => DELEGATION_LINE_RE.test(line));
-    if (match) rules.push({ id, line: match.trim() });
-  }
-  return rules;
-}
-
-export function normalizePlaybookId(raw: string): string {
-  return raw.trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '');
-}
-
-export function extractDeclaredPlaybook(text: string): string | null {
-  const match = text.match(/^\s*(?:[-*]\s*)?(?:\*\*)?playbook(?:\*\*)?\s*:\s*`?([a-z0-9][a-z0-9 _-]*)`?/im);
-  if (!match) return null;
-  const id = normalizePlaybookId(match[1]);
-  return id || null;
-}
-
 // Home is the one place shared skills live. A card run keeps working in its own checkout, but
 // pstack and every other skill home carries load from here, not from a copy in the checkout.
 export const HOME_ROOT = '/home/ubuntu/home';
@@ -509,67 +467,84 @@ export const HELPERS_FILE = 'helpers.jsonl';
 export function readCardRunSettings(file: string = CARD_RUN_SETTINGS_PATH): CardRunSettings {
   const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<CardRunSettings>;
   const timeLimitMs = Number(raw?.timeLimitMs);
-  const maxTurns = Number(raw?.maxTurns);
   if (!Number.isFinite(timeLimitMs) || timeLimitMs <= 0) {
     throw new Error(`card-run settings needs a positive timeLimitMs: ${file}`);
   }
-  if (!Number.isFinite(maxTurns) || !Number.isInteger(maxTurns) || maxTurns <= 0) {
-    throw new Error(`card-run settings needs a positive integer maxTurns: ${file}`);
-  }
-  return Object.freeze({ timeLimitMs, maxTurns });
+  return Object.freeze({ timeLimitMs });
 }
 
 export function expectedHelperKickoffLine(homeRoot: string = HOME_ROOT): string {
   return `Read ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'worker.md')} before anything else.`;
 }
 
-export function hasValidHelperKickoff(task: unknown, homeRoot: string = HOME_ROOT): boolean {
-  if (typeof task !== 'string') return false;
-  const firstLine = task.split(/\r?\n/)[0]?.trim() ?? '';
-  return firstLine === expectedHelperKickoffLine(homeRoot);
-}
+export const VERIFIER_SUBAGENT_ID = 'shipping-verifier';
 
-export function loadPotetoAgent(
-  homeRoot: string = HOME_ROOT,
-  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
-): AgentControllerSubagent {
-  const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
-  const raw = readFileSync(file, 'utf8');
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-  if (!match) {
+function parseFrontmatter(raw: string, file: string): { meta: Map<string, string>; body: string } {
+  const lines = raw.replaceAll('\r', '').split('\n');
+  if (lines[0] !== '---') {
     throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
   }
-  const frontmatter = match[1];
-  const instructions = match[2].trim();
-  const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
-  const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
-  const id = nameMatch?.[1]?.trim() || 'poteto-agent';
-  const description = descMatch?.[1]?.trim() || 'Poteto subagent';
+  const closing = lines.indexOf('---', 1);
+  if (closing === -1) {
+    throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
+  }
+  const meta = new Map<string, string>();
+  for (const line of lines.slice(1, closing)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    meta.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return { meta, body: lines.slice(closing + 1).join('\n').trim() };
+}
+
+export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+  const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
+  const { meta, body } = parseFrontmatter(readFileSync(file, 'utf8'), file);
+  const id = meta.get('name') || 'poteto-agent';
+  const description = meta.get('description') || 'Poteto subagent';
   return {
     id,
     name: id,
     description,
-    instructions,
-    ...(verifierCredentials ? { tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) } } : {}),
+    instructions: body,
     maxSteps: 1000,
+  };
+}
+
+export function loadShippingVerifierAgent(
+  homeRoot: string = HOME_ROOT,
+  { verifierCredentials, verifierModel }: { verifierCredentials: AppCredentials; verifierModel?: string },
+): AgentControllerSubagent {
+  const base = loadPotetoAgent(homeRoot);
+  return {
+    ...base,
+    id: VERIFIER_SUBAGENT_ID,
+    name: VERIFIER_SUBAGENT_ID,
+    description: 'Independent Shipping verifier that proves the pull request and posts the verdict check run.',
+    ...(verifierModel ? { defaultModelId: verifierModel } : {}),
+    tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) },
   };
 }
 
 export function cardSubagents(
   homeRoot: string = HOME_ROOT,
-  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
+  { verifierCredentials, verifierModel }: { verifierCredentials?: AppCredentials; verifierModel?: string } = {},
 ): AgentControllerSubagent[] {
-  return [loadPotetoAgent(homeRoot, { verifierCredentials })];
+  const agents: AgentControllerSubagent[] = [loadPotetoAgent(homeRoot)];
+  if (verifierCredentials) {
+    agents.push(loadShippingVerifierAgent(homeRoot, { verifierCredentials, verifierModel }));
+  }
+  return agents;
 }
 
 export function runStopFailure({
   resultStatus,
-  stopReason,
+  stopReason = null,
   settings,
   threadCheck,
 }: {
   resultStatus: string | undefined;
-  stopReason: Failure | null;
+  stopReason?: Failure | null;
   settings: CardRunSettings;
   threadCheck: string | null;
 }): Failure {
@@ -578,12 +553,6 @@ export function runStopFailure({
     return {
       check: 'Card run time limit reached',
       detail: `Stopped after ${Math.round(settings.timeLimitMs / 60_000)} minutes (${settings.timeLimitMs} ms).`,
-    };
-  }
-  if (resultStatus === 'max_turns') {
-    return {
-      check: 'Card run turn limit reached',
-      detail: `Stopped at ${settings.maxTurns} assistant turns.`,
     };
   }
   return { check: threadCheck };
@@ -699,88 +668,6 @@ export function cardWorkspace({
   });
 }
 
-// Card runs always get card-machine's hooks, whichever project's checkout they work in. The hook
-// commands name files in this repository absolutely, so they do not depend on the checkout. Both
-// forms are rebased because the file read here may already be one a card run installed: a run
-// writes its hooks into its own checkout's hooks file, absolute commands and all.
-const HOOK_COMMAND = /^node (?:.*\/)?machine\/([\w.-]+\.ts)$/;
-
-export function cardHooks(repoRoot = REPO_ROOT): Record<string, unknown> {
-  const source = JSON.parse(readFileSync(join(repoRoot, '.mastracode', 'hooks.json'), 'utf8')) as Record<string, unknown>;
-  for (const entries of Object.values(source)) {
-    if (!Array.isArray(entries)) continue;
-    for (const hook of entries as Array<{ command?: unknown }>) {
-      if (typeof hook.command !== 'string') continue;
-      const match = hook.command.match(HOOK_COMMAND);
-      if (match) hook.command = `node ${join(repoRoot, 'machine', match[1])}`;
-    }
-  }
-  return source;
-}
-
-function git(worktree: string, ...args: string[]): string | null {
-  try {
-    return execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
-  }
-}
-
-// The hooks file lives in the checkout for the length of the run, but it must never look like the
-// run's work: an agent's `git add -A` would otherwise commit card-machine's absolute commands into
-// the project. Git can hide it from this worktree alone. A tracked file (card-machine's own) is
-// marked skip-worktree, which keeps modifications out of status and out of `git add -A`. An
-// untracked file is hidden by a per-worktree excludes file, so no other checkout is affected.
-function hideHooksFromGit(worktree: string): () => void {
-  const path = '.mastracode/hooks.json';
-  const tracked = git(worktree, 'ls-files', '--error-unmatch', '--', path) !== null;
-  if (tracked) {
-    const before = git(worktree, 'ls-files', '-v', '--', path) ?? '';
-    if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--skip-worktree', '--', path);
-    return () => {
-      if (!/^[Ss] /.test(before)) git(worktree, 'update-index', '--no-skip-worktree', '--', path);
-    };
-  }
-
-  const gitDir = git(worktree, 'rev-parse', '--absolute-git-dir');
-  if (!gitDir) return () => {};
-  const exclude = join(gitDir, 'card-hooks-exclude');
-  const worktreeConfig = join(gitDir, 'config.worktree');
-  const hadWorktreeConfig = existsSync(worktreeConfig);
-  const hadExtension = (git(worktree, 'config', '--get', 'extensions.worktreeConfig') ?? '') === 'true';
-  const beforeExclude = git(worktree, 'config', '--worktree', '--get', 'core.excludesFile');
-  git(worktree, 'config', 'extensions.worktreeConfig', 'true');
-  git(worktree, 'config', '--worktree', 'core.excludesFile', exclude);
-  writeFileSync(exclude, `${path}\n`);
-  return () => {
-    if (beforeExclude === null) git(worktree, 'config', '--worktree', '--unset', 'core.excludesFile');
-    else git(worktree, 'config', '--worktree', 'core.excludesFile', beforeExclude);
-    rmSync(exclude, { force: true });
-    if (!hadExtension) {
-      git(worktree, 'config', '--unset', 'extensions.worktreeConfig');
-      if (!hadWorktreeConfig) rmSync(worktreeConfig, { force: true });
-    }
-  };
-}
-
-// Write the hooks into the checkout for the length of the run, then put back exactly what was
-// there. A checkout with no hooks file is left with none, so the run can still be dropped clean.
-export function installCardHooks(worktree: string, { repoRoot = REPO_ROOT }: { repoRoot?: string } = {}): () => void {
-  const folder = join(worktree, '.mastracode');
-  const file = join(folder, 'hooks.json');
-  const hadFolder = existsSync(folder);
-  const before = existsSync(file) ? readFileSync(file) : null;
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(file, `${JSON.stringify(cardHooks(repoRoot), null, 2)}\n`);
-  const restoreGit = hideHooksFromGit(worktree);
-  return () => {
-    restoreGit();
-    if (before) writeFileSync(file, before);
-    else rmSync(file, { force: true });
-    if (!hadFolder) rmSync(folder, { recursive: true, force: true });
-  };
-}
-
 export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT, githubToken, ghConfigDir }: SessionOptions): MastraCodeConfig {
   let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
@@ -813,14 +700,11 @@ export async function bootSession(
     githubToken,
     ghConfigDir,
     verifierCredentials,
-  }: { githubToken?: string; ghConfigDir?: string; verifierCredentials?: AppCredentials } = {},
+    verifierModel,
+  }: { githubToken?: string; ghConfigDir?: string; verifierCredentials?: AppCredentials; verifierModel?: string } = {},
 ) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
-  // The hooks read the playbook Start declared and write each accepted step report and each action
-  // into the session's own folder, which is where the Run view reads them back.
-  process.env.RUN_PLAYBOOK = PLAYBOOK;
-  process.env.RUN_DIR = dir;
   process.env.MASTRA_OBSERVABILITY_DB_PATH = join(dir, 'observability.duckdb');
   const { bootLocalAgentController, runMC, autoApprovePolicy } = await import('@mastra/code-sdk');
   const booted = await bootLocalAgentController(sessionConfig({
@@ -832,7 +716,7 @@ export async function bootSession(
     homeRoot,
     githubToken,
     ghConfigDir,
-    subagents: cardSubagents(homeRoot, { verifierCredentials }),
+    subagents: cardSubagents(homeRoot, { verifierCredentials, verifierModel }),
   }));
   return { booted, runMC, autoApprovePolicy };
 }
@@ -901,11 +785,64 @@ const valueAfter = (name: string): string | null => {
   return at === -1 ? null : process.argv[at + 1] ?? null;
 };
 
+export async function finalizeCardRunCleanup(clean: () => Promise<unknown> = () => cleanWholeServer()): Promise<void> {
+  try {
+    await clean();
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  }
+}
+
 export async function main() {
-  const githubCredentials = extractAndScrubGitHubCredentials(process.env);
   const payloadPath = valueAfter('--payload');
-  if (!payloadPath || !existsSync(payloadPath)) throw new Error('No card to run.');
-  const { card, model, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
+  if (!payloadPath || !existsSync(payloadPath)) {
+    extractAndScrubGitHubCredentials(process.env);
+    throw new Error('No card to run.');
+  }
+  const payloadData = JSON.parse(await readFile(payloadPath, 'utf8'));
+  const { card, modelsFile, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = payloadData;
+  const runId: string = typeof payloadData.runId === 'string' && payloadData.runId.trim()
+    ? payloadData.runId.trim()
+    : runIdOf(card.identifier, startedAt);
+  const runnerCommit: string | null = typeof payloadData.runnerCommit === 'string' && payloadData.runnerCommit.trim()
+    ? payloadData.runnerCommit.trim()
+    : readRunnerCommit(repo);
+
+  let githubCredentials: ReturnType<typeof extractAndScrubGitHubCredentials>;
+  try {
+    githubCredentials = extractAndScrubGitHubCredentials(process.env);
+  } catch (error) {
+    const message = (error as Error)?.message ?? String(error);
+    console.error('[card]', message);
+    const failure: Failure = { check: message };
+    await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: '', go: go ?? null, worktree: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
+
+  let stageModels: ReturnType<typeof readCardStageModels>;
+  try {
+    stageModels = readCardStageModels(modelsFile);
+  } catch (error) {
+    const message = (error as Error)?.message ?? String(error);
+    console.error('[card]', message);
+    const failure: Failure = { check: message };
+    await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: '', go: go ?? null, worktree: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
 
   let worktree: { path: string; base: string };
   try {
@@ -914,8 +851,9 @@ export async function main() {
     console.error('[card]', (error as Error)?.message ?? error);
     const failure: Failure = { check: 'Open a checkout of its own off main' };
     await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: PLAYBOOK, go: go ?? null, worktree: null, failure,
+      playbook: '', go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -926,66 +864,51 @@ export async function main() {
   // A record still counts as a live run only while the process running it keeps saying so. The
   // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
   let record: RunRecord = {
+    runId, runnerCommit, prUrl: null, testedHead: null,
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: PLAYBOOK, go: go ?? null, worktree: worktree.path, failure: null,
+    playbook: '', go: go ?? null, worktree: worktree.path, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
   };
-  // A run's actions can outrun its report: a pull request opens while the reported step is still
-  // earlier. The Run view and the card then say the same sentence, once, and the run carries on.
-  let told = false;
-  const noteDisagreement = async (): Promise<void> => {
-    if (told || record.disagreement) return;
-    const reports = (await readLines(join(dir, STEPS))) as StepReport[];
-    const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
-    const mismatch = disagreementIn({ reports, actions, playbook: record.playbook });
-    if (!mismatch) return;
-    told = true;
-    record.disagreement = mismatch;
-    try {
-      await postComment(card.identifier, mismatch.text);
-    } catch (error) {
-      console.error('[card]', (error as Error)?.message ?? error);
-    }
-  };
-
   const beat = setInterval(() => {
     record.heartbeatAt = Date.now();
-    void noteDisagreement().then(() => writeRecord(dir, record));
+    void writeRecord(dir, record);
   }, BEAT_MS);
   await writeRecord(dir, record);
 
   const settings = readCardRunSettings();
-  const shippingModel = readRoleModel('shipping', REPO_ROOT);
-  const verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);
-  let restoreHooks: (() => void) | undefined;
   record.sessions = [];
 
+  const mintMachineEnv = async () => {
+    const { token } = await mintInstallationToken({
+      credentials: githubCredentials.machine,
+      permissions: MACHINE_TOKEN_PERMISSIONS,
+    });
+    return { token, env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }) };
+  };
+
   try {
-    restoreHooks = installCardHooks(worktree.path);
     const pipeline = await runCardPipeline({
       card,
-      buildModel: model,
-      shippingModel,
-      verifierModel,
+      buildModel: stageModels.build,
+      babysitModel: stageModels.babysit,
+      shippingModel: stageModels.shipping,
+      verifierModel: stageModels.verifier,
       homeRoot: HOME_ROOT,
-      // GitHub's record of the pull request, read with the same machine identity the stages use.
-      // A mint that fails, or no credentials at all, reads as null and carries on to Shipping.
-      mergeableOfPr: async (prUrl: string) => {
-        if (!githubCredentials) return null;
-        try {
-          const { token } = await mintInstallationToken({
-            credentials: githubCredentials.machine,
-            permissions: MACHINE_TOKEN_PERMISSIONS,
-          });
-          return await readPullRequestMergeable({
-            prUrl,
-            env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }),
-            cwd: worktree.path,
-          });
-        } catch (error) {
-          console.error('[card]', (error as Error)?.message ?? error);
-          return null;
-        }
+      pullRequestForBuild: async () => {
+        const { env } = await mintMachineEnv();
+        return await findBuildPullRequest({
+          worktreePath: worktree.path,
+          env,
+        });
+      },
+      pullRequestStateOf: async (prUrl: string) => {
+        const { env } = await mintMachineEnv();
+        return await readPullRequestState({
+          prUrl,
+          verdictCheck: VERDICT_CHECK_NAME,
+          env,
+          cwd: worktree.path,
+        });
       },
       onSessionRecorded: async sessionEntry => {
         record.sessions = [...(record.sessions ?? []), sessionEntry];
@@ -995,28 +918,22 @@ export async function main() {
         const stageStartedAt = Date.now();
         let bootedSession: Awaited<ReturnType<typeof bootSession>> | null = null;
         try {
-          const githubToken = githubCredentials
-            ? (await mintInstallationToken({
-                credentials: githubCredentials.machine,
-                permissions: MACHINE_TOKEN_PERMISSIONS,
-              })).token
-            : undefined;
-          const ghConfigDir = githubToken ? join(dir, 'gh-config') : undefined;
-          const verifierCredentials = stageInput.stage === 'shipping' ? githubCredentials?.verifier : undefined;
+          const { token: githubToken } = await mintInstallationToken({
+            credentials: githubCredentials.machine,
+            permissions: MACHINE_TOKEN_PERMISSIONS,
+          });
+          const ghConfigDir = join(dir, 'gh-config');
+          const verifierCredentials = stageInput.stage === 'shipping' ? githubCredentials.verifier : undefined;
+          const verifierModel = stageInput.stage === 'shipping' ? stageModels.verifier : undefined;
           bootedSession = await bootSession(dir, stageInput.model, worktree.path, HOME_ROOT, stageInput.subagentModel, {
             githubToken,
             ghConfigDir,
             verifierCredentials,
+            verifierModel,
           });
           const { booted, runMC, autoApprovePolicy } = bootedSession;
           const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
           record.threadId = currentThreadId();
-          let stopReason: Failure | null = null;
-          let runHandle: MCRun | null = null;
-          const triggerStop = (failure: Failure) => {
-            if (!stopReason) stopReason = failure;
-            runHandle?.abort();
-          };
           const run = runMC({
             controller: booted.controller,
             session: booted.session,
@@ -1024,12 +941,10 @@ export async function main() {
             mode: 'build',
             thinkingLevel: 'off',
             timeoutMs: settings.timeLimitMs,
-            maxTurns: settings.maxTurns,
             policy: autoApprovePolicy,
             title: `${card.identifier} [${stageInput.stage}#${stageInput.attempt}] ${card.title}`,
             prompt: stageInput.prompt,
           });
-          runHandle = run;
           const stageRecord = await executeCardRun({
             run,
             dir,
@@ -1038,19 +953,16 @@ export async function main() {
             go,
             worktreePath: worktree.path,
             settings,
-            homeRoot: HOME_ROOT,
-            requireHelper: stageInput.requireHelper,
             initialRecord: {
               ...record,
               playbook: stageInput.stage === 'build' ? '' : stageInput.stage,
-              helpers: [],
+              helpers: [...(record.helpers ?? [])],
             },
+            defaultHelperModel: stageInput.subagentModel ?? stageInput.model,
+            verifierModel,
             currentThreadId,
-            getStopReason: () => stopReason,
-            setStopReason: triggerStop,
             onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
           });
-          const actions = (await readLines(join(dir, ACTIONS))) as RunAction[];
           const reply = stageRecord.lastReply ?? '';
           return {
             status: stageRecord.status,
@@ -1058,7 +970,7 @@ export async function main() {
             startedAt: stageStartedAt,
             endedAt: Date.now(),
             failure: stageRecord.failure,
-            prUrl: stageInput.prUrl ?? extractPrUrl(reply, actions),
+            prUrl: stageInput.prUrl ?? null,
           };
         } catch (error) {
           console.error('[card]', (error as Error)?.message ?? error);
@@ -1081,6 +993,8 @@ export async function main() {
       status: pipeline.status,
       failure: pipeline.failure,
       sessions: pipeline.sessions,
+      prUrl: pipeline.prUrl,
+      testedHead: pipeline.testedHead,
     };
   } finally {
     clearInterval(beat);
@@ -1100,7 +1014,8 @@ export async function main() {
         })
       : null;
     record = {
-      ...current, card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
+      ...current, runId, runnerCommit, prUrl: record.prUrl ?? null, testedHead: record.testedHead ?? null,
+      card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
       playbook: record.playbook, go: go ?? null, worktree: worktree.path, failure,
       threadId: record.threadId, tokens: record.tokens,
       lastActivityAt: endedAt, heartbeatAt: endedAt,
@@ -1109,8 +1024,8 @@ export async function main() {
     };
     await writeRecord(dir, record);
     if (record.status === 'stopped') await commentStop(card, failure);
-    restoreHooks?.();
     if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
+    await finalizeCardRunCleanup();
   }
 }
 
@@ -1122,13 +1037,10 @@ export async function executeCardRun({
   go,
   worktreePath,
   settings,
-  homeRoot = HOME_ROOT,
-  playbooksDir = PLAYBOOKS_DIR,
-  requireHelper = false,
   initialRecord,
+  defaultHelperModel,
+  verifierModel,
   currentThreadId = () => initialRecord?.threadId ?? null,
-  getStopReason = () => null,
-  setStopReason,
   onRecordUpdate,
   failedCheckFn = failedCheck,
   writeRecordFn = writeRecord,
@@ -1140,13 +1052,10 @@ export async function executeCardRun({
   go: unknown;
   worktreePath: string | null;
   settings: CardRunSettings;
-  homeRoot?: string;
-  playbooksDir?: string;
-  requireHelper?: boolean;
   initialRecord?: RunRecord;
+  defaultHelperModel?: string;
+  verifierModel?: string;
   currentThreadId?: () => string | null;
-  getStopReason?: () => Failure | null;
-  setStopReason?: (failure: Failure) => void;
   onRecordUpdate?: (record: RunRecord) => void;
   failedCheckFn?: (dir: string, threadId: unknown) => Promise<string | null>;
   writeRecordFn?: (dir: string, record: Record<string, unknown>) => Promise<void>;
@@ -1157,7 +1066,7 @@ export async function executeCardRun({
     startedAt,
     endedAt: null,
     status: 'running',
-    playbook: PLAYBOOK,
+    playbook: '',
     go: go ?? null,
     worktree: worktreePath,
     failure: null,
@@ -1185,28 +1094,8 @@ export async function executeCardRun({
     await writeRecordFn(dir, record);
   };
 
-  let localStopReason: Failure | null = null;
-  const triggerLocalStop = (failure: Failure) => {
-    if (!localStopReason) localStopReason = failure;
-    setStopReason?.(failure);
-    run.abort();
-  };
-
-  const knownPlaybooks = existsSync(playbooksDir) ? readPlaybooks(playbooksDir) : [];
+  const knownPlaybooks = existsSync(PLAYBOOKS_DIR) ? readPlaybooks(PLAYBOOKS_DIR) : [];
   let assistantText = '';
-  const recordDeclaredPlaybook = (candidate: string | null) => {
-    if (!candidate) return;
-    if (DISALLOWED_PLAYBOOKS.has(candidate)) {
-      record.playbook = candidate;
-      triggerLocalStop({
-        check: `Disallowed playbook declared: ${candidate}`,
-        detail: `Single-card runs must declare a working playbook, not ${candidate}.`,
-      });
-      return;
-    }
-    if (!record.playbook) record.playbook = candidate;
-  };
-
   let status = 'stopped';
   let resultStatus: string | undefined;
   try {
@@ -1216,7 +1105,6 @@ export async function executeCardRun({
       }
       if (event?.type === 'message_update' && event.event?.type === 'text-delta' && typeof event.event.delta === 'string') {
         assistantText += event.event.delta;
-        recordDeclaredPlaybook(extractDeclaredPlaybook(assistantText));
       }
       if (event?.type === 'tool_start') {
         if ((event.toolName === 'task_write' || event.toolName === 'task_update') && event.args && typeof event.args === 'object') {
@@ -1226,17 +1114,19 @@ export async function executeCardRun({
             : typeof input.content === 'string'
               ? [{ content: input.content, status: input.status }]
               : null;
-          if (items && knownPlaybooks.length > 0) {
-            recordDeclaredPlaybook(playbookInPlay(items, knownPlaybooks));
-          }
+          // The playbook the session picked is a label on the card's screen, never a thing the run
+          // checks itself against.
+          const playbook = items && knownPlaybooks.length > 0 ? playbookInPlay(items, knownPlaybooks) : null;
+          if (playbook && !record.playbook) record.playbook = playbook;
         }
       }
       if (event?.type === 'subagent_start') {
+        const fallbackHelperModel = event.agentType === VERIFIER_SUBAGENT_ID ? verifierModel : defaultHelperModel;
         const entry: HelperRecord = {
           toolCallId: event.toolCallId,
           agentType: event.agentType,
           kickoff: event.task,
-          modelId: event.modelId,
+          modelId: event.modelId ?? fallbackHelperModel,
           startedAt: Date.now(),
           endedAt: null,
           result: null,
@@ -1245,12 +1135,6 @@ export async function executeCardRun({
         };
         helpers.push(entry);
         await persistHelpers();
-        if (!hasValidHelperKickoff(event.task, homeRoot)) {
-          triggerLocalStop({
-            check: 'Helper started without required worker.md kickoff',
-            detail: `Helper "${event.agentType}" kickoff must begin with: ${expectedHelperKickoffLine(homeRoot)}`,
-          });
-        }
         await keepCurrent(true);
       }
       if (event?.type === 'subagent_end') {
@@ -1271,42 +1155,18 @@ export async function executeCardRun({
     }
     const result = await run.result;
     resultStatus = result?.status;
-    if (typeof result?.text === 'string') {
-      recordDeclaredPlaybook(extractDeclaredPlaybook(result.text));
-    }
-    if (!record.playbook) {
-      const stepReports = (await readLines(join(dir, STEPS))) as StepReport[];
-      const firstBook = stepReports.find(report => typeof report?.playbook === 'string' && report.playbook)?.playbook ?? null;
-      recordDeclaredPlaybook(firstBook);
-    }
     const finalReply = (typeof result?.text === 'string' && result.text.trim()) ? result.text : assistantText;
     record.lastReply = finalReply;
-    if (!localStopReason && !getStopReason() && (resultStatus === 'completed' || resultStatus === 'done')) {
-      const requiredRule = record.playbook ? playbooksRequiringHelper(playbooksDir).find(rule => rule.id === record.playbook) : undefined;
-      if (requiredRule && helpers.length === 0) {
-        localStopReason = {
-          check: `did not follow pstack: ${record.playbook} requires a helper and none was started`,
-          detail: requiredRule.line,
-        };
-      } else if (requireHelper && helpers.length === 0) {
-        localStopReason = {
-          check: `did not follow pstack: ${record.playbook || 'shipping'} requires a helper and none was started`,
-          detail: 'This stage requires an independent helper subagent.',
-        };
-      }
-    }
-    const stop = localStopReason ?? getStopReason();
-    status = !stop && (resultStatus === 'completed' || resultStatus === 'done') ? 'finished' : 'stopped';
+    status = resultStatus === 'completed' || resultStatus === 'done' ? 'finished' : 'stopped';
   } catch (error) {
     console.error('[card]', (error as Error)?.message ?? error);
   }
 
-  const stop = localStopReason ?? getStopReason();
-  const threadCheck = status === 'stopped' && !stop && resultStatus !== 'timeout' && resultStatus !== 'max_turns'
+  const threadCheck = status === 'stopped' && resultStatus !== 'timeout'
     ? await failedCheckFn(dir, currentThreadId())
     : null;
   const failure = status === 'stopped'
-    ? runStopFailure({ resultStatus, stopReason: stop, settings, threadCheck })
+    ? runStopFailure({ resultStatus, settings, threadCheck })
     : null;
   record = {
     ...record,

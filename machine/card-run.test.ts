@@ -1,12 +1,36 @@
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { cardHooks, cardSessionPath, cardSkillPaths, cardWorkspace, installCardHooks, makeWorktree, REPO_ROOT } from './card-run.ts';
+import {
+  babysitOrder,
+  cardSessionPath,
+  cardSkillPaths,
+  cardSubagents,
+  cardWorkspace,
+  executeCardRun,
+  expectedHelperKickoffLine,
+  harnessDocPath,
+  HELPERS_FILE,
+  HOME_ROOT,
+  makeWorktree,
+  order,
+  readCardRunSettings,
+  readStageModel,
+  REPO_ROOT,
+  runCardPipeline,
+  shippingOrder,
+} from './card-run.ts';
+import type { PullRequestState } from './pull-request-state.ts';
+import { foldRunView } from '../dashboard/lib/run-view.ts';
+import { readRunViewSettings } from '../dashboard/lib/run-view-settings.mjs';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
-import { HookManager } from '@mastra/code-sdk/hooks/manager';
+import { runMC } from '@mastra/code-sdk';
+import type { MCRun, RunMCResult } from '@mastra/code-sdk';
+import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -85,27 +109,6 @@ test('a card run reads shared skills from home, never the checkout copy', async 
   assert.equal(byName.get('repo-only'), join(repo, '.mastracode/skills/repo-only'));
 });
 
-// Whichever project's checkout the run works in, its session must load card-machine's hooks, and
-// the commands must name this repository absolutely so they work from that checkout.
-test('a card run always gets card-machine hooks, whichever checkout it works in', t => {
-  const root = mkdtempSync(join(scratchDir, 'card-run-hooks-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const worktree = join(root, 'julia-next-worktree');
-  mkdirSync(worktree, { recursive: true });
-
-  const hooks = cardHooks();
-  assert.equal((hooks.PreToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-a-step.ts')}`);
-  assert.equal((hooks.PostToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-an-action.ts')}`);
-
-  const restore = installCardHooks(worktree);
-  const loaded = new HookManager(worktree, 'test-session', '.mastracode', join(root, 'home')).getConfig();
-  assert.equal((loaded.PreToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-a-step.ts')}`);
-  assert.equal((loaded.PostToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-an-action.ts')}`);
-
-  restore();
-  assert.ok(!existsSync(join(worktree, '.mastracode')));
-});
-
 // A card run's shell starts from the systemd unit's PATH, not a login shell's, so the directories
 // holding the user's own tools are put ahead of it: a test that spawns one of those tools finds it
 // here, as CI's setup does. A base PATH that already carries one keeps it once.
@@ -132,86 +135,70 @@ test('a card session PATH carries the user toolchain directories that exist', t 
   );
 });
 
-// The hooks file is the run's, not the project's. If an agent runs `git add -A`, nothing under
-// .mastracode may be staged, in a checkout that has no hooks file and in one whose tracked file
-// the run replaces. Afterwards the checkout is exactly as it was.
-function hooksWorktree(t: test.TestContext, tracked: boolean): { worktree: string; before: string } {
-  const root = mkdtempSync(join(scratchDir, 'card-run-hook-git-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, 'repo');
-  const worktree = join(root, 'worktree');
-  mkdirSync(repo, { recursive: true });
-  git(root, 'init', '--quiet', '--initial-branch=main', repo);
-  git(repo, 'config', 'user.email', 'test@example.com');
-  git(repo, 'config', 'user.name', 'Test');
-  write(repo, 'README.md', 'first\n');
-  if (tracked) write(repo, '.mastracode/hooks.json', '{"old":true}\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '--quiet', '-m', 'first');
-  git(repo, 'worktree', 'add', '--quiet', '--detach', worktree, 'HEAD');
-  return { worktree, before: tracked ? '{"old":true}\n' : '' };
-}
+// A run has one limit, the clock. A settings file written for the turn limit that no longer exists
+// must still boot the run, and the card-run.json in the repository must carry only the time limit.
+test('a card-run settings file carrying only timeLimitMs is accepted and maxTurns is ignored', t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-for (const tracked of [false, true]) {
-  test(`hooks stay out of git in a checkout ${tracked ? 'whose tracked hooks file the run replaces' : 'with no hooks file'}`, t => {
-    const { worktree, before } = hooksWorktree(t, tracked);
-    const statusBefore = git(worktree, 'status', '--porcelain');
+  const stock = readCardRunSettings();
+  assert.deepEqual({ ...stock }, { timeLimitMs: 2 * 60 * 60 * 1000 });
+  assert.equal('maxTurns' in stock, false, 'the settings type has no turn limit');
 
-    const restore = installCardHooks(worktree);
-    const loaded = new HookManager(worktree, 'test-session', '.mastracode', join(worktree, '..', 'home')).getConfig();
-    assert.equal((loaded.PreToolUse as Array<{ command: string }>)[0].command, `node ${join(REPO_ROOT, 'machine/record-a-step.ts')}`);
+  writeFileSync(join(dir, 'only-time.json'), '{"timeLimitMs":5400000}\n');
+  assert.deepEqual({ ...readCardRunSettings(join(dir, 'only-time.json')) }, { timeLimitMs: 5_400_000 });
 
-    assert.equal(git(worktree, 'status', '--porcelain'), '', 'the hooks file is not a change in the checkout');
-    git(worktree, 'add', '-A');
-    assert.equal(git(worktree, 'diff', '--cached', '--name-only'), '', 'git add -A stages nothing');
-    assert.ok(!git(worktree, 'diff', '--cached', '--name-only').includes('.mastracode'));
+  writeFileSync(join(dir, 'with-turns.json'), '{"timeLimitMs":5400000,"maxTurns":200}\n');
+  const withTurns = readCardRunSettings(join(dir, 'with-turns.json'));
+  assert.deepEqual({ ...withTurns }, { timeLimitMs: 5_400_000 });
+  assert.equal('maxTurns' in withTurns, false, 'a leftover maxTurns is dropped, not read');
 
-    restore();
-    assert.equal(git(worktree, 'status', '--porcelain'), statusBefore, 'the checkout is as it was');
-    if (tracked) assert.equal(readFileSync(join(worktree, '.mastracode', 'hooks.json'), 'utf8'), before);
-    else assert.ok(!existsSync(join(worktree, '.mastracode')));
-  });
-}
+  writeFileSync(join(dir, 'no-limit.json'), '{"maxTurns":200}\n');
+  assert.throws(() => readCardRunSettings(join(dir, 'no-limit.json')));
+  writeFileSync(join(dir, 'zero.json'), '{"timeLimitMs":0}\n');
+  assert.throws(() => readCardRunSettings(join(dir, 'zero.json')));
+});
 
-import {
-  cardSubagents,
-  executeCardRun,
-  expectedHelperKickoffLine,
-  hasValidHelperKickoff,
-  HELPERS_FILE,
-  DISALLOWED_PLAYBOOKS,
-  extractDeclaredPlaybook,
-  babysitOrder,
-  extractPrUrl,
-  harnessDocPath,
-  HOME_ROOT,
-  order,
-  parseShippingOutcome,
-  readRoleModel,
-  runCardPipeline,
-  shippingOrder,
-  PLAYBOOK,
-  playbooksRequiringHelper,
-  readCardRunSettings,
-} from './card-run.ts';
-import { foldRunView } from '../dashboard/lib/run-view.ts';
-import { readRunViewSettings } from '../dashboard/lib/run-view-settings.mjs';
-import { runMC } from '@mastra/code-sdk';
-import type { MCRun, RunMCResult } from '@mastra/code-sdk';
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+// A stage's model comes from the file pstack itself reads. A role the file never names, or one set
+// to inherit-parent or auto, runs on the model Start chose for the card, and a stage never stops a
+// card over a missing line: reading this file must not throw.
+test('readStageModel reads the model pstack names for a role and throws for inherit-parent, auto, and a missing role', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-models-'));
+  const file = join(dir, 'pstack-models.md');
+  try {
+    writeFileSync(file, [
+      '# comment',
+      'build: prov/build-model',
+      'shipping: prov/shipping-model',
+      'shipping-verifier: prov/verifier-model',
+      'babysit: inherit-parent',
+      'retro: auto',
+    ].join('\n'));
+    assert.equal(readStageModel('build', file), 'prov/build-model');
+    assert.equal(readStageModel('shipping', file), 'prov/shipping-model');
+    assert.equal(readStageModel('shipping-verifier', file), 'prov/verifier-model');
+    assert.throws(() => readStageModel('babysit', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('babysit') && msg.includes(file);
+    });
+    assert.throws(() => readStageModel('retro', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('retro') && msg.includes(file);
+    });
+    assert.throws(() => readStageModel('missing-role', file), (err: unknown) => {
+      const msg = String((err as Error)?.message ?? err);
+      return msg.includes('missing-role') && msg.includes(file);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun & { aborted: boolean } {
-  let aborted = false;
+function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResult>): MCRun {
   return {
-    get aborted() {
-      return aborted;
-    },
-    abort() {
-      aborted = true;
-    },
+    abort() {},
     async *[Symbol.asyncIterator]() {
       for (const event of events) {
-        if (aborted) break;
         yield event;
       }
     },
@@ -226,16 +213,10 @@ function fakeRun(events: AgentControllerEvent[], finalResult: Partial<RunMCResul
   };
 }
 
-test('card-run settings file defines 2-hour timeLimitMs and maxTurns within Mastra Code step limit', () => {
-  const settings = readCardRunSettings();
-  assert.equal(settings.timeLimitMs, 2 * 60 * 60 * 1000);
-  assert.ok(settings.maxTurns > 0 && settings.maxTurns <= 1000);
-});
-
-test('time limit and turn limit stop the run and name the limit in record and Run view', async t => {
+test('the time limit stops the run and names the limit in the record and the Run view', async t => {
   const dir = mkdtempSync(join(scratchDir, 'card-run-limits-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const settings = { timeLimitMs: 7_200_000, maxTurns: 200 };
+  const settings = { timeLimitMs: 7_200_000 };
   const viewSettings = readRunViewSettings();
 
   const timedOut = await executeCardRun({
@@ -248,31 +229,16 @@ test('time limit and turn limit stop the run and name the limit in record and Ru
     settings,
   });
   assert.equal(timedOut.status, 'stopped');
-  assert.equal(timedOut.playbook, PLAYBOOK);
+  assert.equal(timedOut.playbook, '', 'a run that declared no playbook records none');
   assert.equal(timedOut.failure?.check, 'Card run time limit reached');
   const timeoutView = foldRunView({ session: { ...timedOut, endedAt: 2000 }, settings: viewSettings, now: 2000 });
   assert.equal(timeoutView.lastResult?.status, 'stopped');
-  assert.match(timeoutView.warnings[0]?.text ?? '', /Card run time limit reached/);
-
-  const maxTurns = await executeCardRun({
-    run: fakeRun([], { status: 'max_turns', exitCode: 1 }),
-    dir,
-    card: { identifier: 'JUL-999', title: 'Max turns test' },
-    startedAt: 1000,
-    go: { by: 'operator', via: 'Start', at: 1000 },
-    worktreePath: null,
-    settings,
-  });
-  assert.equal(maxTurns.status, 'stopped');
-  assert.equal(maxTurns.failure?.check, 'Card run turn limit reached');
-  const turnsView = foldRunView({ session: { ...maxTurns, endedAt: 2000 }, settings: viewSettings, now: 2000 });
-  assert.match(turnsView.warnings[0]?.text ?? '', /Card run turn limit reached/);
+  assert.ok((timeoutView.warnings[0]?.text ?? '').includes('Card run time limit reached'));
 });
 
-test('runMC itself enforces timeoutMs and maxTurns without a model call', async () => {
+test('runMC itself enforces timeoutMs without a model call', async () => {
   const listeners = new Set<(event: AgentControllerEvent) => void>();
-  let abortedCount = 0;
-  const fakeSession = {
+  const quietSession = {
     thread: { getId: () => 'thread-1', list: async () => [], create: async () => {} },
     identity: { getResourceId: () => 'res-1' },
     mode: { get: () => 'build' },
@@ -282,29 +248,8 @@ test('runMC itself enforces timeoutMs and maxTurns without a model call', async 
       return () => listeners.delete(fn);
     },
     abort() {
-      abortedCount += 1;
       for (const fn of listeners) fn({ type: 'agent_end', reason: 'aborted' } as AgentControllerEvent);
     },
-    async sendMessage() {
-      // Simulate 2 assistant turns immediately for maxTurns test
-      for (const fn of listeners) {
-        fn({ type: 'message_start', message: { id: 'm1', role: 'assistant' } } as AgentControllerEvent);
-        fn({ type: 'message_end', id: 'm1' } as AgentControllerEvent);
-      }
-    },
-  };
-  const turnRun = runMC({
-    controller: {} as never,
-    session: fakeSession as never,
-    prompt: 'test',
-    maxTurns: 1,
-  });
-  const turnResult = await turnRun.result;
-  assert.equal(turnResult.status, 'max_turns');
-  assert.equal(abortedCount, 1);
-
-  const quietSession = {
-    ...fakeSession,
     async sendMessage() {
       await new Promise(() => {});
     },
@@ -329,8 +274,6 @@ test('helpers use poteto-agent from home and record kickoff and return value', a
   assert.equal(agents[0].description, 'Poteto delegate');
   assert.equal(agents[0].instructions, 'Follow poteto-mode.');
   const kickoff = `${expectedHelperKickoffLine(HOME_ROOT)}\nImplement the slice.`;
-  assert.equal(hasValidHelperKickoff(kickoff, HOME_ROOT), true);
-  assert.equal(hasValidHelperKickoff('Implement the slice without reading worker.md', HOME_ROOT), false);
 
   const run = fakeRun([
     { type: 'subagent_start', toolCallId: 'tc-1', agentType: 'poteto-agent', task: kickoff, modelId: 'm' },
@@ -344,10 +287,10 @@ test('helpers use poteto-agent from home and record kickoff and return value', a
     startedAt: 1000,
     go: { by: 'operator', via: 'Start', at: 1000 },
     worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    settings: { timeLimitMs: 7_200_000 },
   });
   assert.equal(record.status, 'finished');
-  assert.equal(record.playbook, PLAYBOOK);
+  assert.equal(record.playbook, '');
   assert.equal(record.helpers?.length, 1);
   assert.equal(record.helpers?.[0].kickoff, kickoff);
   assert.equal(record.helpers?.[0].result, 'Slice done');
@@ -358,127 +301,85 @@ test('helpers use poteto-agent from home and record kickoff and return value', a
   assert.equal(lines[0].result, 'Slice done');
 });
 
-test('a helper started without worker.md first line stops the run and names it in record and Run view', async t => {
+// The kickoff line is a rule in the prompt, not a stop. A helper started without it is a mistake
+// the operator reads on the Run view, and it must not take the card's work down with it.
+test('a helper started with a kickoff that does not begin with the worker.md line no longer stops the run, and is still recorded', async t => {
   const dir = mkdtempSync(join(scratchDir, 'card-run-bad-helper-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const viewSettings = readRunViewSettings();
+  const kickoff = 'Implement the slice without reading worker.md first.';
   const run = fakeRun([
-    { type: 'subagent_start', toolCallId: 'tc-bad', agentType: 'poteto-agent', task: 'Do work without worker.md', modelId: 'm' },
-  ], { status: 'aborted', exitCode: 1 });
+    { type: 'subagent_start', toolCallId: 'tc-bad', agentType: 'poteto-agent', task: kickoff, modelId: 'm' },
+    { type: 'subagent_end', toolCallId: 'tc-bad', agentType: 'poteto-agent', result: 'Slice done', isError: false, durationMs: 12 },
+  ], { status: 'completed' });
 
   const record = await executeCardRun({
     run,
     dir,
-    card: { identifier: 'JUL-999', title: 'Bad helper test' },
+    card: { identifier: 'JUL-999', title: 'Helper kickoff test' },
     startedAt: 1000,
     go: { by: 'operator', via: 'Start', at: 1000 },
     worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    settings: { timeLimitMs: 7_200_000 },
   });
-  assert.equal(run.aborted, true);
-  assert.equal(record.status, 'stopped');
-  assert.equal(record.failure?.check, 'Helper started without required worker.md kickoff');
+  assert.equal(record.status, 'finished');
+  assert.equal(record.failure, null);
+  assert.equal(record.helpers?.length, 1);
+  assert.equal(record.helpers?.[0].kickoff, kickoff);
+  const lines = readFileSync(join(dir, HELPERS_FILE), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(lines.length, 1, 'the helper is recorded whether or not it read worker.md');
+});
+
+// The to-do list is how the Run view draws the playbook, not a claim the run checks. A session that
+// writes its own work items declares no playbook, and the card still runs to the end.
+test('a to-do list whose items name no playbook step is not refused, and the run finishes', async t => {
+  const dir = mkdtempSync(join(scratchDir, 'card-run-no-playbook-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const viewSettings = readRunViewSettings();
+  const run = fakeRun([
+    {
+      type: 'tool_start',
+      toolCallId: 'todo-1',
+      toolName: 'task_write',
+      args: {
+        tasks: [
+          { content: 'Read the failing hook test', status: 'completed' },
+          { content: 'Make the worktree tests honest about PATH', status: 'in_progress' },
+        ],
+      },
+    },
+  ], { status: 'completed' });
+
+  const record = await executeCardRun({
+    run,
+    dir,
+    card: { identifier: 'JUL-999', title: 'No playbook steps test' },
+    startedAt: 1000,
+    go: { by: 'operator', via: 'Start', at: 1000 },
+    worktreePath: null,
+    settings: { timeLimitMs: 7_200_000 },
+  });
+  assert.equal(record.status, 'finished');
+  assert.equal(record.failure, null);
+  assert.equal(record.playbook, '', 'no playbook is recorded when no step names one');
   const view = foldRunView({ session: { ...record, endedAt: 2000 }, settings: viewSettings, now: 2000 });
-  assert.match(view.warnings[0]?.text ?? '', /Helper started without required worker\.md kickoff/);
+  assert.equal(view.lastResult?.status, 'finished');
 });
 
-
-test('order(card) declares playbook selection, helper override, verify skill, and no merge', () => {
+test('order(card) sends the session to prove the change and stop at Opening a PR', () => {
   const text = order({ identifier: 'JUL-431', title: 'Hook tests fail inside worktree', description: 'Fix hook tests.' });
-  assert.doesNotMatch(text, /You are running alone/i);
-  assert.doesNotMatch(text, /run Autopilot-full/i);
-  assert.match(text, /Match this card to a poteto-mode playbook and declare it/i);
-  assert.match(text, /Declaring `autopilot-full` or `autopilot-stack` stops the run/i);
-  assert.match(text, /No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says./);
-  assert.match(text, /On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a `poteto-agent` with the `subagent` tool even for a single task, kickoff first line `Read \/home\/ubuntu\/home\/\.agents\/skills\/poteto-mode\/worker\.md before anything else\.`./);
-  assert.match(text, /Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names./);
-  assert.match(text, /Landing belongs to Shipping/i);
-});
-
-test('playbooksRequiringHelper reads playbooks and quotes the delegation line from each', t => {
-  const dir = mkdtempSync(join(scratchDir, 'card-run-playbooks-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  write(dir, 'bug-fix.md', '### Bug fix\n3. Plan the fix. Delegate implementation to a subagent using your configured bug-fix model.\n');
-  write(dir, 'feature.md', '### Feature\n4. Delegate code-writing to a subagent using your configured feature model.\n');
-  write(dir, 'investigation.md', '### Investigation\n1. Read the logs and report findings.\n');
-  write(dir, 'autopilot-full.md', '### Autopilot-full\nDelegate everything to a subagent.\n');
-
-  const rules = playbooksRequiringHelper(dir);
-  assert.deepEqual(rules.map(r => r.id), ['bug-fix', 'feature']);
-  assert.match(rules[0].line, /Delegate implementation to a subagent/);
-  assert.match(rules[1].line, /Delegate code-writing to a subagent/);
-  assert.equal(DISALLOWED_PLAYBOOKS.has('autopilot-full'), true);
-  assert.equal(DISALLOWED_PLAYBOOKS.has('autopilot-stack'), true);
-  assert.equal(extractDeclaredPlaybook('Playbook: bug-fix\nStarting work.'), 'bug-fix');
-  assert.equal(extractDeclaredPlaybook('**Playbook**: Autopilot-Full'), 'autopilot-full');
-});
-
-test('declaring autopilot-full or autopilot-stack stops the run immediately', async t => {
-  for (const banned of ['autopilot-full', 'autopilot-stack']) {
-    const dir = mkdtempSync(join(scratchDir, `card-run-${banned}-`));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const run = fakeRun([
-      { type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: `Playbook: ${banned}\n` } } as AgentControllerEvent,
-    ], { status: 'aborted', exitCode: 1 });
-
-    const record = await executeCardRun({
-      run,
-      dir,
-      card: { identifier: 'JUL-999', title: 'Banned playbook test' },
-      startedAt: 1000,
-      go: { by: 'operator', via: 'Start', at: 1000 },
-      worktreePath: null,
-      settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
-    });
-    assert.equal(run.aborted, true);
-    assert.equal(record.status, 'stopped');
-    assert.equal(record.playbook, banned);
-    assert.equal(record.failure?.check, `Disallowed playbook declared: ${banned}`);
-  }
-});
-
-test('a run declaring a helper-requiring playbook without starting a helper stops with did not follow pstack', async t => {
-  const dir = mkdtempSync(join(scratchDir, 'card-run-no-helper-'));
-  const playbooksDir = join(dir, 'playbooks');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  write(playbooksDir, 'bug-fix.md', '### Bug fix\n3. Plan the fix. Delegate implementation to a subagent using your configured bug-fix model.\n');
-
-  const noHelperRun = fakeRun([
-    { type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: 'Playbook: bug-fix\nFixing directly.' } } as AgentControllerEvent,
-  ], { status: 'completed' });
-  const failed = await executeCardRun({
-    run: noHelperRun,
-    dir,
-    card: { identifier: 'JUL-999', title: 'No helper test' },
-    startedAt: 1000,
-    go: { by: 'operator', via: 'Start', at: 1000 },
-    worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
-    playbooksDir,
-  });
-  assert.equal(failed.status, 'stopped');
-  assert.equal(failed.playbook, 'bug-fix');
-  assert.equal(failed.failure?.check, 'did not follow pstack: bug-fix requires a helper and none was started');
-
-  const kickoff = `${expectedHelperKickoffLine(HOME_ROOT)}\nImplement the fix.`;
-  const withHelperRun = fakeRun([
-    { type: 'message_update', id: 'm2', event: { type: 'text-delta', delta: 'Playbook: bug-fix\nDelegating fix.' } } as AgentControllerEvent,
-    { type: 'subagent_start', toolCallId: 'tc-h1', agentType: 'poteto-agent', task: kickoff, modelId: 'm' },
-    { type: 'subagent_end', toolCallId: 'tc-h1', agentType: 'poteto-agent', result: 'Fixed', isError: false, durationMs: 25 },
-  ], { status: 'completed' });
-  const passed = await executeCardRun({
-    run: withHelperRun,
-    dir,
-    card: { identifier: 'JUL-999', title: 'With helper test' },
-    startedAt: 1000,
-    go: { by: 'operator', via: 'Start', at: 1000 },
-    worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
-    playbooksDir,
-  });
-  assert.equal(passed.status, 'finished');
-  assert.equal(passed.playbook, 'bug-fix');
-  assert.equal(passed.failure, null);
+  assert.ok(!text.includes('You are running alone'));
+  assert.ok(!text.includes('run Autopilot-full'));
+  assert.ok(!text.includes('Playbook:'), 'the session picks its playbook, the prompt declares none');
+  assert.ok(!text.includes('autopilot'));
+  assert.ok(!text.includes('requires a helper'));
+  assert.ok(text.includes('No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.'));
+  assert.ok(text.includes(expectedHelperKickoffLine(HOME_ROOT)));
+  assert.ok(text.includes("git diff --name-only origin/main...HEAD"));
+  assert.ok(text.includes("verify skill feature map"));
+  assert.ok(text.includes("test results alone prove nothing"));
+  assert.ok(text.includes(harnessDocPath(HOME_ROOT)));
+  assert.ok(text.includes('End with `Opening a PR`'));
+  assert.ok(text.includes('do not run `gh pr merge` or any GitHub merge API call'));
 });
 
 // The guard read every tool input as if it were a merge. These are the calls recorded in card
@@ -502,247 +403,10 @@ test('recorded calls that mention a merge without attempting one do not stop a r
     startedAt: 1000,
     go: { by: 'operator', via: 'Start', at: 1000 },
     worktreePath: null,
-    settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+    settings: { timeLimitMs: 7_200_000 },
   });
-  assert.equal(run.aborted, false);
   assert.equal(record.status, 'finished');
   assert.equal(record.failure, null);
-});
-
-
-test('order, babysitOrder, and shippingOrder point at home docs/harness/mastra-code.md and roles.json defines shipping-verifier as Sol', () => {
-  const card = { identifier: 'JUL-431', title: 'Hook tests fail in worktree', description: 'Fix hook tests.' };
-  const prUrl = 'https://github.com/toddwyder/card-machine/pull/99';
-  const harness = harnessDocPath(HOME_ROOT);
-  assert.equal(harness, '/home/ubuntu/home/docs/harness/mastra-code.md');
-
-  const shippingModel = readRoleModel('shipping', REPO_ROOT);
-  const verifierModel = readRoleModel('shipping-verifier', REPO_ROOT);
-  assert.equal(shippingModel, 'commandcode/deepseek/deepseek-v4.1-flash');
-  assert.equal(verifierModel, 'openai/gpt-6.1-sol');
-
-  assert.match(order(card, HOME_ROOT), /docs\/harness\/mastra-code\.md/);
-  const bText = babysitOrder({ card, prUrl, homeRoot: HOME_ROOT });
-  assert.match(bText, /playbooks\/babysit\.md/);
-  assert.match(bText, /drive/);
-  assert.match(bText, /docs\/harness\/mastra-code\.md/);
-  assert.match(bText, /Landing belongs to Shipping/);
-
-  const sText = shippingOrder({ card, prUrl, verifierModel, homeRoot: HOME_ROOT });
-  assert.match(sText, /playbooks\/shipping\.md/);
-  assert.match(sText, /docs\/harness\/mastra-code\.md/);
-  assert.match(sText, /openai\/gpt-6\.1-sol/);
-  assert.match(sText, /worker\.md before anything else\./);
-  assert.match(sText, /PASS, PASS\+NOTES, or FAIL/);
-});
-
-test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records every session', async () => {
-  const seen: Array<{ stage: string; attempt: number; model: string; subagentModel?: string; requireHelper: boolean }> = [];
-  const result = await runCardPipeline({
-    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
-    buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
-    shippingModel: 'commandcode/deepseek/deepseek-v4.1-flash',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async () => 'MERGEABLE',
-    runStage: async input => {
-      seen.push({
-        stage: input.stage,
-        attempt: input.attempt,
-        model: input.model,
-        subagentModel: input.subagentModel,
-        requireHelper: input.requireHelper,
-      });
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/81', startedAt: 10, endedAt: 20, failure: null };
-      }
-      if (input.stage === 'babysit') {
-        return { status: 'finished', reply: 'CI green and PR #81 is merge-ready.', startedAt: 30, endedAt: 40, failure: null };
-      }
-      return { status: 'finished', reply: 'Verifier posted PASS. Merged PR #81 (state: MERGED, baseRefName: main).', startedAt: 50, endedAt: 60, failure: null };
-    },
-  });
-
-  assert.equal(result.status, 'finished');
-  assert.equal(result.failure, null);
-  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/81');
-  assert.deepEqual(seen, [
-    { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', requireHelper: false },
-    { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash', requireHelper: false },
-    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'openai/gpt-6.1-sol', requireHelper: true },
-  ]);
-  assert.equal(result.sessions.length, 3);
-  assert.equal(result.sessions[2].verifierModel, 'openai/gpt-6.1-sol');
-  assert.equal(result.sessions[2].outcome, 'merged');
-});
-
-test('runCardPipeline stops when GitHub reports a merge conflict and never starts Shipping', async () => {
-  const stages: string[] = [];
-  const asked: string[] = [];
-  const result = await runCardPipeline({
-    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
-    buildModel: 'm-build',
-    shippingModel: 'm-ship',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async prUrl => {
-      asked.push(prUrl);
-      return 'CONFLICTING';
-    },
-    runStage: async input => {
-      stages.push(input.stage);
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/82', startedAt: 1, endedAt: 2, failure: null };
-      }
-      return { status: 'finished', reply: 'Merge conflict on branch fix/jul-431; needs rebase onto main.', startedAt: 3, endedAt: 4, failure: null };
-    },
-  });
-
-  assert.deepEqual(asked, ['https://github.com/toddwyder/card-machine/pull/82']);
-  assert.deepEqual(stages, ['build', 'babysit']);
-  assert.equal(result.status, 'stopped');
-  assert.equal(result.failure?.check, 'Pull request has a merge conflict');
-  assert.match(result.failure?.detail ?? '', /mergeable: CONFLICTING for https:\/\/github\.com\/toddwyder\/card-machine\/pull\/82/);
-  assert.equal(result.sessions.at(-1)?.outcome, 'conflict');
-});
-
-test('runCardPipeline carries on to Shipping when Babysit says "No rebase needed" and GitHub reports the pull request mergeable', async () => {
-  const stages: string[] = [];
-  const result = await runCardPipeline({
-    card: { identifier: 'JUL-432', title: 'Gate the verdict on the verifier' },
-    buildModel: 'm-build',
-    shippingModel: 'm-ship',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async () => 'MERGEABLE',
-    runStage: async input => {
-      stages.push(input.stage);
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
-      }
-      if (input.stage === 'babysit') {
-        return {
-          status: 'finished',
-          reply:
-            '1. **Conflicts** - none. `mergeable: MERGEABLE`, base is current, so no drift-sweep handoff. No rebase needed.',
-          startedAt: 3,
-          endedAt: 4,
-          failure: null,
-        };
-      }
-      return { status: 'finished', reply: 'Verifier posted PASS. Merged PR #83 (state: MERGED, baseRefName: main).', startedAt: 5, endedAt: 6, failure: null };
-    },
-  });
-
-  assert.deepEqual(stages, ['build', 'babysit', 'shipping']);
-  assert.equal(result.status, 'finished');
-  assert.equal(result.failure, null);
-  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/83');
-  assert.equal(result.sessions.at(-1)?.outcome, 'merged');
-});
-
-test('runCardPipeline stops before Shipping when Babysit never mentions a conflict but GitHub reports one', async () => {
-  const stages: string[] = [];
-  const result = await runCardPipeline({
-    card: { identifier: 'JUL-433', title: 'Read the merge from GitHub' },
-    buildModel: 'm-build',
-    shippingModel: 'm-ship',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async () => 'CONFLICTING',
-    runStage: async input => {
-      stages.push(input.stage);
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
-      }
-      return { status: 'finished', reply: 'Checks green and the review findings are resolved.', startedAt: 3, endedAt: 4, failure: null };
-    },
-  });
-
-  assert.deepEqual(stages, ['build', 'babysit']);
-  assert.equal(result.status, 'stopped');
-  assert.equal(result.failure?.check, 'Pull request has a merge conflict');
-});
-
-test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and stops on a second FAIL', async () => {
-  // Case 1: First Shipping FAIL -> Babysit #2 fixes -> Second Shipping PASS -> finished
-  const stagesRecover: string[] = [];
-  const recovered = await runCardPipeline({
-    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
-    buildModel: 'm-build',
-    shippingModel: 'm-ship',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async () => 'MERGEABLE',
-    runStage: async input => {
-      stagesRecover.push(`${input.stage}#${input.attempt}`);
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
-      }
-      if (input.stage === 'babysit') {
-        if (input.attempt === 2) assert.match(input.prompt, /Verdict: FAIL/);
-        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
-      }
-      if (input.attempt === 1) {
-        return { status: 'finished', reply: 'Verdict: FAIL. Missing hook test in worktree.', startedAt: 5, endedAt: 6, failure: null };
-      }
-      return { status: 'finished', reply: 'Verifier posted PASS+NOTES. Landed and confirmed merged.', startedAt: 7, endedAt: 8, failure: null };
-    },
-  });
-  assert.deepEqual(stagesRecover, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
-  assert.equal(recovered.status, 'finished');
-  assert.equal(recovered.sessions.length, 5);
-
-  // Case 2: Second Shipping FAIL -> stops with Shipping's reply (Todd's rule)
-  const stagesTwice: string[] = [];
-  const stopped = await runCardPipeline({
-    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
-    buildModel: 'm-build',
-    shippingModel: 'm-ship',
-    verifierModel: 'openai/gpt-6.1-sol',
-    mergeableOfPr: async () => 'MERGEABLE',
-    runStage: async input => {
-      stagesTwice.push(`${input.stage}#${input.attempt}`);
-      if (input.stage === 'build') {
-        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/84', startedAt: 1, endedAt: 2, failure: null };
-      }
-      if (input.stage === 'babysit') {
-        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
-      }
-      return { status: 'finished', reply: `Verdict: FAIL on attempt ${input.attempt}: still broken.`, startedAt: 5, endedAt: 6, failure: null };
-    },
-  });
-  assert.deepEqual(stagesTwice, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
-  assert.equal(stopped.status, 'stopped');
-  assert.equal(stopped.failure?.check, 'Shipping FAIL (second failure on card)');
-  assert.match(stopped.failure?.detail ?? '', /Verdict: FAIL on attempt 2/);
-  assert.equal(extractPrUrl('PR: https://github.com/toddwyder/card-machine/pull/84'), 'https://github.com/toddwyder/card-machine/pull/84');
-  assert.equal(parseShippingOutcome('Verdict: FAIL'), 'fail');
-});
-
-test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
-  const { cardSubagents } = await import('./card-run.ts');
-  const { tmpdir } = await import('node:os');
-  const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
-  try {
-    mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
-    writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
-    const buildSubagents = cardSubagents(home);
-    assert.equal(buildSubagents[0].tools, undefined);
-
-    const shippingSubagents = cardSubagents(home, {
-      verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
-    });
-    assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
-test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
-  const { shippingOrder } = await import('./card-run.ts');
-  const prompt = shippingOrder({
-    card: { identifier: 'JUL-999', title: 'Test card' },
-    prUrl: 'https://github.com/toddwyder/card-machine/pull/99',
-    verifierModel: 'test/model',
-  });
-  assert.match(prompt, /card-verifier\/verdict/);
-  assert.match(prompt, /post_verdict_check/);
 });
 
 test('saving machine/card-run.ts and machine/card-run.test.ts from dd6e78a does not stop a run', async t => {
@@ -765,15 +429,519 @@ test('saving machine/card-run.ts and machine/card-run.test.ts from dd6e78a does 
         startedAt: 1000,
         go: { by: 'operator', via: 'Start', at: 1000 },
         worktreePath: null,
-        settings: { timeLimitMs: 7_200_000, maxTurns: 200 },
+        settings: { timeLimitMs: 7_200_000 },
       });
       assert.equal(
         record.failure,
         null,
         `write_file of ${call.path} must not stop the run (got: ${record.failure?.check ?? 'none'})`,
       );
-      assert.equal(run.aborted, false, `write_file of ${call.path} must not abort the run`);
       assert.equal(record.status, 'finished', `write_file of ${call.path} must finish`);
     });
   }
+});
+
+test('order, babysitOrder, and shippingOrder point at home docs/harness/mastra-code.md', () => {
+  const card = { identifier: 'JUL-431', title: 'Hook tests fail in worktree', description: 'Fix hook tests.' };
+  const prUrl = 'https://github.com/toddwyder/card-machine/pull/99';
+  const harness = harnessDocPath(HOME_ROOT);
+  assert.equal(harness, '/home/ubuntu/home/docs/harness/mastra-code.md');
+
+  assert.ok(order(card, HOME_ROOT).includes('docs/harness/mastra-code.md'));
+  const bText = babysitOrder({ card, prUrl, homeRoot: HOME_ROOT });
+  assert.ok(bText.includes('playbooks/babysit.md'));
+  assert.ok(bText.includes('drive'));
+  assert.ok(bText.includes('docs/harness/mastra-code.md'));
+  assert.ok(bText.includes('Landing belongs to Shipping'));
+
+  const sText = shippingOrder({ card, prUrl, verifierModel: 'openai/gpt-6.1-sol', homeRoot: HOME_ROOT });
+  assert.ok(sText.includes('playbooks/shipping.md'));
+  assert.ok(sText.includes('docs/harness/mastra-code.md'));
+  assert.ok(sText.includes('openai/gpt-6.1-sol'));
+  assert.ok(sText.includes(expectedHelperKickoffLine(HOME_ROOT)));
+  assert.ok(sText.includes('PASS, PASS+NOTES, or FAIL'));
+});
+
+test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records every session', async () => {
+  const seen: Array<{ stage: string; attempt: number; model: string; subagentModel?: string }> = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
+    shippingModel: 'commandcode/deepseek/deepseek-v4.1-flash',
+    verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/81',
+    pullRequestStateOf: async () => ({ merged: true, headSha: 'sha-81', verdict: 'success' }),
+    runStage: async input => {
+      seen.push({
+        stage: input.stage,
+        attempt: input.attempt,
+        model: input.model,
+        subagentModel: input.subagentModel,
+      });
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/81', startedAt: 10, endedAt: 20, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return { status: 'finished', reply: 'CI green and PR #81 is merge-ready.', startedAt: 30, endedAt: 40, failure: null };
+      }
+      return { status: 'finished', reply: 'Verifier posted PASS. Merged PR #81 (state: MERGED, baseRefName: main).', startedAt: 50, endedAt: 60, failure: null };
+    },
+  });
+
+  assert.equal(result.status, 'finished');
+  assert.equal(result.failure, null);
+  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/81');
+  assert.deepEqual(seen, [
+    { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
+    { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
+    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
+  ]);
+  assert.equal(result.sessions.length, 3);
+  assert.equal(result.sessions[2].verifierModel, 'openai/gpt-6.1-sol');
+  assert.equal(result.sessions[2].outcome, 'merged');
+});
+
+type PipelineShape = { steps: string[]; sessions: string[]; status: string; failure: string | null };
+
+// What the pipeline did, in the words the Run view reads: which stage ran on which attempt, how
+// each recorded session ended, and the card's status and failure.
+async function pipelineShape({ shippingReply, babysitReply, state }: { shippingReply: string; babysitReply: string; state: PullRequestState }): Promise<PipelineShape> {
+  const steps: string[] = [];
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-432', title: 'Gate the verdict on the verifier' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'm-verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/83',
+    pullRequestStateOf: async () => state,
+    runStage: async input => {
+      steps.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return { status: 'finished', reply: babysitReply, startedAt: 3, endedAt: 4, failure: null };
+      }
+      return { status: 'finished', reply: shippingReply, startedAt: 5, endedAt: 6, failure: null };
+    },
+  });
+  return {
+    steps,
+    sessions: result.sessions.map(session => `${session.stage}#${session.attempt}:${session.outcome ?? 'no outcome'}`),
+    status: result.status,
+    failure: result.failure?.check ?? null,
+  };
+}
+
+// GitHub's record of the pull request decides Shipping, never the words the stage wrote. JUL-432
+// ended on its sentence "No rebase needed" and JUL-433 on a reply that never mentioned the conflict
+// GitHub reported. Each card's recorded reply is run here beside its opposite: a merge that did not
+// happen, a conflict that is not there, and a PASS the verdict check denies.
+const RECORDED_AND_OPPOSITE_REPLIES = [
+  {
+    recorded: 'Verifier posted PASS. Merged PR #83 (state: MERGED, baseRefName: main).',
+    opposite: 'Verifier posted FAIL and I did not merge. The branch has a merge conflict on main and needs a rebase.',
+  },
+  {
+    recorded: 'Checks are green and the verifier posted PASS+NOTES. Landing is Shipping to do.',
+    opposite: 'Merged PR #83 just now, baseRefName main, so the work is on trunk.',
+  },
+];
+
+test('Shipping ends on GitHub state, not on the reply, for the recorded JUL-432 and JUL-433 replies and their opposites', async () => {
+  // A FAIL verdict on GitHub: one retry, then the second failure stops the card.
+  const failExpected: PipelineShape = {
+    steps: ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2'],
+    sessions: ['build#1:pr-opened', 'babysit#1:merge-ready', 'shipping#1:fail', 'babysit#2:merge-ready', 'shipping#2:fail'],
+    status: 'stopped',
+    failure: 'Shipping FAIL (second failure on card)',
+  };
+  for (const replies of RECORDED_AND_OPPOSITE_REPLIES) {
+    for (const reply of [replies.recorded, replies.opposite]) {
+      const shape = await pipelineShape({
+        shippingReply: reply,
+        babysitReply: replies.recorded,
+        state: { merged: false, headSha: 'sha-83', verdict: 'failure' },
+      });
+      assert.deepEqual(shape, failExpected, `the FAIL verdict decides even though the reply says: ${reply}`);
+    }
+  }
+
+  // A merge GitHub saw: the first Shipping session finishes the card, and the verdict never matters.
+  const mergedExpected: PipelineShape = {
+    steps: ['build#1', 'babysit#1', 'shipping#1'],
+    sessions: ['build#1:pr-opened', 'babysit#1:merge-ready', 'shipping#1:merged'],
+    status: 'finished',
+    failure: null,
+  };
+  for (const replies of RECORDED_AND_OPPOSITE_REPLIES) {
+    for (const reply of [replies.recorded, replies.opposite]) {
+      const shape = await pipelineShape({
+        shippingReply: reply,
+        babysitReply: replies.recorded,
+        state: { merged: true, headSha: 'sha-83', verdict: 'failure' },
+      });
+      assert.deepEqual(shape, mergedExpected, `the merge decides even though the reply says: ${reply}`);
+    }
+  }
+});
+
+// Babysit's report decides nothing. A pull request that really conflicts cannot merge, and Shipping
+// reports that itself, so both wordings carry on to Shipping when GitHub says the PR is open.
+test('Babysit saying "No rebase needed" and Babysit reporting a merge conflict both carry on to Shipping', async () => {
+  const replies = [
+    '1. **Conflicts** - none. `mergeable: MERGEABLE`, base is current, so no drift-sweep handoff. No rebase needed.',
+    'Merge conflict on branch fix/jul-433; it needs a rebase onto main before this can land.',
+  ];
+  for (const babysitReply of replies) {
+    const stages: string[] = [];
+    const result = await runCardPipeline({
+      card: { identifier: 'JUL-433', title: 'Read the merge from GitHub' },
+      buildModel: 'm-build',
+      shippingModel: 'm-ship',
+      verifierModel: 'm-verifier',
+      pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/84',
+      pullRequestStateOf: async () => ({ merged: false, headSha: 'sha-84', verdict: null }),
+      runStage: async input => {
+        stages.push(`${input.stage}#${input.attempt}`);
+        if (input.stage === 'build') {
+          return { status: 'finished', reply: 'Opened https://github.com/toddwyder/card-machine/pull/84', startedAt: 1, endedAt: 2, failure: null };
+        }
+        return { status: 'finished', reply: babysitReply, startedAt: 3, endedAt: 4, failure: null };
+      },
+    });
+    assert.deepEqual(stages, ['build#1', 'babysit#1', 'shipping#1'], `Babysit must not stop the run on: ${babysitReply}`);
+    assert.equal(result.sessions.at(-1)?.stage, 'shipping');
+    assert.equal(result.sessions.at(-1)?.outcome, 'unknown', 'an open pull request with no verdict is unknown, not a stop');
+    assert.equal(result.status, 'stopped');
+    assert.equal(result.failure?.check, 'Shipping ended without a merge or a FAIL verdict on GitHub');
+  }
+});
+
+test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and stops on a second FAIL', async () => {
+  // Case 1: first Shipping session meets a FAIL verdict, Babysit #2 fixes it, the merge finishes
+  const stagesRecover: string[] = [];
+  const verdictsInOrder = [{ merged: false, verdict: 'failure' }, { merged: true, verdict: 'success' }];
+  const recovered = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/83',
+    pullRequestStateOf: async () => {
+      const state = verdictsInOrder.shift()!;
+      return { merged: state.merged, headSha: 'sha-83', verdict: state.verdict as 'success' | 'failure' };
+    },
+    runStage: async input => {
+      stagesRecover.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/83', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        if (input.attempt === 2) assert.ok(input.prompt.includes('Address this Shipping FAIL review finding'), 'the second Babysit is told what failed');
+        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
+      }
+      if (input.attempt === 1) {
+        return { status: 'finished', reply: 'Verdict: FAIL. Missing hook test in worktree.', startedAt: 5, endedAt: 6, failure: null };
+      }
+      return { status: 'finished', reply: 'Verifier posted PASS+NOTES. Landed and confirmed merged.', startedAt: 7, endedAt: 8, failure: null };
+    },
+  });
+  assert.deepEqual(stagesRecover, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
+  assert.equal(recovered.status, 'finished');
+  assert.equal(recovered.sessions.length, 5);
+  assert.deepEqual(recovered.sessions.map(session => session.outcome), ['pr-opened', 'merge-ready', 'fail', 'merge-ready', 'merged']);
+
+  // Case 2: the verdict check says FAIL twice, so the card stops on the second failure
+  const stagesTwice: string[] = [];
+  const stopped = await runCardPipeline({
+    card: { identifier: 'JUL-431', title: 'Fix hook tests' },
+    buildModel: 'm-build',
+    shippingModel: 'm-ship',
+    verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/84',
+    pullRequestStateOf: async () => ({ merged: false, headSha: 'sha-84', verdict: 'failure' }),
+    runStage: async input => {
+      stagesTwice.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: 'PR: https://github.com/toddwyder/card-machine/pull/84', startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') {
+        return { status: 'finished', reply: 'Checks green, merge-ready.', startedAt: 3, endedAt: 4, failure: null };
+      }
+      return { status: 'finished', reply: `Verifier posted PASS on attempt ${input.attempt}.`, startedAt: 5, endedAt: 6, failure: null };
+    },
+  });
+  assert.deepEqual(stagesTwice, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.failure?.check, 'Shipping FAIL (second failure on card)');
+  assert.deepEqual(stopped.sessions.map(session => session.outcome), ['pr-opened', 'merge-ready', 'fail', 'merge-ready', 'fail']);
+});
+
+test('cardSubagents gives post_verdict_check only to shipping-verifier, never to non-verifier poteto-agent', async () => {
+  const { cardSubagents, VERIFIER_SUBAGENT_ID } = await import('./card-run.ts');
+  const { tmpdir } = await import('node:os');
+  const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
+  try {
+    mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
+    writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
+    const buildSubagents = cardSubagents(home);
+    assert.equal(buildSubagents.length, 1);
+    assert.equal(buildSubagents[0].id, 'poteto-agent');
+    assert.equal(buildSubagents[0].tools, undefined);
+
+    const shippingSubagents = cardSubagents(home, {
+      verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+      verifierModel: 'openai/gpt-6.1-sol',
+    });
+    const poteto = shippingSubagents.find(a => a.id === 'poteto-agent');
+    const verifier = shippingSubagents.find(a => a.id === VERIFIER_SUBAGENT_ID);
+    assert.ok(poteto);
+    assert.ok(verifier);
+    assert.equal(poteto.tools, undefined, 'non-verifier Shipping helper must not hold post_verdict_check');
+    assert.ok(verifier.tools && 'post_verdict_check' in verifier.tools, 'only shipping-verifier holds post_verdict_check');
+    assert.equal(verifier.defaultModelId, 'openai/gpt-6.1-sol');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('JUL-434 recorded Build reply with no PR link still starts Babysit on PR 88 from GitHub', async () => {
+  const jul434Reply = 'Done. PR #88 is open and all five CI checks pass.';
+  const stages: string[] = [];
+  let babysitPrUrl: string | null | undefined;
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Card runs stop on the machine checks' },
+    buildModel: 'm-build',
+    babysitModel: 'm-babysit',
+    shippingModel: 'm-ship',
+    verifierModel: 'm-verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+    pullRequestStateOf: async () => ({ merged: true, headSha: 'd06757f', verdict: 'success' }),
+    runStage: async input => {
+      stages.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: jul434Reply, startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') babysitPrUrl = input.prUrl;
+      return { status: 'finished', reply: 'Done.', startedAt: 3, endedAt: 4, failure: null };
+    },
+  });
+  assert.equal(babysitPrUrl, 'https://github.com/toddwyder/card-machine/pull/88');
+  assert.deepEqual(stages, ['build#1', 'babysit#1', 'shipping#1']);
+  assert.equal(result.status, 'finished');
+});
+
+test('card-run process with one GitHub App key withheld ends immediately naming the missing key', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-missing-key-'));
+  try {
+    const payload = join(dir, 'payload.json');
+    writeFileSync(payload, JSON.stringify({
+      card: { identifier: 'TEST-0', title: 'Missing key test' },
+      model: 'commandcode/deepseek/deepseek-v4.1-flash',
+      sessionDir: dir,
+      repo: REPO_ROOT,
+      startedAt: Date.now(),
+      go: { by: 'test' },
+    }));
+    const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_APP_PRIVATE_KEY: 'only-machine-key' };
+    delete env.GITHUB_VERIFIER_PRIVATE_KEY;
+    delete env.LINEAR_API_KEY;
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [join(REPO_ROOT, 'machine', 'card-run.ts'), '--payload', payload], {
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      failed = true;
+    }
+    assert.equal(failed, true, 'process must exit non-zero when a key is withheld');
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.failure.check.includes('GITHUB_VERIFIER_PRIVATE_KEY'), true);
+    assert.equal(record.failure.check.includes('GITHUB_APP_PRIVATE_KEY'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('finalizeCardRunCleanup removes planted leftovers at the end of a run', async () => {
+  const { finalizeCardRunCleanup } = await import('./card-run.ts');
+  const { existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const scratch = mkdtempSync(join(tmpdir(), 'card-run-cleanup-'));
+  const planted = join(scratch, 'planted-leftover');
+  mkdirSync(planted, { recursive: true });
+  try {
+    await finalizeCardRunCleanup(async () => {
+      rmSync(planted, { recursive: true, force: true });
+    });
+    assert.equal(existsSync(planted), false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('shippingOrder instructs the verifier to post card-verifier/verdict with post_verdict_check', async () => {
+  const { shippingOrder } = await import('./card-run.ts');
+  const prompt = shippingOrder({
+    card: { identifier: 'JUL-999', title: 'Test card' },
+    prUrl: 'https://github.com/toddwyder/card-machine/pull/99',
+    verifierModel: 'test/model',
+  });
+  assert.ok(prompt.includes('card-verifier/verdict'));
+  assert.ok(prompt.includes('post_verdict_check'));
+  assert.ok(prompt.includes('git diff --name-only origin/main...HEAD'));
+  assert.ok(prompt.includes('verify skill feature map'));
+  assert.ok(prompt.includes('refuses a verdict without artifacts'));
+});
+
+test('replayed run with distinct stage lines records every session and helper start with its model from pstack-models.md', async () => {
+  const { readCardStageModels, executeCardRun, VERIFIER_SUBAGENT_ID } = await import('./card-run.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-replay-models-'));
+  const modelsFile = join(dir, 'pstack-models.md');
+  writeFileSync(modelsFile, [
+    'build: prov/distinct-build-model',
+    'babysit: prov/distinct-babysit-model',
+    'shipping: prov/distinct-shipping-model',
+    'shipping-verifier: prov/distinct-verifier-model',
+  ].join('\n') + '\n');
+  try {
+    const stageModels = readCardStageModels(modelsFile);
+    let record: any = {
+      card: 'JUL-434',
+      title: 'Replay distinct stage models',
+      startedAt: 1000,
+      endedAt: null,
+      status: 'running',
+      playbook: '',
+      go: { by: 'test' },
+      worktree: null,
+      failure: null,
+      threadId: null,
+      tokens: 0,
+      lastActivityAt: 1000,
+      heartbeatAt: 1000,
+      helpers: [],
+      sessions: [],
+    };
+    const makeReplayRun = (events: any[], finalText: string) => ({
+      async *[Symbol.asyncIterator]() {
+        for (const ev of events) yield ev;
+      },
+      result: Promise.resolve({ status: 'completed', text: finalText }),
+    });
+
+    const pipeline = await runCardPipeline({
+      card: { identifier: 'JUL-434', title: 'Replay distinct stage models' },
+      buildModel: stageModels.build,
+      babysitModel: stageModels.babysit,
+      shippingModel: stageModels.shipping,
+      verifierModel: stageModels.verifier,
+      pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+      pullRequestStateOf: async () => ({ merged: true, headSha: '64a675e', verdict: 'success' }),
+      onSessionRecorded: async entry => {
+        record.sessions = [...record.sessions, entry];
+      },
+      runStage: async stageInput => {
+        const events = stageInput.stage === 'shipping'
+          ? [
+              { type: 'subagent_start', toolCallId: 'ship-helper', agentType: 'poteto-agent', task: 'check pr' },
+              { type: 'subagent_end', toolCallId: 'ship-helper', result: 'ok', isError: false, durationMs: 10 },
+              { type: 'subagent_start', toolCallId: 'ship-verifier', agentType: VERIFIER_SUBAGENT_ID, task: 'verify pr' },
+              { type: 'subagent_end', toolCallId: 'ship-verifier', result: 'PASS', isError: false, durationMs: 15 },
+            ]
+          : [
+              { type: 'subagent_start', toolCallId: `${stageInput.stage}-helper`, agentType: 'poteto-agent', task: `work ${stageInput.stage}` },
+              { type: 'subagent_end', toolCallId: `${stageInput.stage}-helper`, result: 'ok', isError: false, durationMs: 10 },
+            ];
+        const stageRec = await executeCardRun({
+          run: makeReplayRun(events, `Done ${stageInput.stage}`) as any,
+          dir,
+          card: { identifier: 'JUL-434', title: 'Replay distinct stage models' },
+          startedAt: 1000,
+          go: { by: 'test' },
+          worktreePath: null,
+          settings: { timeLimitMs: 60_000 },
+          initialRecord: { ...record, helpers: [...record.helpers] },
+          defaultHelperModel: stageInput.subagentModel ?? stageInput.model,
+          verifierModel: stageInput.stage === 'shipping' ? stageModels.verifier : undefined,
+          onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
+        });
+        return {
+          status: stageRec.status,
+          reply: stageRec.lastReply ?? '',
+          startedAt: 1001,
+          endedAt: 1002,
+          failure: stageRec.failure,
+          prUrl: stageInput.prUrl ?? null,
+        };
+      },
+    });
+
+    assert.equal(pipeline.status, 'finished');
+    assert.deepEqual(
+      pipeline.sessions.map(s => ({ stage: s.stage, model: s.model, verifierModel: s.verifierModel })),
+      [
+        { stage: 'build', model: 'prov/distinct-build-model', verifierModel: undefined },
+        { stage: 'babysit', model: 'prov/distinct-babysit-model', verifierModel: undefined },
+        { stage: 'shipping', model: 'prov/distinct-shipping-model', verifierModel: 'prov/distinct-verifier-model' },
+      ],
+    );
+    assert.deepEqual(
+      record.helpers.map((h: any) => ({ id: h.toolCallId, agentType: h.agentType, modelId: h.modelId })),
+      [
+        { id: 'build-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-build-model' },
+        { id: 'babysit-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-babysit-model' },
+        { id: 'ship-helper', agentType: 'poteto-agent', modelId: 'prov/distinct-shipping-model' },
+        { id: 'ship-verifier', agentType: VERIFIER_SUBAGENT_ID, modelId: 'prov/distinct-verifier-model' },
+      ],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runCardPipeline distinguishes a failed GitHub PR lookup from Build opening no PR', async () => {
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Lookup error test' },
+    buildModel: 'm/build',
+    babysitModel: 'm/babysit',
+    shippingModel: 'm/shipping',
+    verifierModel: 'm/verifier',
+    pullRequestForBuild: async () => {
+      throw new Error('GitHub pull request lookup failed: HTTP 401: Bad credentials');
+    },
+    pullRequestStateOf: async () => ({ merged: false, headSha: null, verdict: null }),
+    runStage: async () => ({ status: 'finished', reply: 'Opened PR.', startedAt: 1, endedAt: 2, failure: null }),
+  });
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.failure?.check, 'Look up Build pull request on GitHub');
+  assert.equal(result.failure?.detail?.includes('HTTP 401: Bad credentials'), true);
+  assert.notEqual(result.failure?.check, 'Build finished without opening a pull request');
+  assert.equal(result.sessions[0]?.outcome, 'lookup-failed');
+});
+
+test('runCardPipeline records testedHead from GitHub pull request state', async () => {
+  const sha = 'b'.repeat(40);
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Tested head test' },
+    buildModel: 'm/build',
+    babysitModel: 'm/babysit',
+    shippingModel: 'm/shipping',
+    verifierModel: 'm/verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+    pullRequestStateOf: async () => ({ merged: true, headSha: sha, verdict: 'success' }),
+    runStage: async () => ({ status: 'finished', reply: 'Done.', startedAt: 1, endedAt: 2, failure: null }),
+  });
+  assert.equal(result.status, 'finished');
+  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/88');
+  assert.equal(result.testedHead, sha);
+  assert.equal(result.sessions.at(-1)?.headSha, sha);
 });

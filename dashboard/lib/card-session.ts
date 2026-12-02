@@ -5,15 +5,17 @@
 // mission control does not end the card with it. This module's job is to decide when Start may
 // begin a card, to launch that process, and to read the record it writes back for the Run view.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import type { RunAction, StepReport, Task } from './run-view.ts';
+import { ensureServerRoom } from '../../scripts/disk-check.ts';
+import { readCardStageModels } from './model-settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -24,7 +26,7 @@ const RECORD = 'run.json';
 const PAYLOAD = 'run-payload.json';
 const STATE = 'state.db';
 // What the run itself says about the step it is on and the work it did, appended one line at a
-// time by the session's hooks (see machine/record-a-step.ts and machine/record-an-action.ts).
+// time into the run's own folder.
 export const STEPS = 'steps.jsonl';
 export const ACTIONS = 'actions.jsonl';
 
@@ -60,7 +62,24 @@ export const START_CHECK = 'Start the card session';
 
 export const isLive = (record: CardRecord, now: number = Date.now()): boolean => !record.endedAt && now - Number(record.heartbeatAt ?? 0) < LIVE_WITHIN_MS;
 
+export const RUNS_DIR = 'runs';
+export const runIdOf = (card: string, startedAt: number): string => `${card.toLowerCase()}-${startedAt}`;
+export const runsDir = (dir: string = SESSION_DIR): string => join(dir, RUNS_DIR);
+export const runRecordPath = (dir: string, runId: string): string => join(runsDir(dir), `${runId}.json`);
 export const recordPath = (dir: string = SESSION_DIR): string => join(dir, RECORD);
+
+export function readRunnerCommit(repo: string = REPO_ROOT): string | null {
+  try {
+    const sha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000,
+    }).trim();
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
 const payloadPath = (dir: string = SESSION_DIR): string => join(dir, PAYLOAD);
 const statePath = (dir: string = SESSION_DIR): string => join(dir, STATE);
 
@@ -157,7 +176,37 @@ export const actionsPath = (dir: string = SESSION_DIR): string => join(dir, ACTI
 
 export async function writeRecord(dir: string, record: unknown): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(recordPath(dir), `${JSON.stringify(record, null, 2)}\n`);
+  const serialized = `${JSON.stringify(record, null, 2)}\n`;
+  await writeFile(recordPath(dir), serialized);
+  if (record && typeof record === 'object') {
+    const rec = record as Record<string, unknown>;
+    const explicitId = typeof rec.runId === 'string' && rec.runId.trim() ? rec.runId.trim() : null;
+    const derivedId = typeof rec.card === 'string' && Number.isFinite(Number(rec.startedAt))
+      ? runIdOf(rec.card, Number(rec.startedAt))
+      : null;
+    const runId = explicitId ?? derivedId;
+    if (runId) {
+      await mkdir(runsDir(dir), { recursive: true });
+      await writeFile(runRecordPath(dir, runId), serialized);
+    }
+  }
+}
+
+export async function listRunRecords(dir: string = SESSION_DIR): Promise<CardRecord[]> {
+  let names: string[];
+  try {
+    names = await readdir(runsDir(dir));
+  } catch {
+    return [];
+  }
+  const records: CardRecord[] = [];
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json')) continue;
+    const parsed = await readJson(join(runsDir(dir), name));
+    if (parsed && typeof parsed === 'object') records.push(parsed as CardRecord);
+  }
+  records.sort((a, b) => Number(a.startedAt ?? 0) - Number(b.startedAt ?? 0));
+  return records;
 }
 
 // The to-do list is stock Mastra thread state, read through the store the session writes it
@@ -335,26 +384,48 @@ export async function confirmLaunched(
 export type StartableCard = { identifier: string; title: string; description?: string; url?: string };
 
 export type StartOptions = {
-  model: string;
+  model?: string;
+  modelsFile?: string;
   now?: number;
   dir?: string;
   repo?: string;
   launch?: (launch: { command: string; args: string[]; cwd: string }) => Promise<void>;
   confirm?: (unit: string) => Promise<void>;
+  checkResources?: () => Promise<{ ok: boolean; problems: string[] }>;
 };
 
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched }: StartOptions) {
+export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions = {}) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
   const startedAt = now;
+  const runId = runIdOf(card.identifier, startedAt);
+  const runnerCommit = readRunnerCommit(repo);
   // The press is the operator's go, so the record carries it from the first frame. Stock
   // Autopilot-full runs a card as one queue: Start begins it, and the run owns the rest.
   const go = { by: 'operator', via: 'Start', at: startedAt };
   const record = {
+    runId, runnerCommit, prUrl: null, testedHead: null,
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
     playbook: 'autopilot-full', go, worktree: null, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: startedAt,
   };
+  let resolvedModel = model;
+  if (resolvedModel === undefined || modelsFile !== undefined) {
+    try {
+      const stageModels = readCardStageModels(modelsFile);
+      resolvedModel = resolvedModel ?? stageModels.build;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
+      throw Object.assign(new Error(detail), { status: 400 });
+    }
+  }
+  const room = await checkResources();
+  if (!room.ok) {
+    const detail = room.problems.length ? room.problems.join(' ') : 'Not enough disk space or memory to start a card.';
+    await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
+    throw Object.assign(new Error(detail), { status: 503 });
+  }
   const unit = unitName(card.identifier, startedAt);
   const command = detachedCommand({ unit, payload: payloadPath(dir), repo });
   const missing = missingLaunchFiles(command);
@@ -368,7 +439,7 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
   // The record is written before the launch, so a second press is refused while the session boots.
   await writeRecord(dir, record);
   const payload = payloadPath(dir);
-  await writeFile(payload, `${JSON.stringify({ card, model, sessionDir: dir, repo, startedAt, go }, null, 2)}\n`);
+  await writeFile(payload, `${JSON.stringify({ runId, runnerCommit, card, model: resolvedModel, ...(modelsFile ? { modelsFile } : {}), sessionDir: dir, repo, startedAt, go }, null, 2)}\n`);
 
   try {
     await launch(command);
@@ -389,5 +460,5 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
     }
     throw error;
   }
-  return { card: card.identifier, title: card.title, startedAt };
+  return { runId, runnerCommit, card: card.identifier, title: card.title, startedAt };
 }

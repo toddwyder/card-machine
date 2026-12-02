@@ -28,9 +28,7 @@ export const PROGRAMS = [
   ['dashboard/lib/card-session.ts', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
   ['machine/card-run.ts', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
   ['machine/github-app-identity.ts', 'Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent.'],
-  ['machine/record-a-step.ts', 'The card run\'s step report: refuses an item that names no step of the playbook the run reports in, and writes the items that do name one into the run\'s record at the moment the session writes them.'],
-  ['machine/record-an-action.ts', 'The card run\'s actions: writes a pull request opened or merged into the run\'s record, so the screen can hold it against the step the run last reported.'],
-  ['machine/pull-request-mergeable.ts', 'Reads GitHub\'s own record of whether a pull request can merge, so the run never decides from Babysit\'s prose.'],
+  ['machine/pull-request-state.ts', 'Reads a pull request\'s state and the verifier\'s verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with.'],
 ].map(([path, what]) => ({ path, what }));
 
 // Every plain program in the machine folder belongs on the list, so a piece

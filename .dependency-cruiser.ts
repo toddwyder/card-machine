@@ -41,6 +41,8 @@ const CI = [
   '^scripts/check-branch-pr\\.mjs$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
+  '^scripts/check-no-regex\\.ts$',
+  '^scripts/check-no-timer\\.ts$',
   '^dashboard/playwright\\.config\\.ts$',
   '^e2e\\.config\\.ts$',
   // The mutation audit workflow runs Stryker with this config.
@@ -56,14 +58,10 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/check-server-in-use\\.ts$',
   '^scripts/check-agent-brief\\.ts$',
   '^scripts/check-before-push\\.ts$',
+  '^scripts/server-migrate-jul-434\\.ts$',
   '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
-  // Named by `.mastracode/hooks.json`, which Mastra runs around a card session: the step report
-  // reads and writes the run's record before and after its to-do list is written, and the action
-  // record writes the pull requests the session opens.
-  '^machine/record-a-step\\.ts$',
-  '^machine/record-an-action\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
 ];
 

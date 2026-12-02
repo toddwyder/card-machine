@@ -1,0 +1,25 @@
+name: deploy-mission-control
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-mission-control
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, card-machine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Move mission control onto main and restart it
+        env:
+          HOME: /home/ubuntu
+          PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+          NODE_ENV: production
+        run: /usr/local/bin/node /home/ubuntu/card-machine/scripts/update-mission-control.ts

@@ -113,7 +113,7 @@ test('Start launches the session for the card it was given, and refuses a second
     model: 'commandcode/deepseek/deepseek-v4.1-flash',
     now: Date.now(),
     dir,
-    launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
+    checkResources: async () => ({ ok: true, problems: [] }), launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
     confirm: async () => {},
   });
 
@@ -130,7 +130,7 @@ test('Start launches the session for the card it was given, and refuses a second
   assert.equal(record.endedAt, null);
 
   await assert.rejects(
-    () => startCard(card, { model: 'm', dir, launch: async () => {}, confirm: async () => {} }),
+    () => startCard(card, { model: 'm', dir, checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {}, confirm: async () => {} }),
     (error: unknown) => (error as { status?: number }).status === 409,
     'a second press while a card is running has to be refused, or two sessions run one card',
   );
@@ -165,7 +165,7 @@ test('Start refuses a launch target that is not there, and records why', async (
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir, repo: emptyRepo, now: 1795979709665,
-      launch: async () => { launched = true; },
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => { launched = true; },
       confirm: async () => {},
     }),
     (error: unknown) => (error as { status?: number }).status === 500,
@@ -185,7 +185,7 @@ test('Start records why a session died as it came up', async () => {
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir,
-      launch: async () => {},
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {},
       confirm: async () => { throw new Error('The card session did not stay up. Error: Cannot find module'); },
     }),
     /Cannot find module/,
@@ -254,7 +254,7 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   await assert.rejects(
     () => startCard({ identifier: 'JUL-426', title: 'A card' }, {
       model: 'm', dir, now: startedAt,
-      launch: async () => {
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {
         await writeRecord(dir, {
           card: 'JUL-426', title: 'A card', startedAt, endedAt: startedAt + 1_500, status: 'stopped',
           failure: { check: 'Open a checkout of its own off main' },
@@ -268,3 +268,143 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   assert.equal(record.failure!.check, 'Open a checkout of its own off main', 'the card process knows more than Start does, so its end stands');
 });
 
+
+test('Start refuses a card when free-space threshold exceeds what the server has', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-disk-gate-'));
+  const prev = process.env.JULIA_DISK_THRESHOLD_GB;
+  process.env.JULIA_DISK_THRESHOLD_GB = '999999';
+  let launched = false;
+  const { ensureServerRoom } = await import('../../scripts/disk-check.ts');
+  try {
+    await assert.rejects(
+      () => startCard(
+        { identifier: 'JUL-434', title: 'Disk gate test' },
+        {
+          dir,
+          repo: REPO_ROOT,
+          model: 'commandcode/deepseek/deepseek-v4.1-flash',
+          checkResources: () => ensureServerRoom({
+            collect: () => ({ sessionKnown: true, activeCards: [], runs: [] }),
+            clean: () => {},
+            sweepWorktrees: () => ({ removed: [], failed: [] }),
+            reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
+          }),
+          launch: async () => { launched = true; },
+          confirm: async () => {},
+        },
+      ),
+      (err: unknown) => {
+        const error = err as Error & { status?: number };
+        return error.status === 503 && error.message.toLowerCase().includes('disk');
+      },
+    );
+    assert.equal(launched, false);
+  } finally {
+    if (prev === undefined) delete process.env.JULIA_DISK_THRESHOLD_GB;
+    else process.env.JULIA_DISK_THRESHOLD_GB = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Start refuses a card when shipping-verifier line is missing from models file, writes stopped record with no worktree, and launches no unit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-missing-verifier-'));
+  const modelsFile = join(dir, 'pstack-models.md');
+  writeFileSync(modelsFile, ['build: prov/b', 'babysit: prov/bab', 'shipping: prov/s'].join('\n') + '\n');
+  let launched = false;
+  try {
+    await assert.rejects(
+      () => startCard(
+        { identifier: 'JUL-434', title: 'Missing verifier line' },
+        {
+          dir,
+          modelsFile,
+          now: 1796166459999,
+          checkResources: async () => ({ ok: true, problems: [] }),
+          launch: async () => { launched = true; },
+          confirm: async () => {},
+        },
+      ),
+      (error: unknown) => {
+        const message = String((error as Error)?.message ?? error);
+        return (error as { status?: number }).status === 400
+          && message.includes('shipping-verifier')
+          && message.includes(modelsFile);
+      },
+    );
+    assert.equal(launched, false);
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.worktree, null);
+    assert.equal(String(record.failure?.detail ?? '').includes('shipping-verifier'), true);
+    assert.equal(String(record.failure?.detail ?? '').includes(modelsFile), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('two starts keep both run records under runs/<runId>.json with runnerCommit', async () => {
+  const { listRunRecords, runRecordPath, writeRecord } = await import('./card-session.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'card-session-kept-runs-'));
+  try {
+    const first = await startCard(
+      { identifier: 'JUL-101', title: 'First card' },
+      {
+        dir,
+        repo: REPO_ROOT,
+        model: 'prov/build',
+        now: 1000,
+        checkResources: async () => ({ ok: true, problems: [] }),
+        launch: async () => {},
+        confirm: async () => {},
+      },
+    );
+    await writeRecord(dir, {
+      runId: first.runId,
+      runnerCommit: first.runnerCommit,
+      prUrl: 'https://github.com/toddwyder/card-machine/pull/101',
+      testedHead: 'a'.repeat(40),
+      card: 'JUL-101',
+      title: 'First card',
+      startedAt: 1000,
+      endedAt: 1500,
+      status: 'finished',
+      playbook: '',
+      go: null,
+      worktree: null,
+      failure: null,
+      threadId: null,
+      tokens: 0,
+      lastActivityAt: 1500,
+      heartbeatAt: 1500,
+    });
+
+    const second = await startCard(
+      { identifier: 'JUL-102', title: 'Second card' },
+      {
+        dir,
+        repo: REPO_ROOT,
+        model: 'prov/build',
+        now: 2000,
+        checkResources: async () => ({ ok: true, problems: [] }),
+        launch: async () => {},
+        confirm: async () => {},
+      },
+    );
+
+    const firstSaved = JSON.parse(readFileSync(runRecordPath(dir, first.runId), 'utf8'));
+    const secondSaved = JSON.parse(readFileSync(runRecordPath(dir, second.runId), 'utf8'));
+    assert.equal(firstSaved.card, 'JUL-101');
+    assert.equal(firstSaved.status, 'finished');
+    assert.equal(firstSaved.prUrl, 'https://github.com/toddwyder/card-machine/pull/101');
+    assert.equal(firstSaved.testedHead, 'a'.repeat(40));
+    assert.equal(typeof firstSaved.runnerCommit, 'string');
+    assert.equal(secondSaved.card, 'JUL-102');
+    assert.equal(secondSaved.status, 'running');
+    assert.equal(typeof secondSaved.runnerCommit, 'string');
+
+    const all = await listRunRecords(dir);
+    assert.deepEqual(all.map(r => r.card), ['JUL-101', 'JUL-102']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

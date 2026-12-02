@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -426,6 +427,26 @@ const LOG_DELETION_SCRIPT = [
 const logDeletionCommand = (path: string, owner: string, logPath?: string): string =>
   `python3 -c ${shellQuote(LOG_DELETION_SCRIPT)} ${shellQuote(path)} ${shellQuote(owner)} ${shellQuote(logPath ?? '')} 2>/dev/null || true`;
 
+function selfAncestorPids(): Set<number> {
+  const skip = new Set<number>([process.pid, process.ppid]);
+  let current = process.ppid;
+  for (let depth = 0; depth < 16 && current > 1; depth += 1) {
+    try {
+      const stat = readFileSync(`/proc/${current}/stat`, 'utf8');
+      const closeParen = stat.lastIndexOf(')');
+      if (closeParen === -1) break;
+      const fields = stat.slice(closeParen + 2).split(' ');
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(ppid) || ppid <= 1 || skip.has(ppid)) break;
+      skip.add(ppid);
+      current = ppid;
+    } catch {
+      break;
+    }
+  }
+  return skip;
+}
+
 export function buildCleanScript(evaluation: CleanupTarget, options: { logPath?: string } = {}): string {
   // Only a readable session record counts. A state that cannot say which card is running is not
   // a licence to delete.
@@ -446,14 +467,17 @@ export function buildCleanScript(evaluation: CleanupTarget, options: { logPath?:
   const commands: string[] = [];
 
   const killedPids: number[] = [];
+  const protectedPids = selfAncestorPids();
   const loggedFolders: string[] = [];
   for (const item of evaluation.leftovers) {
     switch (item.kind) {
       case 'process':
         if (item.pid) {
           const pid = Number(item.pid);
-          commands.push(`kill -9 ${pid} 2>/dev/null || true`);
-          killedPids.push(pid);
+          if (!protectedPids.has(pid)) {
+            commands.push(`kill -9 ${pid} 2>/dev/null || true`);
+            killedPids.push(pid);
+          }
         }
         break;
       case 'user-unit':

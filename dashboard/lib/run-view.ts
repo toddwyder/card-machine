@@ -335,7 +335,7 @@ export function playbookInPlay(tasks: Task[] | null | undefined, playbooks: Play
 /**
  * The to-do items that report no step of `playbook`, in the words the session wrote them. A session
  * following one playbook reports that playbook's steps; anything else it writes is its own work
- * item, which the Run view must never draw as a step and the session is refused when it writes.
+ * item, which the Run view must never draw as a step.
  */
 export function stepsOutsideThePlaybook(tasks: Task[] | null | undefined, playbook: string, playbooks: Playbook[] = PLAYBOOKS): string[] {
   const { reports } = reportsIn(tasks, playbooks);
