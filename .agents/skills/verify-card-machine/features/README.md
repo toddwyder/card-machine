@@ -5,7 +5,7 @@ Read `git diff --name-only origin/main...HEAD` and match every changed file to i
 | Feature | Surface / Route | Source paths | Test / Check | Status |
 | --- | --- | --- | --- | --- |
 | [Run view](run-view.md) | `/control/` | `dashboard/app/page.tsx`, `dashboard/app/api/run-view/`, `dashboard/lib/run-view.ts` | `tests/run-view.e2e.ts` | tested |
-| [Card session & Start](session.md) | `/control/` (`POST /control/api/start`) | `dashboard/app/api/start/route.ts`, `dashboard/lib/card-session.ts`, `dashboard/lib/linear.js` | `tests/session.e2e.ts`, `dashboard/lib/card-session.test.ts` | tested |
+| [Card session & Start](session.md) | `/control/` (`POST /control/api/start`) | `dashboard/app/api/start/route.ts`, `dashboard/lib/card-session.ts`, `dashboard/lib/linear.ts` | `tests/session.e2e.ts`, `dashboard/lib/card-session.test.ts` | tested |
 | [Subscription quotas](subscriptions.md) | `/control/` (`GET /control/api/run-view`) | `dashboard/lib/quotas.mjs`, `dashboard/scripts/quota-live-check.mjs` | `tests/run-view.e2e.ts` | tested |
 | [Card pipeline & record-driven progression](card-pipeline.md) | `machine/card-run.ts` (`Build → Babysit → Shipping`) | `machine/card-run.ts`, `machine/pull-request-state.ts`, `machine/settings/card-run.json` | `machine/card-run.test.ts`, `machine/pull-request-state.test.ts` | tested |
 | [GitHub App identity & verifier-only verdict](github-identity-verdict.md) | GitHub Apps (`todd-card-machine`, `todd-card-verifier`) | `machine/github-app-identity.ts`, `scripts/julia-agents.ts` | `machine/github-app-identity.test.ts`, `scripts/julia-agents.test.ts` | tested |
