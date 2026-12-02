@@ -552,7 +552,7 @@ test('Shipping ends on GitHub state, not on the reply, for the recorded JUL-432 
   // A FAIL verdict on GitHub: one retry, then the second failure stops the card.
   const failExpected: PipelineShape = {
     steps: ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2'],
-    sessions: ['build#1:no outcome', 'babysit#1:merge-ready', 'shipping#1:fail', 'babysit#2:merge-ready', 'shipping#2:fail'],
+    sessions: ['build#1:pr-opened', 'babysit#1:merge-ready', 'shipping#1:fail', 'babysit#2:merge-ready', 'shipping#2:fail'],
     status: 'stopped',
     failure: 'Shipping FAIL (second failure on card)',
   };
@@ -570,7 +570,7 @@ test('Shipping ends on GitHub state, not on the reply, for the recorded JUL-432 
   // A merge GitHub saw: the first Shipping session finishes the card, and the verdict never matters.
   const mergedExpected: PipelineShape = {
     steps: ['build#1', 'babysit#1', 'shipping#1'],
-    sessions: ['build#1:no outcome', 'babysit#1:merge-ready', 'shipping#1:merged'],
+    sessions: ['build#1:pr-opened', 'babysit#1:merge-ready', 'shipping#1:merged'],
     status: 'finished',
     failure: null,
   };
@@ -650,7 +650,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.deepEqual(stagesRecover, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
   assert.equal(recovered.status, 'finished');
   assert.equal(recovered.sessions.length, 5);
-  assert.deepEqual(recovered.sessions.map(session => session.outcome), [undefined, 'merge-ready', 'fail', 'merge-ready', 'merged']);
+  assert.deepEqual(recovered.sessions.map(session => session.outcome), ['pr-opened', 'merge-ready', 'fail', 'merge-ready', 'merged']);
 
   // Case 2: the verdict check says FAIL twice, so the card stops on the second failure
   const stagesTwice: string[] = [];
@@ -675,7 +675,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.deepEqual(stagesTwice, ['build#1', 'babysit#1', 'shipping#1', 'babysit#2', 'shipping#2']);
   assert.equal(stopped.status, 'stopped');
   assert.equal(stopped.failure?.check, 'Shipping FAIL (second failure on card)');
-  assert.deepEqual(stopped.sessions.map(session => session.outcome), [undefined, 'merge-ready', 'fail', 'merge-ready', 'fail']);
+  assert.deepEqual(stopped.sessions.map(session => session.outcome), ['pr-opened', 'merge-ready', 'fail', 'merge-ready', 'fail']);
 });
 
 test('cardSubagents gives post_verdict_check only to shipping-verifier, never to non-verifier poteto-agent', async () => {
@@ -906,4 +906,42 @@ test('replayed run with distinct stage lines records every session and helper st
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('runCardPipeline distinguishes a failed GitHub PR lookup from Build opening no PR', async () => {
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Lookup error test' },
+    buildModel: 'm/build',
+    babysitModel: 'm/babysit',
+    shippingModel: 'm/shipping',
+    verifierModel: 'm/verifier',
+    pullRequestForBuild: async () => {
+      throw new Error('GitHub pull request lookup failed: HTTP 401: Bad credentials');
+    },
+    pullRequestStateOf: async () => ({ merged: false, headSha: null, verdict: null }),
+    runStage: async () => ({ status: 'finished', reply: 'Opened PR.', startedAt: 1, endedAt: 2, failure: null }),
+  });
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.failure?.check, 'Look up Build pull request on GitHub');
+  assert.equal(result.failure?.detail?.includes('HTTP 401: Bad credentials'), true);
+  assert.notEqual(result.failure?.check, 'Build finished without opening a pull request');
+  assert.equal(result.sessions[0]?.outcome, 'lookup-failed');
+});
+
+test('runCardPipeline records testedHead from GitHub pull request state', async () => {
+  const sha = 'b'.repeat(40);
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Tested head test' },
+    buildModel: 'm/build',
+    babysitModel: 'm/babysit',
+    shippingModel: 'm/shipping',
+    verifierModel: 'm/verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+    pullRequestStateOf: async () => ({ merged: true, headSha: sha, verdict: 'success' }),
+    runStage: async () => ({ status: 'finished', reply: 'Done.', startedAt: 1, endedAt: 2, failure: null }),
+  });
+  assert.equal(result.status, 'finished');
+  assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/88');
+  assert.equal(result.testedHead, sha);
+  assert.equal(result.sessions.at(-1)?.headSha, sha);
 });

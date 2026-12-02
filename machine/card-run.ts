@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { BEAT_MS, readJson, readThreadTasks, recordPath, writeRecord } from '../dashboard/lib/card-session.ts';
+import { BEAT_MS, readJson, readRunnerCommit, readThreadTasks, recordPath, runIdOf, writeRecord } from '../dashboard/lib/card-session.ts';
 import { PLAYBOOKS_DIR, playbookInPlay, readPlaybooks } from '../dashboard/lib/run-view.ts';
 import type { AgentControllerSubagent } from '@mastra/core/agent-controller';
 import type { RetentionConfig } from '@mastra/core/storage';
@@ -67,6 +67,7 @@ export type StageSessionRecord = {
   model: string;
   verifierModel?: string;
   prUrl?: string | null;
+  headSha?: string | null;
   startedAt: number;
   endedAt: number;
   status: string;
@@ -75,6 +76,10 @@ export type StageSessionRecord = {
   outcome?: string;
 };
 type RunRecord = {
+  runId?: string;
+  runnerCommit?: string | null;
+  prUrl?: string | null;
+  testedHead?: string | null;
   card: string;
   title: string;
   startedAt: number;
@@ -227,7 +232,7 @@ export async function runCardPipeline({
   pullRequestForBuild: () => Promise<string | null>;
   pullRequestStateOf: (prUrl: string) => Promise<PullRequestState | null>;
   onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
-}): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
+}): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null; testedHead: string | null }> {
   const sessions: StageSessionRecord[] = [];
   const pushSession = async (entry: StageSessionRecord) => {
     sessions.push(entry);
@@ -242,7 +247,16 @@ export async function runCardPipeline({
     subagentModel: buildModel,
     prompt: order(card, homeRoot),
   });
-  const prUrl = build.status === 'finished' ? await pullRequestForBuild() : null;
+  let prUrl: string | null = null;
+  let lookupFailure: Failure | null = null;
+  if (build.status === 'finished') {
+    try {
+      prUrl = await pullRequestForBuild();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      lookupFailure = { check: 'Look up Build pull request on GitHub', detail };
+    }
+  }
   await pushSession({
     stage: 'build',
     attempt: 1,
@@ -250,12 +264,16 @@ export async function runCardPipeline({
     prUrl,
     startedAt: build.startedAt,
     endedAt: build.endedAt,
-    status: build.status,
+    status: lookupFailure ? 'stopped' : build.status,
     reply: build.reply,
-    failure: build.failure,
+    failure: lookupFailure ?? build.failure,
+    outcome: lookupFailure ? 'lookup-failed' : build.status === 'finished' ? (prUrl ? 'pr-opened' : 'no-pr') : 'stopped',
   });
   if (build.status !== 'finished') {
-    return { status: 'stopped', failure: build.failure ?? { check: 'Build stage stopped' }, sessions, prUrl };
+    return { status: 'stopped', failure: build.failure ?? { check: 'Build stage stopped' }, sessions, prUrl, testedHead: null };
+  }
+  if (lookupFailure) {
+    return { status: 'stopped', failure: lookupFailure, sessions, prUrl: null, testedHead: null };
   }
   if (!prUrl) {
     return {
@@ -263,12 +281,14 @@ export async function runCardPipeline({
       failure: { check: 'Build finished without opening a pull request', detail: build.reply },
       sessions,
       prUrl: null,
+      testedHead: null,
     };
   }
 
   // 2. Babysit -> Shipping loop (at most one retry after a first Shipping FAIL; a second FAIL stops)
   let reviewContext: string | undefined;
   let shippingFails = 0;
+  let testedHead: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const babysit = await runStage({
       stage: 'babysit',
@@ -298,6 +318,7 @@ export async function runCardPipeline({
         failure: babysit.failure ?? { check: 'Babysit stage stopped', detail: babysit.reply },
         sessions,
         prUrl,
+        testedHead,
       };
     }
 
@@ -311,30 +332,44 @@ export async function runCardPipeline({
     });
     // GitHub's record, not the stage's reply: a run that reports a merge GitHub never saw, or a
     // PASS the verifier never posted, must not end the card.
-    const state = await pullRequestStateOf(prUrl);
-    const outcome = state?.merged
-      ? 'merged'
-      : state?.verdict === 'failure'
-        ? 'fail'
-        : shipping.status === 'finished'
-          ? 'unknown'
-          : 'stopped';
+    let state: PullRequestState | null = null;
+    let stateFailure: Failure | null = null;
+    try {
+      state = await pullRequestStateOf(prUrl);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      stateFailure = { check: 'Read pull request state on GitHub', detail };
+    }
+    if (state?.headSha) testedHead = state.headSha;
+    const outcome = stateFailure
+      ? 'lookup-failed'
+      : state?.merged
+        ? 'merged'
+        : state?.verdict === 'failure'
+          ? 'fail'
+          : shipping.status === 'finished'
+            ? 'unknown'
+            : 'stopped';
     await pushSession({
       stage: 'shipping',
       attempt,
       model: shippingModel,
       verifierModel,
       prUrl,
+      headSha: state?.headSha ?? null,
       startedAt: shipping.startedAt,
       endedAt: shipping.endedAt,
-      status: shipping.status,
+      status: stateFailure ? 'stopped' : shipping.status,
       reply: shipping.reply,
-      failure: shipping.failure,
+      failure: stateFailure ?? shipping.failure,
       outcome,
     });
 
+    if (stateFailure) {
+      return { status: 'stopped', failure: stateFailure, sessions, prUrl, testedHead };
+    }
     if (outcome === 'merged') {
-      return { status: 'finished', failure: null, sessions, prUrl };
+      return { status: 'finished', failure: null, sessions, prUrl, testedHead };
     }
     if (shipping.status !== 'finished') {
       return {
@@ -342,6 +377,7 @@ export async function runCardPipeline({
         failure: shipping.failure ?? { check: 'Shipping stage stopped', detail: shipping.reply },
         sessions,
         prUrl,
+        testedHead,
       };
     }
     if (outcome === 'fail') {
@@ -352,6 +388,7 @@ export async function runCardPipeline({
           failure: { check: 'Shipping FAIL (second failure on card)', detail: shipping.reply },
           sessions,
           prUrl,
+          testedHead,
         };
       }
       reviewContext = `The verifier posted a FAIL verdict on ${prUrl}; its findings are in its comment there.`;
@@ -365,6 +402,7 @@ export async function runCardPipeline({
       },
       sessions,
       prUrl,
+      testedHead,
     };
   }
 
@@ -373,6 +411,7 @@ export async function runCardPipeline({
     failure: { check: 'Shipping FAIL (second failure on card)' },
     sessions,
     prUrl,
+    testedHead,
   };
 }
 
@@ -760,7 +799,14 @@ export async function main() {
     extractAndScrubGitHubCredentials(process.env);
     throw new Error('No card to run.');
   }
-  const { card, modelsFile, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
+  const payloadData = JSON.parse(await readFile(payloadPath, 'utf8'));
+  const { card, modelsFile, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = payloadData;
+  const runId: string = typeof payloadData.runId === 'string' && payloadData.runId.trim()
+    ? payloadData.runId.trim()
+    : runIdOf(card.identifier, startedAt);
+  const runnerCommit: string | null = typeof payloadData.runnerCommit === 'string' && payloadData.runnerCommit.trim()
+    ? payloadData.runnerCommit.trim()
+    : readRunnerCommit(repo);
 
   let githubCredentials: ReturnType<typeof extractAndScrubGitHubCredentials>;
   try {
@@ -770,6 +816,7 @@ export async function main() {
     console.error('[card]', message);
     const failure: Failure = { check: message };
     await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
       playbook: '', go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
@@ -787,6 +834,7 @@ export async function main() {
     console.error('[card]', message);
     const failure: Failure = { check: message };
     await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
       playbook: '', go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
@@ -803,6 +851,7 @@ export async function main() {
     console.error('[card]', (error as Error)?.message ?? error);
     const failure: Failure = { check: 'Open a checkout of its own off main' };
     await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
       playbook: '', go: go ?? null, worktree: null, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
@@ -815,6 +864,7 @@ export async function main() {
   // A record still counts as a live run only while the process running it keeps saying so. The
   // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
   let record: RunRecord = {
+    runId, runnerCommit, prUrl: null, testedHead: null,
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
     playbook: '', go: go ?? null, worktree: worktree.path, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
@@ -845,31 +895,20 @@ export async function main() {
       verifierModel: stageModels.verifier,
       homeRoot: HOME_ROOT,
       pullRequestForBuild: async () => {
-        try {
-          const { env } = await mintMachineEnv();
-          return await findBuildPullRequest({
-            cardIdentifier: card.identifier,
-            worktreePath: worktree.path,
-            env,
-          });
-        } catch (error) {
-          console.error('[card]', (error as Error)?.message ?? error);
-          return null;
-        }
+        const { env } = await mintMachineEnv();
+        return await findBuildPullRequest({
+          worktreePath: worktree.path,
+          env,
+        });
       },
       pullRequestStateOf: async (prUrl: string) => {
-        try {
-          const { env } = await mintMachineEnv();
-          return await readPullRequestState({
-            prUrl,
-            verdictCheck: VERDICT_CHECK_NAME,
-            env,
-            cwd: worktree.path,
-          });
-        } catch (error) {
-          console.error('[card]', (error as Error)?.message ?? error);
-          return null;
-        }
+        const { env } = await mintMachineEnv();
+        return await readPullRequestState({
+          prUrl,
+          verdictCheck: VERDICT_CHECK_NAME,
+          env,
+          cwd: worktree.path,
+        });
       },
       onSessionRecorded: async sessionEntry => {
         record.sessions = [...(record.sessions ?? []), sessionEntry];
@@ -954,6 +993,8 @@ export async function main() {
       status: pipeline.status,
       failure: pipeline.failure,
       sessions: pipeline.sessions,
+      prUrl: pipeline.prUrl,
+      testedHead: pipeline.testedHead,
     };
   } finally {
     clearInterval(beat);
@@ -973,7 +1014,8 @@ export async function main() {
         })
       : null;
     record = {
-      ...current, card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
+      ...current, runId, runnerCommit, prUrl: record.prUrl ?? null, testedHead: record.testedHead ?? null,
+      card: card.identifier, title: card.title, startedAt, endedAt, status: record.status,
       playbook: record.playbook, go: go ?? null, worktree: worktree.path, failure,
       threadId: record.threadId, tokens: record.tokens,
       lastActivityAt: endedAt, heartbeatAt: endedAt,

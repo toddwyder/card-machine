@@ -341,3 +341,70 @@ test('Start refuses a card when shipping-verifier line is missing from models fi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('two starts keep both run records under runs/<runId>.json with runnerCommit', async () => {
+  const { listRunRecords, runRecordPath, writeRecord } = await import('./card-session.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'card-session-kept-runs-'));
+  try {
+    const first = await startCard(
+      { identifier: 'JUL-101', title: 'First card' },
+      {
+        dir,
+        repo: REPO_ROOT,
+        model: 'prov/build',
+        now: 1000,
+        checkResources: async () => ({ ok: true, problems: [] }),
+        launch: async () => {},
+        confirm: async () => {},
+      },
+    );
+    await writeRecord(dir, {
+      runId: first.runId,
+      runnerCommit: first.runnerCommit,
+      prUrl: 'https://github.com/toddwyder/card-machine/pull/101',
+      testedHead: 'a'.repeat(40),
+      card: 'JUL-101',
+      title: 'First card',
+      startedAt: 1000,
+      endedAt: 1500,
+      status: 'finished',
+      playbook: '',
+      go: null,
+      worktree: null,
+      failure: null,
+      threadId: null,
+      tokens: 0,
+      lastActivityAt: 1500,
+      heartbeatAt: 1500,
+    });
+
+    const second = await startCard(
+      { identifier: 'JUL-102', title: 'Second card' },
+      {
+        dir,
+        repo: REPO_ROOT,
+        model: 'prov/build',
+        now: 2000,
+        checkResources: async () => ({ ok: true, problems: [] }),
+        launch: async () => {},
+        confirm: async () => {},
+      },
+    );
+
+    const firstSaved = JSON.parse(readFileSync(runRecordPath(dir, first.runId), 'utf8'));
+    const secondSaved = JSON.parse(readFileSync(runRecordPath(dir, second.runId), 'utf8'));
+    assert.equal(firstSaved.card, 'JUL-101');
+    assert.equal(firstSaved.status, 'finished');
+    assert.equal(firstSaved.prUrl, 'https://github.com/toddwyder/card-machine/pull/101');
+    assert.equal(firstSaved.testedHead, 'a'.repeat(40));
+    assert.equal(typeof firstSaved.runnerCommit, 'string');
+    assert.equal(secondSaved.card, 'JUL-102');
+    assert.equal(secondSaved.status, 'running');
+    assert.equal(typeof secondSaved.runnerCommit, 'string');
+
+    const all = await listRunRecords(dir);
+    assert.deepEqual(all.map(r => r.card), ['JUL-101', 'JUL-102']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

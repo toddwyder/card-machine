@@ -1,5 +1,6 @@
 // Reads a pull request's state and verdict check from GitHub, and looks up Build's pull request
-// from GitHub by branch. A card run decides from GitHub's record rather than from prose a stage writes.
+// from GitHub by the exact branch checked out in this run's worktree. A card run decides from
+// GitHub's record rather than from prose or text matching in branch names.
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -22,6 +23,16 @@ function plainOutput(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   delete cleaned.FORCE_COLOR;
   delete cleaned.CLICOLOR_FORCE;
   return cleaned;
+}
+
+function errorSummary(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const stderr = (error as { stderr?: unknown }).stderr;
+    if (typeof stderr === 'string' && stderr.trim()) return stderr.trim();
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+  }
+  return String(error);
 }
 
 async function defaultRunGh(args: string[], { cwd, env = process.env }: { cwd?: string; env?: NodeJS.ProcessEnv }): Promise<string> {
@@ -61,12 +72,18 @@ export async function readPullRequestState({
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   runGh?: RunGh;
-}): Promise<PullRequestState | null> {
+}): Promise<PullRequestState> {
+  let raw: string;
+  try {
+    raw = await runGh(['pr', 'view', prUrl, '--json', 'state,mergedAt,headRefOid,statusCheckRollup'], { cwd, env });
+  } catch (error) {
+    throw new Error(`GitHub pull request state lookup failed: ${errorSummary(error)}`);
+  }
   let view: Record<string, unknown>;
   try {
-    view = JSON.parse(await runGh(['pr', 'view', prUrl, '--json', 'state,mergedAt,headRefOid,statusCheckRollup'], { cwd, env })) as Record<string, unknown>;
-  } catch {
-    return null;
+    view = JSON.parse(raw) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(`GitHub pull request state lookup returned invalid JSON: ${errorSummary(error)}`);
   }
   const state = typeof view?.state === 'string' ? view.state.toUpperCase() : '';
   const headSha = typeof view?.headRefOid === 'string' ? view.headRefOid : null;
@@ -79,53 +96,51 @@ export async function readPullRequestState({
 
 type PrListEntry = { url?: unknown; headRefName?: unknown };
 
-function firstUrl(entries: unknown): string | null {
-  if (!Array.isArray(entries)) return null;
-  for (const entry of entries as PrListEntry[]) {
-    if (typeof entry?.url === 'string' && entry.url.trim()) return entry.url.trim();
-  }
-  return null;
-}
-
-// Finds Build's pull request from GitHub for the card's branch. Checks the worktree's checked-out
-// branch first, then falls back to open pull requests whose branch name includes the card id.
+// Finds Build's pull request from GitHub using only the exact branch checked out in this run's
+// worktree. Never matches card identifiers by text in branch names, and throws on GitHub errors
+// so a failed lookup is recorded separately from "no pull request exists".
 export async function findBuildPullRequest({
-  cardIdentifier,
   worktreePath,
   env = process.env,
   cwd = worktreePath,
   runGit = defaultRunGit,
   runGh = defaultRunGh,
 }: {
-  cardIdentifier: string;
   worktreePath?: string;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   runGit?: RunGit;
   runGh?: RunGh;
 }): Promise<string | null> {
-  if (worktreePath) {
-    try {
-      const branch = (await runGit(['branch', '--show-current'], { cwd: worktreePath })).trim();
-      if (branch && branch !== 'main' && branch !== 'HEAD') {
-        const raw = await runGh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefName'], { cwd, env });
-        const match = firstUrl(JSON.parse(raw));
-        if (match) return match;
-      }
-    } catch {}
+  if (!worktreePath) return null;
+
+  let branch: string;
+  try {
+    branch = (await runGit(['branch', '--show-current'], { cwd: worktreePath })).trim();
+  } catch (error) {
+    throw new Error(`Could not read checkout branch for pull request lookup: ${errorSummary(error)}`);
+  }
+  if (!branch || branch === 'main' || branch === 'HEAD') return null;
+
+  let raw: string;
+  try {
+    raw = await runGh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefName'], { cwd, env });
+  } catch (error) {
+    throw new Error(`GitHub pull request lookup failed: ${errorSummary(error)}`);
   }
 
+  let entries: unknown;
   try {
-    const needle = cardIdentifier.trim().toLowerCase();
-    if (!needle) return null;
-    const raw = await runGh(['pr', 'list', '--state', 'open', '--json', 'url,headRefName'], { cwd, env });
-    const entries = JSON.parse(raw);
-    if (!Array.isArray(entries)) return null;
-    for (const entry of entries as PrListEntry[]) {
-      const head = typeof entry?.headRefName === 'string' ? entry.headRefName.toLowerCase() : '';
-      const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
-      if (url && head.includes(needle)) return url;
-    }
-  } catch {}
+    entries = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`GitHub pull request lookup returned invalid JSON: ${errorSummary(error)}`);
+  }
+  if (!Array.isArray(entries)) return null;
+
+  for (const entry of entries as PrListEntry[]) {
+    const head = typeof entry?.headRefName === 'string' ? entry.headRefName : '';
+    const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
+    if (url && head === branch) return url;
+  }
   return null;
 }

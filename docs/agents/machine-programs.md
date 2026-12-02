@@ -10,7 +10,7 @@ of any size, not only a change to the sentence beside it.
 | Program | What it does | sha256 |
 | --- | --- | --- |
 | `scripts/julia-agents.ts` | Runs a machine command with the Julia keys it needs. | `fb430220dd6cbb021fbd4181356a01e925e2cab970dd36587f98b38ff7afc44a` |
-| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `492b459192ff7cd8974d32f1a3c7467f796120d6ad934472148bf1b3f2a24ba6` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `81aeaf2ec3738f4b73e3b02015e4093c9c484fe303097a40a19167cad93ce2fb` |
+| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `2313ca6264591b30294a1b73a5e1a15740db5981a71dced939e120274d80fe76` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `b5a9845b1d932d0864f69129027bc9a30e774347682130a58c2cd864e310bc53` |
 | `machine/github-app-identity.ts` | Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent. | `52fea18d925c737259aee92cb55eab66eee656c6c2a1234695a3aa63f1bce9e0` |
-| `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `91ef544e69dd3fadd1d15d530c5698642e72f225738291dea2e345c2c99353c7` |
+| `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `138f74f01aa3c1e0f52dd80929500c8bb1aa42260d6a4270adda8f8b62a3370f` |
