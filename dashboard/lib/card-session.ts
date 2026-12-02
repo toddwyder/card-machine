@@ -15,6 +15,7 @@ import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import type { RunAction, StepReport, Task } from './run-view.ts';
 import { ensureServerRoom } from '../../scripts/disk-check.ts';
+import { readCardStageModels } from './model-settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -336,7 +337,8 @@ export async function confirmLaunched(
 export type StartableCard = { identifier: string; title: string; description?: string; url?: string };
 
 export type StartOptions = {
-  model: string;
+  model?: string;
+  modelsFile?: string;
   now?: number;
   dir?: string;
   repo?: string;
@@ -346,7 +348,7 @@ export type StartOptions = {
 };
 
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions) {
+export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions = {}) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
   const startedAt = now;
   // The press is the operator's go, so the record carries it from the first frame. Stock
@@ -357,6 +359,17 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
     playbook: 'autopilot-full', go, worktree: null, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: startedAt,
   };
+  let resolvedModel = model;
+  if (resolvedModel === undefined || modelsFile !== undefined) {
+    try {
+      const stageModels = readCardStageModels(modelsFile);
+      resolvedModel = resolvedModel ?? stageModels.build;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
+      throw Object.assign(new Error(detail), { status: 400 });
+    }
+  }
   const room = await checkResources();
   if (!room.ok) {
     const detail = room.problems.length ? room.problems.join(' ') : 'Not enough disk space or memory to start a card.';
@@ -376,7 +389,7 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
   // The record is written before the launch, so a second press is refused while the session boots.
   await writeRecord(dir, record);
   const payload = payloadPath(dir);
-  await writeFile(payload, `${JSON.stringify({ card, model, sessionDir: dir, repo, startedAt, go }, null, 2)}\n`);
+  await writeFile(payload, `${JSON.stringify({ card, model: resolvedModel, ...(modelsFile ? { modelsFile } : {}), sessionDir: dir, repo, startedAt, go }, null, 2)}\n`);
 
   try {
     await launch(command);

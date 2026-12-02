@@ -10,7 +10,7 @@ of any size, not only a change to the sentence beside it.
 | Program | What it does | sha256 |
 | --- | --- | --- |
 | `scripts/julia-agents.ts` | Runs a machine command with the Julia keys it needs. | `fb430220dd6cbb021fbd4181356a01e925e2cab970dd36587f98b38ff7afc44a` |
-| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `52e6907e29f4e21a0fc994ad3db5d501ba4555c78279bd4e39cfb648a7d93b30` |
-| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `7d379d39eaad5a60f556359aaa372ebb8b752943bb72df0940004f37752c6805` |
+| `dashboard/lib/card-session.ts` | The Start action: begins one card in one Mastra Code session following pstack, and reads that session's to-do list back for the Run view. | `492b459192ff7cd8974d32f1a3c7467f796120d6ad934472148bf1b3f2a24ba6` |
+| `machine/card-run.ts` | The session that runs one card, in a process of its own so a mission control restart does not end the card with it. | `596c84d2592b66b8a046d01fe86be7c9756e58a06316ca7860f93b457e8a4c5f` |
 | `machine/github-app-identity.ts` | Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent. | `31a534446b0b26f06b168c567b7e433c3877cd22c0c3643a6da9627b95ab8feb` |
 | `machine/pull-request-state.ts` | Reads a pull request's state and the verifier's verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with. | `91ef544e69dd3fadd1d15d530c5698642e72f225738291dea2e345c2c99353c7` |

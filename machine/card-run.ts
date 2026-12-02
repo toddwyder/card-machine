@@ -760,11 +760,28 @@ export async function main() {
     extractAndScrubGitHubCredentials(process.env);
     throw new Error('No card to run.');
   }
-  const { card, model, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
+  const { card, modelsFile, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
 
   let githubCredentials: ReturnType<typeof extractAndScrubGitHubCredentials>;
   try {
     githubCredentials = extractAndScrubGitHubCredentials(process.env);
+  } catch (error) {
+    const message = (error as Error)?.message ?? String(error);
+    console.error('[card]', message);
+    const failure: Failure = { check: message };
+    await writeRecord(dir, {
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: '', go: go ?? null, worktree: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
+
+  let stageModels: ReturnType<typeof readCardStageModels>;
+  try {
+    stageModels = readCardStageModels(modelsFile);
   } catch (error) {
     const message = (error as Error)?.message ?? String(error);
     console.error('[card]', message);
@@ -809,7 +826,6 @@ export async function main() {
   await writeRecord(dir, record);
 
   const settings = readCardRunSettings();
-  const stageModels = readCardStageModels(model);
   record.sessions = [];
 
   const mintMachineEnv = async () => {
@@ -901,8 +917,10 @@ export async function main() {
             initialRecord: {
               ...record,
               playbook: stageInput.stage === 'build' ? '' : stageInput.stage,
-              helpers: [],
+              helpers: [...(record.helpers ?? [])],
             },
+            defaultHelperModel: stageInput.subagentModel ?? stageInput.model,
+            verifierModel,
             currentThreadId,
             onRecordUpdate: updated => { record = { ...updated, sessions: record.sessions }; },
           });
@@ -978,6 +996,8 @@ export async function executeCardRun({
   worktreePath,
   settings,
   initialRecord,
+  defaultHelperModel,
+  verifierModel,
   currentThreadId = () => initialRecord?.threadId ?? null,
   onRecordUpdate,
   failedCheckFn = failedCheck,
@@ -991,6 +1011,8 @@ export async function executeCardRun({
   worktreePath: string | null;
   settings: CardRunSettings;
   initialRecord?: RunRecord;
+  defaultHelperModel?: string;
+  verifierModel?: string;
   currentThreadId?: () => string | null;
   onRecordUpdate?: (record: RunRecord) => void;
   failedCheckFn?: (dir: string, threadId: unknown) => Promise<string | null>;
@@ -1057,11 +1079,12 @@ export async function executeCardRun({
         }
       }
       if (event?.type === 'subagent_start') {
+        const fallbackHelperModel = event.agentType === VERIFIER_SUBAGENT_ID ? verifierModel : defaultHelperModel;
         const entry: HelperRecord = {
           toolCallId: event.toolCallId,
           agentType: event.agentType,
           kickoff: event.task,
-          modelId: event.modelId,
+          modelId: event.modelId ?? fallbackHelperModel,
           startedAt: Date.now(),
           endedAt: null,
           result: null,

@@ -1,6 +1,5 @@
 import { startCard } from '../../../lib/card-session.ts';
 import { getCard } from '../../../lib/linear.js';
-import { readStartModel } from '../../../lib/model-settings.ts';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -35,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    const started = await startCard(card, { model: readStartModel() });
+    const started = await startCard(card);
     return Response.json(started, { status: 202, headers: { 'cache-control': 'no-store' } });
   } catch (error) {
     return refusal((error as Error).message, (error as Error & { status?: number }).status ?? 500);
