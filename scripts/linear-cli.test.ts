@@ -421,7 +421,7 @@ test('comment refuses a real existing path on this machine, and still posts a pl
 });
 
 test('comment --file without a path is a usage error', () => {
-  assert.throws(() => commentBodyFromArgs(['--file']), /usage: linear-cli\.mjs comment <ID> --file <path>/);
+  assert.throws(() => commentBodyFromArgs(['--file']), /usage: linear-cli\.ts comment <ID> --file <path>/);
 });
 
 // JUL-407: the approve command writes a card's title and description, and these

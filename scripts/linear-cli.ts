@@ -394,7 +394,7 @@ export type BodyOptions = {
 export function commentBodyFromArgs(args: string[], { readFileImpl = readFileSync, fileExists = existsSync }: BodyOptions = {}): string {
   const [first, second, ...extra] = args;
   if (first === '--file') {
-    if (!second || extra.length) throw new Error('usage: linear-cli.mjs comment <ID> --file <path>   (use - for stdin)');
+    if (!second || extra.length) throw new Error('usage: linear-cli.ts comment <ID> --file <path>   (use - for stdin)');
     try {
       return readFileImpl(second, 'utf8');
     } catch (error) {
@@ -406,7 +406,7 @@ export function commentBodyFromArgs(args: string[], { readFileImpl = readFileSyn
   }
   const body = args.join(' ');
   if (args.length === 1 && fileExists(body)) {
-    throw new Error(`refusing to post "${body}": that is the path of an existing file, not a comment body. Post its contents with: linear-cli.mjs comment <ID> --file ${body}`);
+    throw new Error(`refusing to post "${body}": that is the path of an existing file, not a comment body. Post its contents with: linear-cli.ts comment <ID> --file ${body}`);
   }
   return body;
 }
@@ -434,11 +434,11 @@ async function main(): Promise<void> {
       console.log(`posted ${body.length} characters to ${identifier}: ${comment.url}`);
     } else if (command === 'state') {
       const stateName = rest.join(' ').trim();
-      if (!stateName) throw new Error('usage: linear-cli.mjs state <ID> <state name>');
+      if (!stateName) throw new Error('usage: linear-cli.ts state <ID> <state name>');
       const issue = await setIssueState(identifier, stateName, { apiKey });
       console.log(JSON.stringify(issue, null, 2));
     } else {
-      console.error('usage: linear-cli.mjs list-ready | get-issue <ID> | comments <ID> | comment <ID> <body> | comment <ID> --file <path> | comment <ID> - | state <ID> <state name>');
+      console.error('usage: linear-cli.ts list-ready | get-issue <ID> | comments <ID> | comment <ID> <body> | comment <ID> --file <path> | comment <ID> - | state <ID> <state name>');
       process.exitCode = 2;
     }
   } catch (error) {
