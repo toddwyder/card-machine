@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CI check: rejects a pull request that adds a timer (setInterval/setTimeout, systemd timer, or workflow schedule).
+// CI check: rejects a pull request that adds or replaces a timer (setInterval/setTimeout, systemd timer, or workflow schedule).
 // Reads code and config structure without holding any regex itself.
 
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,7 @@ const TIMER_FUNCTIONS = new Set(['setInterval', 'setTimeout']);
 
 export type TimerFinding = {
   line: number;
+  endLine: number;
   kind: string;
 };
 
@@ -38,8 +39,13 @@ export function findTimerNodes(sourceText: string, fileName = 'file.ts'): TimerF
         callee = expr.name.text;
       }
       if (TIMER_FUNCTIONS.has(callee)) {
-        const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-        findings.push({ line: line + 1, kind: callee });
+        const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
+        findings.push({
+          line: start.line + 1,
+          endLine: end.line + 1,
+          kind: callee,
+        });
       }
     }
     ts.forEachChild(node, visit);
@@ -51,14 +57,20 @@ export function findTimerNodes(sourceText: string, fileName = 'file.ts'): TimerF
 
 export function findSystemdTimers(filePath: string, content: string): TimerFinding[] {
   const findings: TimerFinding[] = [];
+  const lines = content.replaceAll('\r', '').split('\n');
   if (filePath.endsWith('.timer')) {
-    findings.push({ line: 1, kind: 'systemd-timer-file' });
+    findings.push({ line: 1, endLine: Math.max(1, lines.length), kind: 'systemd-timer-file' });
     return findings;
   }
-  const lines = content.replaceAll('\r', '').split('\n');
   for (let i = 0; i < lines.length; i += 1) {
     if (lines[i].trim() === '[Timer]') {
-      findings.push({ line: i + 1, kind: 'systemd-timer-section' });
+      let endLine = i + 1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const nextTrimmed = lines[j].trim();
+        if (nextTrimmed.startsWith('[') && nextTrimmed.endsWith(']')) break;
+        if (nextTrimmed) endLine = j + 1;
+      }
+      findings.push({ line: i + 1, endLine, kind: 'systemd-timer-section' });
     }
   }
   return findings;
@@ -82,13 +94,23 @@ export function findWorkflowSchedules(filePath: string, content: string): TimerF
       inOnBlock = trimmed === 'on:' || trimmed.startsWith('on: ');
       onIndent = indent;
       if (trimmed.startsWith('on:') && trimmed.includes('schedule')) {
-        findings.push({ line: i + 1, kind: 'workflow-schedule' });
+        findings.push({ line: i + 1, endLine: i + 1, kind: 'workflow-schedule' });
       }
       continue;
     }
     if (inOnBlock && indent > onIndent) {
       if (trimmed === 'schedule:' || trimmed.startsWith('schedule:')) {
-        findings.push({ line: i + 1, kind: 'workflow-schedule' });
+        let endLine = i + 1;
+        const scheduleIndent = indent;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const childRaw = lines[j];
+          const childTrimmed = childRaw.trim();
+          if (!childTrimmed || childTrimmed.startsWith('#')) continue;
+          const childIndent = childRaw.length - childRaw.trimStart().length;
+          if (childIndent <= scheduleIndent) break;
+          endLine = j + 1;
+        }
+        findings.push({ line: i + 1, endLine, kind: 'workflow-schedule' });
       }
     }
   }
@@ -107,8 +129,9 @@ function resolveBase(cwd: string): string {
   return git(cwd, 'merge-base', 'origin/main', 'HEAD').trim();
 }
 
-function listDiffEntries(cwd: string, base: string): DiffEntry[] {
-  const output = git(cwd, 'diff', '--name-status', '-M', base);
+function listDiffEntries(cwd: string, base: string, head?: string): DiffEntry[] {
+  const diffArgs = head ? ['diff', '--name-status', '-M', base, head] : ['diff', '--name-status', '-M', base];
+  const output = git(cwd, ...diffArgs);
   const entries: DiffEntry[] = [];
   for (const rawLine of output.replaceAll('\r', '').split('\n')) {
     const line = rawLine.trim();
@@ -125,12 +148,67 @@ function listDiffEntries(cwd: string, base: string): DiffEntry[] {
   return entries;
 }
 
-function readBaseFile(cwd: string, base: string, path: string): string | null {
+function readRefFile(cwd: string, ref: string, path: string): string | null {
   try {
-    return execFileSync('git', ['-C', cwd, 'show', `${base}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', ['-C', cwd, 'show', `${ref}:${path}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
   } catch {
     return null;
   }
+}
+
+// Parse `git diff -U0` hunks for one file and return the set of 1-based line numbers
+// in the new file whose trimmed text was added or changed (ignoring pure re-indentation).
+function changedNewLines(cwd: string, base: string, filePath: string, head?: string): Set<number> {
+  const args = head
+    ? ['diff', '-U0', base, head, '--', filePath]
+    : ['diff', '-U0', base, '--', filePath];
+  const diff = git(cwd, ...args);
+  const changed = new Set<number>();
+  const lines = diff.replaceAll('\r', '').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.startsWith('@@ ')) {
+      i += 1;
+      continue;
+    }
+    const plusIdx = line.indexOf(' +');
+    const endMarker = line.indexOf(' @@', plusIdx + 2);
+    if (plusIdx === -1 || endMarker === -1) {
+      i += 1;
+      continue;
+    }
+    const rangeSpec = line.slice(plusIdx + 2, endMarker);
+    const commaIdx = rangeSpec.indexOf(',');
+    const startLine = Number.parseInt(commaIdx === -1 ? rangeSpec : rangeSpec.slice(0, commaIdx), 10);
+    const removedCounts = new Map<string, number>();
+    const addedEntries: Array<{ lineNumber: number; trimmed: string }> = [];
+    let currentNewLine = startLine;
+    i += 1;
+    while (i < lines.length && !lines[i].startsWith('@@ ') && !lines[i].startsWith('diff --git ')) {
+      const hunkLine = lines[i];
+      if (hunkLine.startsWith('-') && !hunkLine.startsWith('---')) {
+        const trimmed = hunkLine.slice(1).trim();
+        removedCounts.set(trimmed, (removedCounts.get(trimmed) ?? 0) + 1);
+      } else if (hunkLine.startsWith('+') && !hunkLine.startsWith('+++')) {
+        addedEntries.push({ lineNumber: currentNewLine, trimmed: hunkLine.slice(1).trim() });
+        currentNewLine += 1;
+      }
+      i += 1;
+    }
+    for (const entry of addedEntries) {
+      const remaining = removedCounts.get(entry.trimmed) ?? 0;
+      if (remaining > 0) {
+        removedCounts.set(entry.trimmed, remaining - 1);
+      } else {
+        changed.add(entry.lineNumber);
+      }
+    }
+  }
+  return changed;
 }
 
 function findingsForFile(filePath: string, content: string): TimerFinding[] {
@@ -143,15 +221,40 @@ function findingsForFile(filePath: string, content: string): TimerFinding[] {
   return findings;
 }
 
-export function checkDiffForAddedTimers(root: string = process.cwd(), base: string = resolveBase(root)): TimerViolation[] {
+function findingTouchesChangedLines(finding: TimerFinding, changedLines: Set<number>): boolean {
+  if (TIMER_FUNCTIONS.has(finding.kind)) {
+    // For JS timers, flag when the timer call line itself or its closing/delay line changed.
+    return changedLines.has(finding.line) || changedLines.has(finding.endLine);
+  }
+  // For systemd timers and workflow schedules, flag when any line of the timer/schedule block changed.
+  for (let line = finding.line; line <= finding.endLine; line += 1) {
+    if (changedLines.has(line)) return true;
+  }
+  return false;
+}
+
+export function checkDiffForAddedTimers(
+  root: string = process.cwd(),
+  base: string = resolveBase(root),
+  head?: string,
+): TimerViolation[] {
   const violations: TimerViolation[] = [];
-  for (const entry of listDiffEntries(root, base)) {
-    const headText = readFileSync(join(root, entry.newPath), 'utf8');
+  for (const entry of listDiffEntries(root, base, head)) {
+    const headText = head ? readRefFile(root, head, entry.newPath) : readFileSync(join(root, entry.newPath), 'utf8');
+    if (headText === null) continue;
     const headFindings = findingsForFile(entry.newPath, headText);
-    const baseText = entry.status.startsWith('A') ? null : readBaseFile(root, base, entry.oldPath);
-    const baseCount = baseText === null ? 0 : findingsForFile(entry.oldPath, baseText).length;
-    if (headFindings.length > baseCount) {
-      for (const finding of headFindings.slice(baseCount)) {
+    if (headFindings.length === 0) continue;
+
+    if (entry.status.startsWith('A')) {
+      for (const finding of headFindings) {
+        violations.push({ path: entry.newPath, line: finding.line, message: NO_TIMER_MESSAGE });
+      }
+      continue;
+    }
+
+    const changed = changedNewLines(root, base, entry.newPath, head);
+    for (const finding of headFindings) {
+      if (findingTouchesChangedLines(finding, changed)) {
         violations.push({ path: entry.newPath, line: finding.line, message: NO_TIMER_MESSAGE });
       }
     }
@@ -162,7 +265,8 @@ export function checkDiffForAddedTimers(root: string = process.cwd(), base: stri
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = process.cwd();
   const base = resolveBase(root);
-  const violations = checkDiffForAddedTimers(root, base);
+  const head = process.env.NO_TIMER_HEAD?.trim() || undefined;
+  const violations = checkDiffForAddedTimers(root, base, head);
   if (violations.length > 0) {
     for (const v of violations) {
       console.error(`${v.path}:${v.line}: ${v.message}`);

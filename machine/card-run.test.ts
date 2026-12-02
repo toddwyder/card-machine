@@ -374,7 +374,9 @@ test('order(card) sends the session to prove the change and stop at Opening a PR
   assert.ok(!text.includes('requires a helper'));
   assert.ok(text.includes('No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.'));
   assert.ok(text.includes(expectedHelperKickoffLine(HOME_ROOT)));
-  assert.ok(text.includes("Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names."));
+  assert.ok(text.includes("git diff --name-only origin/main...HEAD"));
+  assert.ok(text.includes("verify skill feature map"));
+  assert.ok(text.includes("test results alone prove nothing"));
   assert.ok(text.includes(harnessDocPath(HOME_ROOT)));
   assert.ok(text.includes('End with `Opening a PR`'));
   assert.ok(text.includes('do not run `gh pr merge` or any GitHub merge API call'));
@@ -737,7 +739,7 @@ test('card-run process with one GitHub App key withheld ends immediately naming 
   try {
     const payload = join(dir, 'payload.json');
     writeFileSync(payload, JSON.stringify({
-      card: { identifier: 'JUL-434', title: 'Missing key test' },
+      card: { identifier: 'TEST-0', title: 'Missing key test' },
       model: 'commandcode/deepseek/deepseek-v4.1-flash',
       sessionDir: dir,
       repo: REPO_ROOT,
@@ -746,6 +748,9 @@ test('card-run process with one GitHub App key withheld ends immediately naming 
     }));
     const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_APP_PRIVATE_KEY: 'only-machine-key' };
     delete env.GITHUB_VERIFIER_PRIVATE_KEY;
+    delete env.LINEAR_API_KEY;
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
     let failed = false;
     try {
       execFileSync(process.execPath, [join(REPO_ROOT, 'machine', 'card-run.ts'), '--payload', payload], {
@@ -792,6 +797,9 @@ test('shippingOrder instructs the verifier to post card-verifier/verdict with po
   });
   assert.ok(prompt.includes('card-verifier/verdict'));
   assert.ok(prompt.includes('post_verdict_check'));
+  assert.ok(prompt.includes('git diff --name-only origin/main...HEAD'));
+  assert.ok(prompt.includes('verify skill feature map'));
+  assert.ok(prompt.includes('refuses a verdict without artifacts'));
 });
 
 test('replayed run with distinct stage lines records every session and helper start with its model from pstack-models.md', async () => {

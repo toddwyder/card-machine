@@ -103,23 +103,29 @@ test('machine token permissions never grant checks:write', () => {
   assert.equal(MACHINE_TOKEN_PERMISSIONS.pull_requests, 'write');
 });
 
-test('buildVerdictCheckPayload maps PASS, PASS+NOTES, and FAIL to check-run conclusions and rejects bad inputs', () => {
+test('buildVerdictCheckPayload maps PASS, PASS+NOTES, and FAIL to check-run conclusions and requires artifacts', () => {
   const sha = 'a'.repeat(40);
-  const pass = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: 'Verified live.' });
+  const artifacts = [{ feature: 'Card pipeline', artifact: 'run.json status=finished on PR 88' }];
+  const pass = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: 'Verified live.', artifacts });
   assert.equal(pass.body.name, VERDICT_CHECK_NAME);
   assert.equal(pass.body.conclusion, 'success');
   assert.equal(pass.body.output.title, 'PASS');
+  assert.equal(pass.body.output.text?.includes('Card pipeline'), true);
+  assert.equal(pass.body.output.text?.includes('run.json status=finished on PR 88'), true);
 
-  const notes = buildVerdictCheckPayload({ repo: 'owner/sample-repo', headSha: sha, verdict: 'PASS+NOTES', summary: 'Verified with note.', details: 'Minor note.' });
+  const notes = buildVerdictCheckPayload({ repo: 'owner/sample-repo', headSha: sha, verdict: 'PASS+NOTES', summary: 'Verified with note.', artifacts, details: 'Minor note.' });
   assert.equal(notes.body.conclusion, 'success');
-  assert.equal(notes.body.output.text, 'Minor note.');
+  assert.equal(notes.body.output.text?.includes('Card pipeline'), true);
+  assert.equal(notes.body.output.text?.includes('Minor note.'), true);
 
-  const fail = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'FAIL', summary: 'Broken check.' });
+  const fail = buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'FAIL', summary: 'Broken check.', artifacts });
   assert.equal(fail.body.conclusion, 'failure');
 
-  assert.throws(() => buildVerdictCheckPayload({ repo: 'not-a-repo', headSha: sha, verdict: 'PASS', summary: 'ok' }), /Invalid repository/);
-  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: 'short', verdict: 'PASS', summary: 'ok' }), /Invalid 40-character headSha/);
-  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: '   ' }), /summary must not be empty/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'not-a-repo', headSha: sha, verdict: 'PASS', summary: 'ok', artifacts }), /Invalid repository/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: 'short', verdict: 'PASS', summary: 'ok', artifacts }), /Invalid 40-character headSha/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: '   ', artifacts }), /summary must not be empty/);
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: 'ok', artifacts: [] }), (err: unknown) => (err as Error).message.includes('artifacts must include at least one'));
+  assert.throws(() => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', headSha: sha, verdict: 'PASS', summary: 'ok', artifacts: [{ feature: 'Run view', artifact: '  ' }] }), (err: unknown) => (err as Error).message.includes('non-empty feature name and observed artifact'));
 });
 
 test('createVerifierVerdictTool builds a Mastra tool named post_verdict_check', () => {

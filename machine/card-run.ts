@@ -125,7 +125,7 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
     '',
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules, so when a playbook step says to delegate, start a \`poteto-agent\` with the \`subagent\` tool even for a single task, kickoff first line \`${kickoffLine}\`.`,
-    "Prove the change through the repository's verify skill, with control-cli for anything without a screen, keeping evidence where the verify skill names.",
+    "Prove every feature your diff against main (`git diff --name-only origin/main...HEAD`) touches by following the repository's verify skill feature map (`.agents/skills/verify-*/features/README.md`): exercise each touched feature for real, keep its evidence where the verify skill names, and post each feature's named artifact (record, GitHub state, screen, or server state — test results alone prove nothing) on the pull request.",
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'End with `Opening a PR`. Landing belongs to Shipping: do not run `gh pr merge` or any GitHub merge API call.',
     '',
@@ -181,7 +181,7 @@ export function shippingOrder({
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`shipping-verifier\` through the \`subagent\` tool (only \`shipping-verifier\` holds \`post_verdict_check\`, and it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
-    `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), post its verdict check run (${VERDICT_CHECK_NAME}) on the PR's current head SHA with its \`post_verdict_check\` tool, and post a short PASS, PASS+NOTES, or FAIL comment on the PR.`,
+    `Tell the verifier to read the PR diff against main (\`git diff --name-only origin/main...HEAD\`), look up every touched feature in the repository's verify skill feature map (\`.agents/skills/verify-*/features/README.md\`), exercise each touched feature itself for real (test results alone prove nothing), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), pass its own observed artifact (record, GitHub state, screen, or server state) for every judged feature in \`post_verdict_check\` (${VERDICT_CHECK_NAME}, which refuses a verdict without artifacts) on the PR's current head SHA, and post a short PASS, PASS+NOTES, or FAIL comment with those artifacts on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
   ].join('\n');

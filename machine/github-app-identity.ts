@@ -50,11 +50,17 @@ export type CardGitHubCredentials = {
 export type VerdictValue = 'PASS' | 'PASS+NOTES' | 'FAIL';
 export type VerdictConclusion = 'success' | 'failure';
 
+export type VerdictArtifact = {
+  feature: string;
+  artifact: string;
+};
+
 export type PostVerdictInput = {
   repo: string;
   headSha: string;
   verdict: VerdictValue;
   summary: string;
+  artifacts: VerdictArtifact[];
   details?: string;
 };
 
@@ -174,8 +180,25 @@ export function buildVerdictCheckPayload(input: PostVerdictInput): {
   }
   const summary = input.summary.trim();
   if (!summary) throw new Error('Verdict summary must not be empty.');
+  if (!Array.isArray(input.artifacts) || input.artifacts.length === 0) {
+    throw new Error('Verdict artifacts must include at least one exercised feature and its observed artifact.');
+  }
+  const normalizedArtifacts: VerdictArtifact[] = [];
+  for (const entry of input.artifacts) {
+    const feature = typeof entry?.feature === 'string' ? entry.feature.trim() : '';
+    const artifact = typeof entry?.artifact === 'string' ? entry.artifact.trim() : '';
+    if (!feature || !artifact) {
+      throw new Error('Every verdict artifact must include a non-empty feature name and observed artifact.');
+    }
+    normalizedArtifacts.push({ feature, artifact });
+  }
   const conclusion: VerdictConclusion = input.verdict === 'FAIL' ? 'failure' : 'success';
+  const artifactSection = [
+    '## Artifacts',
+    ...normalizedArtifacts.map(a => `- **${a.feature}**: ${a.artifact}`),
+  ].join('\n');
   const details = input.details?.trim();
+  const text = details ? `${artifactSection}\n\n${details}` : artifactSection;
   return {
     repo,
     body: {
@@ -186,7 +209,7 @@ export function buildVerdictCheckPayload(input: PostVerdictInput): {
       output: {
         title: input.verdict,
         summary,
-        ...(details ? { text: details } : {}),
+        text,
       },
     },
   };
@@ -283,9 +306,22 @@ export function createVerifierVerdictTool(credentials: AppCredentials) {
         headSha: { type: 'string', description: '40-character commit SHA of the pull request head being verified' },
         verdict: { type: 'string', enum: ['PASS', 'PASS+NOTES', 'FAIL'] },
         summary: { type: 'string', description: 'Concise verdict summary with the key proof results' },
+        artifacts: {
+          type: 'array',
+          minItems: 1,
+          description: 'Verifier-observed artifact for every touched feature from the repository verify skill feature map (record, GitHub state, screen, or server state — never tests alone).',
+          items: {
+            type: 'object',
+            properties: {
+              feature: { type: 'string', description: 'Feature name from the project verify skill feature map' },
+              artifact: { type: 'string', description: 'Concrete observed artifact proving the feature (record, GitHub state/URL, screen, or server state)' },
+            },
+            required: ['feature', 'artifact'],
+          },
+        },
         details: { type: 'string', description: 'Optional detailed verification notes or failure findings' },
       },
-      required: ['repo', 'headSha', 'verdict', 'summary'],
+      required: ['repo', 'headSha', 'verdict', 'summary', 'artifacts'],
     }),
     execute: async (input) => postVerdictCheckRun({ credentials, input }),
   });

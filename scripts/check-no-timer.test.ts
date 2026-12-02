@@ -45,10 +45,37 @@ test('catches a planted JS timer, a planted systemd .timer unit, and a planted w
   }
 });
 
-test('passes when a PR adds event-driven workflows and code without timers', () => {
+test('catches swapping an existing JS timer for a different timer in the same file', () => {
   const dir = initGitRepo();
   try {
+    writeFileSync(join(dir, 'legacy.ts'), 'export function beat() { return ' + 'setInterval' + '(() => {}, 1000); }\n');
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'legacy timer'], { stdio: 'ignore' });
     const base = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+    writeFileSync(join(dir, 'legacy.ts'), 'export function beat() { return ' + 'setTimeout' + '(() => {}, 5000); }\n');
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'swap timer'], { stdio: 'ignore' });
+
+    const violations = checkDiffForAddedTimers(dir, base);
+    assert.equal(violations.length, 1);
+    assert.equal(violations[0].path, 'legacy.ts');
+    assert.equal(violations[0].line, 1);
+    assert.equal(violations[0].message, NO_TIMER_MESSAGE);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('passes when a PR adds event-driven workflows and leaves an existing timer untouched', () => {
+  const dir = initGitRepo();
+  try {
+    writeFileSync(join(dir, 'legacy.ts'), 'export function beat() { return ' + 'setInterval' + '(() => {}, 1000); }\n');
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'legacy timer'], { stdio: 'ignore' });
+    const base = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+    writeFileSync(join(dir, 'legacy.ts'), 'export const kept = 1;\nexport function beat() { return ' + 'setInterval' + '(() => {}, 1000); }\n');
     mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(dir, '.github', 'workflows', 'deploy.yml'), 'name: deploy\non:\n  push:\n    branches: [main]\n');
     execFileSync('git', ['-C', dir, 'add', '.'], { stdio: 'ignore' });
