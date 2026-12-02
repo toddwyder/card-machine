@@ -1,0 +1,20 @@
+name: update-report
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+
+concurrency:
+  group: update-report-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    runs-on: [self-hosted, card-machine]
+    steps:
+      - name: Run update report for opened update pull request
+        env:
+          HOME: /home/ubuntu
+          PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+        run: /usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.ts -- /usr/local/bin/node /home/ubuntu/card-machine/scripts/run-update-report.ts
