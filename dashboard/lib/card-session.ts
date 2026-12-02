@@ -8,7 +8,7 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
@@ -19,6 +19,11 @@ import { readCardStageModels } from './model-settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
+
+// Where every project's checkout sits, one folder per repo name. A card runs in the checkout of
+// the repo its project's Repo label names; card-machine's own checkout is only ever the thing that
+// runs the card, never the thing a card edits.
+export const REPOS_ROOT = process.env.CARD_REPOS_ROOT ?? '/home/ubuntu';
 
 export const SESSION_DIR = process.env.RUN_VIEW_SESSION_DIR ?? join(REPO_ROOT, '.artifacts', 'run-view');
 
@@ -48,6 +53,7 @@ export type CardRecord = {
   go?: unknown;
   failure?: unknown;
   worktree?: unknown;
+  repo?: unknown;
   threadId?: unknown;
   tokens?: unknown;
   lastActivityAt?: unknown;
@@ -299,21 +305,21 @@ export async function isRunning({ dir = SESSION_DIR }: { dir?: string } = {}): P
  * supplied by the launcher the machine already uses, because `systemd-run --user` does not pass
  * the caller's environment on.
  */
-export function detachedCommand({ unit, payload, repo = REPO_ROOT }: { unit: string; payload: string; repo?: string }): { command: string; cwd: string; args: string[] } {
+export function detachedCommand({ unit, payload, machineRepo = REPO_ROOT }: { unit: string; payload: string; machineRepo?: string }): { command: string; cwd: string; args: string[] } {
   return {
     command: 'systemd-run',
-    cwd: repo,
+    cwd: machineRepo,
     args: [
       '--user',
       `--unit=${unit}`,
       '--collect',
       '--slice=card.slice',
-      `--property=WorkingDirectory=${repo}`,
+      `--property=WorkingDirectory=${machineRepo}`,
       process.execPath,
-      join(repo, 'scripts', 'julia-agents.ts'),
+      join(machineRepo, 'scripts', 'julia-agents.ts'),
       '--',
       process.execPath,
-      join(repo, 'machine', 'card-run.ts'),
+      join(machineRepo, 'machine', 'card-run.ts'),
       '--payload',
       payload,
     ],
@@ -381,32 +387,63 @@ export async function confirmLaunched(
   }
 }
 
-export type StartableCard = { identifier: string; title: string; description?: string; url?: string };
+export type StartableCard = {
+  identifier: string;
+  title: string;
+  description?: string;
+  url?: string;
+  // The repo name from the card's project Repo label, and the project it came from so a refusal
+  // can say which one carried no label.
+  repo?: string | null;
+  project?: string | null;
+};
 
 export type StartOptions = {
   model?: string;
   modelsFile?: string;
   now?: number;
   dir?: string;
-  repo?: string;
+  machineRepo?: string;
+  reposRoot?: string;
   launch?: (launch: { command: string; args: string[]; cwd: string }) => Promise<void>;
   confirm?: (unit: string) => Promise<void>;
   checkResources?: () => Promise<{ ok: boolean; problems: string[] }>;
 };
 
+// A card runs in one folder under the repos root, named by its Repo label. A label that is not a
+// plain folder name is refused rather than allowed to walk somewhere else.
+export function cardRepoPath(label: string, root: string = REPOS_ROOT): string | null {
+  const plain = basename(label) === label && label !== '.' && label !== '..' && !label.startsWith('.');
+  return plain && label.trim() ? join(root, label) : null;
+}
+
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions = {}) {
+export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, machineRepo = REPO_ROOT, reposRoot = REPOS_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions = {}) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
+  // Which repo the card runs in is settled here, once, before anything is launched: the card's
+  // project names it with the one label from the Repo group. A card nothing can route is refused
+  // by name rather than run in the wrong checkout.
+  if (!card.repo) {
+    throw Object.assign(new Error(card.project
+      ? `Card ${card.identifier} cannot run: its project ${card.project} carries no Repo label, so Start cannot tell which repo it runs in.`
+      : `Card ${card.identifier} cannot run: it has no project, so Start cannot tell which repo it runs in.`), { status: 422 });
+  }
+  const repo = cardRepoPath(card.repo, reposRoot);
+  if (!repo) {
+    throw Object.assign(new Error(`Card ${card.identifier} cannot run: its Repo label "${card.repo}" is not the name of a checkout folder.`), { status: 422 });
+  }
   const startedAt = now;
   const runId = runIdOf(card.identifier, startedAt);
-  const runnerCommit = readRunnerCommit(repo);
+  // The machine's own commit, which is what ran the card, read from the checkout that runs it and
+  // never from the repo the card edits.
+  const runnerCommit = readRunnerCommit(machineRepo);
   // The press is the operator's go, so the record carries it from the first frame. Stock
   // Autopilot-full runs a card as one queue: Start begins it, and the run owns the rest.
   const go = { by: 'operator', via: 'Start', at: startedAt };
   const record = {
     runId, runnerCommit, prUrl: null, testedHead: null,
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: 'autopilot-full', go, worktree: null, failure: null,
+    playbook: 'autopilot-full', go, worktree: null, failure: null, repo,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: startedAt,
   };
   let resolvedModel = model;
@@ -427,7 +464,7 @@ export async function startCard(card: StartableCard, { model, modelsFile, now = 
     throw Object.assign(new Error(detail), { status: 503 });
   }
   const unit = unitName(card.identifier, startedAt);
-  const command = detachedCommand({ unit, payload: payloadPath(dir), repo });
+  const command = detachedCommand({ unit, payload: payloadPath(dir), machineRepo });
   const missing = missingLaunchFiles(command);
   if (missing.length) {
     // The record still goes down, so the press that could not run has a reason on the Run view
