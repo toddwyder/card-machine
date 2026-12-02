@@ -161,7 +161,7 @@ export async function getCard(identifier: string, { apiKey = process.env.LINEAR_
     id: card.id,
     identifier: card.identifier,
     title: card.title,
-    description: card.description ?? '',
+    description: typeof card.description === 'string' ? card.description : '',
     url: card.url,
     repo,
     project,

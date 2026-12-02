@@ -249,7 +249,7 @@ export async function postComment(identifier: string | undefined, body?: unknown
   // The guard runs before the first network call, so a refused post costs no
   // API request and no Linear write.
   const guard = checkForToddGuard(body);
-  if (!guard.ok) {
+  if (guard.ok === false) {
     throw guardRefusalError(guard);
   }
   const { issue } = await linearGraphQL(ISSUE_ID_QUERY, { id: identifier }, opts) as { issue: { id: string } };
@@ -258,7 +258,7 @@ export async function postComment(identifier: string | undefined, body?: unknown
 
 export async function postCommentToIssueId(issueId: string, body?: unknown, opts?: LinearOptions): Promise<LinearComment> {
   const guard = checkForToddGuard(body);
-  if (!guard.ok) throw guardRefusalError(guard);
+  if (guard.ok === false) throw guardRefusalError(guard);
   const data = await linearGraphQL(COMMENT_CREATE_MUTATION, { issueId, body }, opts) as { commentCreate?: { success: boolean; comment: LinearComment } };
   const created = data.commentCreate;
   if (!created?.success) {
