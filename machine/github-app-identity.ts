@@ -159,7 +159,7 @@ export function buildSandboxGitHubEnv({
 }
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const SHA_RE = /^[0-9a-f]{40}$/i;
+const SHA_RE = /^[0-9a-f]{39,40}$/i;
 
 export function buildVerdictCheckPayload(input: PostVerdictInput): {
   repo: string;
