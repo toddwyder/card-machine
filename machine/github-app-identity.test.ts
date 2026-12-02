@@ -41,11 +41,27 @@ test('extractAndScrubGitHubCredentials reads both keys into memory and removes s
   assert.equal(env.PATH, '/usr/bin');
 });
 
-test('extractAndScrubGitHubCredentials returns null when neither key is set and throws when only one is set', () => {
-  assert.equal(extractAndScrubGitHubCredentials({ PATH: '/usr/bin' }), null);
+test('extractAndScrubGitHubCredentials throws naming the missing key when either or both keys are absent', () => {
+  assert.throws(
+    () => extractAndScrubGitHubCredentials({ PATH: '/usr/bin' }),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      return msg.includes('GITHUB_APP_PRIVATE_KEY') && msg.includes('GITHUB_VERIFIER_PRIVATE_KEY');
+    },
+  );
   assert.throws(
     () => extractAndScrubGitHubCredentials({ GITHUB_APP_PRIVATE_KEY: 'only-machine' }),
-    /Both GITHUB_APP_PRIVATE_KEY and GITHUB_VERIFIER_PRIVATE_KEY must be set/,
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      return msg.includes('GITHUB_VERIFIER_PRIVATE_KEY') && !msg.includes('GITHUB_APP_PRIVATE_KEY');
+    },
+  );
+  assert.throws(
+    () => extractAndScrubGitHubCredentials({ GITHUB_VERIFIER_PRIVATE_KEY: 'only-verifier' }),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      return msg.includes('GITHUB_APP_PRIVATE_KEY') && !msg.includes('GITHUB_VERIFIER_PRIVATE_KEY');
+    },
   );
 });
 

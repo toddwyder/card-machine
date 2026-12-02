@@ -88,7 +88,7 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 
 // Read both App private keys into process memory and immediately scrub all private keys and
 // 1Password variables from env so no child process, hook, or agent sandbox can read them.
-export function extractAndScrubGitHubCredentials(env: NodeJS.ProcessEnv = process.env): CardGitHubCredentials | null {
+export function extractAndScrubGitHubCredentials(env: NodeJS.ProcessEnv = process.env): CardGitHubCredentials {
   const machineKey = env.GITHUB_APP_PRIVATE_KEY?.trim() || '';
   const verifierKey = env.GITHUB_VERIFIER_PRIVATE_KEY?.trim() || '';
   const machineAppId = parsePositiveInt(env.GITHUB_APP_ID, MACHINE_APP_ID);
@@ -100,9 +100,14 @@ export function extractAndScrubGitHubCredentials(env: NodeJS.ProcessEnv = proces
     }
   }
 
-  if (!machineKey && !verifierKey) return null;
-  if (!machineKey || !verifierKey) {
-    throw new Error('Both GITHUB_APP_PRIVATE_KEY and GITHUB_VERIFIER_PRIVATE_KEY must be set.');
+  const missing: string[] = [];
+  if (!machineKey) missing.push('GITHUB_APP_PRIVATE_KEY');
+  if (!verifierKey) missing.push('GITHUB_VERIFIER_PRIVATE_KEY');
+  if (missing.length === 1) {
+    throw new Error(`Missing required GitHub App key: ${missing[0]}.`);
+  }
+  if (missing.length > 1) {
+    throw new Error(`Missing required GitHub App keys: ${missing.join(', ')}.`);
   }
   return {
     machine: { appId: machineAppId, privateKeyPem: machineKey },

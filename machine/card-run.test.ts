@@ -12,7 +12,6 @@ import {
   cardWorkspace,
   executeCardRun,
   expectedHelperKickoffLine,
-  extractPrUrl,
   harnessDocPath,
   HELPERS_FILE,
   HOME_ROOT,
@@ -473,6 +472,7 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
     buildModel: 'commandcode/deepseek/deepseek-v4.1-flash',
     shippingModel: 'commandcode/deepseek/deepseek-v4.1-flash',
     verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/81',
     pullRequestStateOf: async () => ({ merged: true, headSha: 'sha-81', verdict: 'success' }),
     runStage: async input => {
       seen.push({
@@ -497,12 +497,11 @@ test('runCardPipeline hands off Build -> Babysit -> Shipping (PASS) and records 
   assert.deepEqual(seen, [
     { stage: 'build', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
     { stage: 'babysit', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
-    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'openai/gpt-6.1-sol' },
+    { stage: 'shipping', attempt: 1, model: 'commandcode/deepseek/deepseek-v4.1-flash', subagentModel: 'commandcode/deepseek/deepseek-v4.1-flash' },
   ]);
   assert.equal(result.sessions.length, 3);
   assert.equal(result.sessions[2].verifierModel, 'openai/gpt-6.1-sol');
   assert.equal(result.sessions[2].outcome, 'merged');
-  assert.equal(extractPrUrl('PR: https://github.com/toddwyder/card-machine/pull/81'), 'https://github.com/toddwyder/card-machine/pull/81');
 });
 
 type PipelineShape = { steps: string[]; sessions: string[]; status: string; failure: string | null };
@@ -516,6 +515,7 @@ async function pipelineShape({ shippingReply, babysitReply, state }: { shippingR
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'm-verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/83',
     pullRequestStateOf: async () => state,
     runStage: async input => {
       steps.push(`${input.stage}#${input.attempt}`);
@@ -603,6 +603,7 @@ test('Babysit saying "No rebase needed" and Babysit reporting a merge conflict b
       buildModel: 'm-build',
       shippingModel: 'm-ship',
       verifierModel: 'm-verifier',
+      pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/84',
       pullRequestStateOf: async () => ({ merged: false, headSha: 'sha-84', verdict: null }),
       runStage: async input => {
         stages.push(`${input.stage}#${input.attempt}`);
@@ -629,6 +630,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/83',
     pullRequestStateOf: async () => {
       const state = verdictsInOrder.shift()!;
       return { merged: state.merged, headSha: 'sha-83', verdict: state.verdict as 'success' | 'failure' };
@@ -660,6 +662,7 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
     buildModel: 'm-build',
     shippingModel: 'm-ship',
     verifierModel: 'openai/gpt-6.1-sol',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/84',
     pullRequestStateOf: async () => ({ merged: false, headSha: 'sha-84', verdict: 'failure' }),
     runStage: async input => {
       stagesTwice.push(`${input.stage}#${input.attempt}`);
@@ -678,22 +681,110 @@ test('runCardPipeline retries Babysit -> Shipping once after a first FAIL, and s
   assert.deepEqual(stopped.sessions.map(session => session.outcome), [undefined, 'merge-ready', 'fail', 'merge-ready', 'fail']);
 });
 
-test('cardSubagents attaches post_verdict_check only when verifierCredentials are supplied', async () => {
-  const { cardSubagents } = await import('./card-run.ts');
+test('cardSubagents gives post_verdict_check only to shipping-verifier, never to non-verifier poteto-agent', async () => {
+  const { cardSubagents, VERIFIER_SUBAGENT_ID } = await import('./card-run.ts');
   const { tmpdir } = await import('node:os');
   const home = mkdtempSync(join(tmpdir(), 'card-subagents-home-'));
   try {
     mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
     writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
     const buildSubagents = cardSubagents(home);
+    assert.equal(buildSubagents.length, 1);
+    assert.equal(buildSubagents[0].id, 'poteto-agent');
     assert.equal(buildSubagents[0].tools, undefined);
 
     const shippingSubagents = cardSubagents(home, {
       verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+      verifierModel: 'openai/gpt-6.1-sol',
     });
-    assert.ok(shippingSubagents[0].tools && 'post_verdict_check' in shippingSubagents[0].tools);
+    const poteto = shippingSubagents.find(a => a.id === 'poteto-agent');
+    const verifier = shippingSubagents.find(a => a.id === VERIFIER_SUBAGENT_ID);
+    assert.ok(poteto);
+    assert.ok(verifier);
+    assert.equal(poteto.tools, undefined, 'non-verifier Shipping helper must not hold post_verdict_check');
+    assert.ok(verifier.tools && 'post_verdict_check' in verifier.tools, 'only shipping-verifier holds post_verdict_check');
+    assert.equal(verifier.defaultModelId, 'openai/gpt-6.1-sol');
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('JUL-434 recorded Build reply with no PR link still starts Babysit on PR 88 from GitHub', async () => {
+  const jul434Reply = 'Done. PR #88 is open and all five CI checks pass.';
+  const stages: string[] = [];
+  let babysitPrUrl: string | null | undefined;
+  const result = await runCardPipeline({
+    card: { identifier: 'JUL-434', title: 'Card runs stop on the machine checks' },
+    buildModel: 'm-build',
+    babysitModel: 'm-babysit',
+    shippingModel: 'm-ship',
+    verifierModel: 'm-verifier',
+    pullRequestForBuild: async () => 'https://github.com/toddwyder/card-machine/pull/88',
+    pullRequestStateOf: async () => ({ merged: true, headSha: 'd06757f', verdict: 'success' }),
+    runStage: async input => {
+      stages.push(`${input.stage}#${input.attempt}`);
+      if (input.stage === 'build') {
+        return { status: 'finished', reply: jul434Reply, startedAt: 1, endedAt: 2, failure: null };
+      }
+      if (input.stage === 'babysit') babysitPrUrl = input.prUrl;
+      return { status: 'finished', reply: 'Done.', startedAt: 3, endedAt: 4, failure: null };
+    },
+  });
+  assert.equal(babysitPrUrl, 'https://github.com/toddwyder/card-machine/pull/88');
+  assert.deepEqual(stages, ['build#1', 'babysit#1', 'shipping#1']);
+  assert.equal(result.status, 'finished');
+});
+
+test('card-run process with one GitHub App key withheld ends immediately naming the missing key', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-missing-key-'));
+  try {
+    const payload = join(dir, 'payload.json');
+    writeFileSync(payload, JSON.stringify({
+      card: { identifier: 'JUL-434', title: 'Missing key test' },
+      model: 'commandcode/deepseek/deepseek-v4.1-flash',
+      sessionDir: dir,
+      repo: REPO_ROOT,
+      startedAt: Date.now(),
+      go: { by: 'test' },
+    }));
+    const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_APP_PRIVATE_KEY: 'only-machine-key' };
+    delete env.GITHUB_VERIFIER_PRIVATE_KEY;
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [join(REPO_ROOT, 'machine', 'card-run.ts'), '--payload', payload], {
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      failed = true;
+    }
+    assert.equal(failed, true, 'process must exit non-zero when a key is withheld');
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.failure.check.includes('GITHUB_VERIFIER_PRIVATE_KEY'), true);
+    assert.equal(record.failure.check.includes('GITHUB_APP_PRIVATE_KEY'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('finalizeCardRunCleanup removes planted leftovers at the end of a run', async () => {
+  const { finalizeCardRunCleanup } = await import('./card-run.ts');
+  const { existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const scratch = mkdtempSync(join(tmpdir(), 'card-run-cleanup-'));
+  const planted = join(scratch, 'planted-leftover');
+  mkdirSync(planted, { recursive: true });
+  try {
+    await finalizeCardRunCleanup(async () => {
+      rmSync(planted, { recursive: true, force: true });
+    });
+    assert.equal(existsSync(planted), false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 

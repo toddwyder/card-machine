@@ -1,5 +1,5 @@
-// GitHub's own record of where a pull request stands: whether it merged, and what the verifier's
-// verdict check run concluded on its head commit.
+// Reads a pull request's state and verdict check from GitHub, and looks up Build's pull request
+// from GitHub by branch. A card run decides from GitHub's record rather than from prose a stage writes.
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -15,11 +15,8 @@ export type PullRequestState = {
 };
 
 type RunGh = (args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<string>;
+type RunGit = (args: string[], options: { cwd?: string }) => Promise<string>;
 
-// A hung `gh` would hold the run at the Shipping boundary, so it gets the minute `makeWorktree`
-// gives a fetch. gh colourises its JSON when the environment forces colour, whatever the pipe,
-// and escape codes would read a real pull request as null: FORCE_COLOR and CLICOLOR_FORCE win over
-// NO_COLOR, so all three are set here rather than left to whatever started the run.
 function plainOutput(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const cleaned: NodeJS.ProcessEnv = { ...env, NO_COLOR: '1' };
   delete cleaned.FORCE_COLOR;
@@ -32,11 +29,14 @@ async function defaultRunGh(args: string[], { cwd, env = process.env }: { cwd?: 
   return stdout;
 }
 
+async function defaultRunGit(args: string[], { cwd }: { cwd?: string }): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', timeout: 60_000 });
+  return stdout;
+}
+
 const PASSING = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 const FAILING = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 
-// The verdict check run is a check run or a status context, so its name is under `name` or
-// `context` and its result under `conclusion` or `state`.
 function verdictOf(rollup: unknown, verdictCheck: string): Verdict | null {
   if (!Array.isArray(rollup)) return null;
   for (const entry of rollup as Array<Record<string, unknown>>) {
@@ -75,4 +75,57 @@ export async function readPullRequestState({
     headSha,
     verdict: verdictOf(view?.statusCheckRollup, verdictCheck),
   };
+}
+
+type PrListEntry = { url?: unknown; headRefName?: unknown };
+
+function firstUrl(entries: unknown): string | null {
+  if (!Array.isArray(entries)) return null;
+  for (const entry of entries as PrListEntry[]) {
+    if (typeof entry?.url === 'string' && entry.url.trim()) return entry.url.trim();
+  }
+  return null;
+}
+
+// Finds Build's pull request from GitHub for the card's branch. Checks the worktree's checked-out
+// branch first, then falls back to open pull requests whose branch name includes the card id.
+export async function findBuildPullRequest({
+  cardIdentifier,
+  worktreePath,
+  env = process.env,
+  cwd = worktreePath,
+  runGit = defaultRunGit,
+  runGh = defaultRunGh,
+}: {
+  cardIdentifier: string;
+  worktreePath?: string;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  runGit?: RunGit;
+  runGh?: RunGh;
+}): Promise<string | null> {
+  if (worktreePath) {
+    try {
+      const branch = (await runGit(['branch', '--show-current'], { cwd: worktreePath })).trim();
+      if (branch && branch !== 'main' && branch !== 'HEAD') {
+        const raw = await runGh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefName'], { cwd, env });
+        const match = firstUrl(JSON.parse(raw));
+        if (match) return match;
+      }
+    } catch {}
+  }
+
+  try {
+    const needle = cardIdentifier.trim().toLowerCase();
+    if (!needle) return null;
+    const raw = await runGh(['pr', 'list', '--state', 'open', '--json', 'url,headRefName'], { cwd, env });
+    const entries = JSON.parse(raw);
+    if (!Array.isArray(entries)) return null;
+    for (const entry of entries as PrListEntry[]) {
+      const head = typeof entry?.headRefName === 'string' ? entry.headRefName.toLowerCase() : '';
+      const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
+      if (url && head.includes(needle)) return url;
+    }
+  } catch {}
+  return null;
 }

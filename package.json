@@ -14,7 +14,9 @@
     "check:card-brief": "node scripts/check-agent-brief.ts",
     "check:quota-live": "node dashboard/scripts/quota-live-check.mjs",
     "check:julia-reach": "node scripts/check-no-julia-reach.ts",
-    "test:e2e": "e2e run"
+    "test:e2e": "e2e run",
+    "check:no-regex": "node scripts/check-no-regex.ts",
+    "check:no-timer": "node scripts/check-no-timer.ts"
   },
   "dependencies": {
     "@sentry/node": "^11.0.0",

@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import type { RunAction, StepReport, Task } from './run-view.ts';
+import { ensureServerRoom } from '../../scripts/disk-check.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -341,10 +342,11 @@ export type StartOptions = {
   repo?: string;
   launch?: (launch: { command: string; args: string[]; cwd: string }) => Promise<void>;
   confirm?: (unit: string) => Promise<void>;
+  checkResources?: () => Promise<{ ok: boolean; problems: string[] }>;
 };
 
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched }: StartOptions) {
+export async function startCard(card: StartableCard, { model, now = Date.now(), dir = SESSION_DIR, repo = REPO_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
   const startedAt = now;
   // The press is the operator's go, so the record carries it from the first frame. Stock
@@ -355,6 +357,12 @@ export async function startCard(card: StartableCard, { model, now = Date.now(), 
     playbook: 'autopilot-full', go, worktree: null, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: startedAt,
   };
+  const room = await checkResources();
+  if (!room.ok) {
+    const detail = room.problems.length ? room.problems.join(' ') : 'Not enough disk space or memory to start a card.';
+    await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
+    throw Object.assign(new Error(detail), { status: 503 });
+  }
   const unit = unitName(card.identifier, startedAt);
   const command = detachedCommand({ unit, payload: payloadPath(dir), repo });
   const missing = missingLaunchFiles(command);

@@ -1,9 +1,0 @@
-[Unit]
-Description=Check Julia server disk space and reclaim it
-Documentation=https://github.com/toddwyder/card-machine/blob/main/docs/agents/server-runbook.md
-
-[Service]
-Type=oneshot
-WorkingDirectory=/home/ubuntu/card-machine
-Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/local/bin/node /home/ubuntu/card-machine/scripts/julia-agents.ts -- /usr/local/bin/node /home/ubuntu/card-machine/scripts/disk-check.ts

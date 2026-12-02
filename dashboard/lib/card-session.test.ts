@@ -113,7 +113,7 @@ test('Start launches the session for the card it was given, and refuses a second
     model: 'commandcode/deepseek/deepseek-v4.1-flash',
     now: Date.now(),
     dir,
-    launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
+    checkResources: async () => ({ ok: true, problems: [] }), launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
     confirm: async () => {},
   });
 
@@ -130,7 +130,7 @@ test('Start launches the session for the card it was given, and refuses a second
   assert.equal(record.endedAt, null);
 
   await assert.rejects(
-    () => startCard(card, { model: 'm', dir, launch: async () => {}, confirm: async () => {} }),
+    () => startCard(card, { model: 'm', dir, checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {}, confirm: async () => {} }),
     (error: unknown) => (error as { status?: number }).status === 409,
     'a second press while a card is running has to be refused, or two sessions run one card',
   );
@@ -165,7 +165,7 @@ test('Start refuses a launch target that is not there, and records why', async (
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir, repo: emptyRepo, now: 1795979709665,
-      launch: async () => { launched = true; },
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => { launched = true; },
       confirm: async () => {},
     }),
     (error: unknown) => (error as { status?: number }).status === 500,
@@ -185,7 +185,7 @@ test('Start records why a session died as it came up', async () => {
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir,
-      launch: async () => {},
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {},
       confirm: async () => { throw new Error('The card session did not stay up. Error: Cannot find module'); },
     }),
     /Cannot find module/,
@@ -254,7 +254,7 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   await assert.rejects(
     () => startCard({ identifier: 'JUL-426', title: 'A card' }, {
       model: 'm', dir, now: startedAt,
-      launch: async () => {
+      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {
         await writeRecord(dir, {
           card: 'JUL-426', title: 'A card', startedAt, endedAt: startedAt + 1_500, status: 'stopped',
           failure: { check: 'Open a checkout of its own off main' },
@@ -268,3 +268,40 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   assert.equal(record.failure!.check, 'Open a checkout of its own off main', 'the card process knows more than Start does, so its end stands');
 });
 
+
+test('Start refuses a card when free-space threshold exceeds what the server has', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-disk-gate-'));
+  const prev = process.env.JULIA_DISK_THRESHOLD_GB;
+  process.env.JULIA_DISK_THRESHOLD_GB = '999999';
+  let launched = false;
+  const { ensureServerRoom } = await import('../../scripts/disk-check.ts');
+  try {
+    await assert.rejects(
+      () => startCard(
+        { identifier: 'JUL-434', title: 'Disk gate test' },
+        {
+          dir,
+          repo: REPO_ROOT,
+          model: 'commandcode/deepseek/deepseek-v4.1-flash',
+          checkResources: () => ensureServerRoom({
+            collect: () => ({ sessionKnown: true, activeCards: [], runs: [] }),
+            clean: () => {},
+            sweepWorktrees: () => ({ removed: [], failed: [] }),
+            reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
+          }),
+          launch: async () => { launched = true; },
+          confirm: async () => {},
+        },
+      ),
+      (err: unknown) => {
+        const error = err as Error & { status?: number };
+        return error.status === 503 && error.message.toLowerCase().includes('disk');
+      },
+    );
+    assert.equal(launched, false);
+  } finally {
+    if (prev === undefined) delete process.env.JULIA_DISK_THRESHOLD_GB;
+    else process.env.JULIA_DISK_THRESHOLD_GB = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

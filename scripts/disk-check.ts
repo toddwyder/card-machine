@@ -272,6 +272,39 @@ export function dryRunResourceCheck({
   return { logPath, lines };
 }
 
+export type ServerRoomResult = {
+  ok: boolean;
+  problems: string[];
+  freeBytes: number;
+  thresholdGb: number;
+  availableMemoryMb: number;
+  minMemoryMb: number;
+  reclaimedMb: number;
+};
+
+// Reclaims space and cleans leftovers first, then reports whether the server has enough free disk
+// and RAM to start a card. Does not post a Linear alert on its own; Start reports the refusal.
+export async function ensureServerRoom(options: Omit<ResourceCheckOptions, 'sendAlert'> = {}): Promise<ServerRoomResult> {
+  const result = await runDailyResourceCheck({
+    ...options,
+    sendAlert: async () => ({ comment: null }),
+  });
+  return {
+    ok: !result.alert,
+    problems: result.problems ?? [],
+    freeBytes: result.freeBytes,
+    thresholdGb: result.thresholdGb,
+    availableMemoryMb: result.availableMemoryMb,
+    minMemoryMb: result.minMemoryMb,
+    reclaimedMb: result.reclaimedMb,
+  };
+}
+
+// Runs the full server cleanup pass (leftovers, stale worktrees, disk reclaim) at the end of a card run.
+export async function cleanWholeServer(options: Omit<ResourceCheckOptions, 'sendAlert'> = {}): Promise<ServerRoomResult> {
+  return ensureServerRoom(options);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv.includes('--dry-run')) {
     const planned = dryRunResourceCheck();

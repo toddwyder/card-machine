@@ -35,7 +35,10 @@ import {
   VERDICT_CHECK_NAME,
   type AppCredentials,
 } from './github-app-identity.ts';
-import { readPullRequestState, type PullRequestState } from './pull-request-state.ts';
+import { findBuildPullRequest, readPullRequestState, type PullRequestState } from './pull-request-state.ts';
+import { pstackModelsFile, readCardStageModels, readStageModel } from '../dashboard/lib/model-settings.ts';
+import { cleanWholeServer } from '../scripts/disk-check.ts';
+export { pstackModelsFile, readCardStageModels, readStageModel };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -136,35 +139,7 @@ export function harnessDocPath(homeRoot: string = HOME_ROOT): string {
   return join(homeRoot, 'docs', 'harness', 'mastra-code.md');
 }
 
-// The models pstack gives each role, read from the file pstack itself reads. A role with no line,
-// or one set to `inherit-parent` / `auto`, runs on the model the run itself runs on, exactly as
-// that file describes: a stage never stops a card because a line is missing.
-export function pstackModelsFile(home = homedir()): string {
-  return process.env.PSTACK_MODELS_FILE || join(home, '.agents', 'pstack-models.md');
-}
 
-export function readStageModel(roleId: string, fallback: string, file: string = pstackModelsFile()): string {
-  if (!existsSync(file)) return fallback;
-  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const text = line.trim();
-    if (!text || text.startsWith('#')) continue;
-    const split = text.indexOf(':');
-    if (split === -1) continue;
-    const roles = text.slice(0, split).split(',').map(role => role.trim().toLowerCase());
-    if (!roles.includes(roleId.trim().toLowerCase())) continue;
-    const value = text.slice(split + 1).trim();
-    if (!value || value === 'inherit-parent' || value === 'auto') return fallback;
-    return value;
-  }
-  return fallback;
-}
-
-export function extractPrUrl(text: string): string | null {
-  const prRe = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/g;
-  const fromText = text.match(prRe);
-  if (fromText?.length) return fromText[fromText.length - 1];
-  return null;
-}
 
 export function babysitOrder({
   card,
@@ -205,7 +180,7 @@ export function shippingOrder({
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'shipping.md')} as written on ${prUrl} for ${card.identifier}: ${card.title}.`,
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
-    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`poteto-agent\` through the \`subagent\` tool (it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
+    `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`shipping-verifier\` through the \`subagent\` tool (only \`shipping-verifier\` holds \`post_verdict_check\`, and it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
     `Tell the verifier to prove the change on ${prUrl} the way a user would through the repository's verify skill (using control-cli for anything without a screen), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), post its verdict check run (${VERDICT_CHECK_NAME}) on the PR's current head SHA with its \`post_verdict_check\` tool, and post a short PASS, PASS+NOTES, or FAIL comment on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
@@ -233,19 +208,23 @@ export type StageRunnerResult = {
 export async function runCardPipeline({
   card,
   buildModel,
+  babysitModel = buildModel,
   shippingModel,
   verifierModel,
   homeRoot = HOME_ROOT,
   runStage,
+  pullRequestForBuild,
   pullRequestStateOf,
   onSessionRecorded,
 }: {
   card: Card;
   buildModel: string;
+  babysitModel?: string;
   shippingModel: string;
   verifierModel: string;
   homeRoot?: string;
   runStage: (input: StageRunnerInput) => Promise<StageRunnerResult>;
+  pullRequestForBuild: () => Promise<string | null>;
   pullRequestStateOf: (prUrl: string) => Promise<PullRequestState | null>;
   onSessionRecorded?: (session: StageSessionRecord) => Promise<void> | void;
 }): Promise<{ status: 'finished' | 'stopped'; failure: Failure | null; sessions: StageSessionRecord[]; prUrl: string | null }> {
@@ -263,7 +242,7 @@ export async function runCardPipeline({
     subagentModel: buildModel,
     prompt: order(card, homeRoot),
   });
-  const prUrl = build.prUrl ?? extractPrUrl(build.reply);
+  const prUrl = build.status === 'finished' ? await pullRequestForBuild() : null;
   await pushSession({
     stage: 'build',
     attempt: 1,
@@ -294,15 +273,15 @@ export async function runCardPipeline({
     const babysit = await runStage({
       stage: 'babysit',
       attempt,
-      model: buildModel,
-      subagentModel: buildModel,
+      model: babysitModel,
+      subagentModel: babysitModel,
       prompt: babysitOrder({ card, prUrl, reviewContext, homeRoot }),
       prUrl,
     });
     await pushSession({
       stage: 'babysit',
       attempt,
-      model: buildModel,
+      model: babysitModel,
       prUrl,
       startedAt: babysit.startedAt,
       endedAt: babysit.endedAt,
@@ -326,7 +305,7 @@ export async function runCardPipeline({
       stage: 'shipping',
       attempt,
       model: shippingModel,
-      subagentModel: verifierModel,
+      subagentModel: shippingModel,
       prompt: shippingOrder({ card, prUrl, verifierModel, homeRoot }),
       prUrl,
     });
@@ -459,37 +438,64 @@ export function expectedHelperKickoffLine(homeRoot: string = HOME_ROOT): string 
   return `Read ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'worker.md')} before anything else.`;
 }
 
-export function loadPotetoAgent(
-  homeRoot: string = HOME_ROOT,
-  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
-): AgentControllerSubagent {
-  const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
-  const raw = readFileSync(file, 'utf8');
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-  if (!match) {
+export const VERIFIER_SUBAGENT_ID = 'shipping-verifier';
+
+function parseFrontmatter(raw: string, file: string): { meta: Map<string, string>; body: string } {
+  const lines = raw.replaceAll('\r', '').split('\n');
+  if (lines[0] !== '---') {
     throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
   }
-  const frontmatter = match[1];
-  const instructions = match[2].trim();
-  const nameMatch = frontmatter.match(/^name:\s*(.+)$/m);
-  const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
-  const id = nameMatch?.[1]?.trim() || 'poteto-agent';
-  const description = descMatch?.[1]?.trim() || 'Poteto subagent';
+  const closing = lines.indexOf('---', 1);
+  if (closing === -1) {
+    throw new Error(`poteto-agent definition is missing frontmatter: ${file}`);
+  }
+  const meta = new Map<string, string>();
+  for (const line of lines.slice(1, closing)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    meta.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return { meta, body: lines.slice(closing + 1).join('\n').trim() };
+}
+
+export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+  const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
+  const { meta, body } = parseFrontmatter(readFileSync(file, 'utf8'), file);
+  const id = meta.get('name') || 'poteto-agent';
+  const description = meta.get('description') || 'Poteto subagent';
   return {
     id,
     name: id,
     description,
-    instructions,
-    ...(verifierCredentials ? { tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) } } : {}),
+    instructions: body,
     maxSteps: 1000,
+  };
+}
+
+export function loadShippingVerifierAgent(
+  homeRoot: string = HOME_ROOT,
+  { verifierCredentials, verifierModel }: { verifierCredentials: AppCredentials; verifierModel?: string },
+): AgentControllerSubagent {
+  const base = loadPotetoAgent(homeRoot);
+  return {
+    ...base,
+    id: VERIFIER_SUBAGENT_ID,
+    name: VERIFIER_SUBAGENT_ID,
+    description: 'Independent Shipping verifier that proves the pull request and posts the verdict check run.',
+    ...(verifierModel ? { defaultModelId: verifierModel } : {}),
+    tools: { post_verdict_check: createVerifierVerdictTool(verifierCredentials) },
   };
 }
 
 export function cardSubagents(
   homeRoot: string = HOME_ROOT,
-  { verifierCredentials }: { verifierCredentials?: AppCredentials } = {},
+  { verifierCredentials, verifierModel }: { verifierCredentials?: AppCredentials; verifierModel?: string } = {},
 ): AgentControllerSubagent[] {
-  return [loadPotetoAgent(homeRoot, { verifierCredentials })];
+  const agents: AgentControllerSubagent[] = [loadPotetoAgent(homeRoot)];
+  if (verifierCredentials) {
+    agents.push(loadShippingVerifierAgent(homeRoot, { verifierCredentials, verifierModel }));
+  }
+  return agents;
 }
 
 export function runStopFailure({
@@ -655,7 +661,8 @@ export async function bootSession(
     githubToken,
     ghConfigDir,
     verifierCredentials,
-  }: { githubToken?: string; ghConfigDir?: string; verifierCredentials?: AppCredentials } = {},
+    verifierModel,
+  }: { githubToken?: string; ghConfigDir?: string; verifierCredentials?: AppCredentials; verifierModel?: string } = {},
 ) {
   const settings = await writeSessionSettings(dir);
   process.env.MASTRA_DB_PATH = join(dir, STATE);
@@ -670,7 +677,7 @@ export async function bootSession(
     homeRoot,
     githubToken,
     ghConfigDir,
-    subagents: cardSubagents(homeRoot, { verifierCredentials }),
+    subagents: cardSubagents(homeRoot, { verifierCredentials, verifierModel }),
   }));
   return { booted, runMC, autoApprovePolicy };
 }
@@ -739,11 +746,38 @@ const valueAfter = (name: string): string | null => {
   return at === -1 ? null : process.argv[at + 1] ?? null;
 };
 
+export async function finalizeCardRunCleanup(clean: () => Promise<unknown> = () => cleanWholeServer()): Promise<void> {
+  try {
+    await clean();
+  } catch (error) {
+    console.error('[card]', (error as Error)?.message ?? error);
+  }
+}
+
 export async function main() {
-  const githubCredentials = extractAndScrubGitHubCredentials(process.env);
   const payloadPath = valueAfter('--payload');
-  if (!payloadPath || !existsSync(payloadPath)) throw new Error('No card to run.');
+  if (!payloadPath || !existsSync(payloadPath)) {
+    extractAndScrubGitHubCredentials(process.env);
+    throw new Error('No card to run.');
+  }
   const { card, model, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = JSON.parse(await readFile(payloadPath, 'utf8'));
+
+  let githubCredentials: ReturnType<typeof extractAndScrubGitHubCredentials>;
+  try {
+    githubCredentials = extractAndScrubGitHubCredentials(process.env);
+  } catch (error) {
+    const message = (error as Error)?.message ?? String(error);
+    console.error('[card]', message);
+    const failure: Failure = { check: message };
+    await writeRecord(dir, {
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: '', go: go ?? null, worktree: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
 
   let worktree: { path: string; base: string };
   try {
@@ -775,32 +809,45 @@ export async function main() {
   await writeRecord(dir, record);
 
   const settings = readCardRunSettings();
-  // A stage's model comes from pstack's own models file, and a role the file does not name runs on
-  // the model Start chose for the card. Nothing here refuses to boot over a missing line.
-  const shippingModel = readStageModel('shipping', model);
-  const verifierModel = readStageModel('shipping-verifier', model);
+  const stageModels = readCardStageModels(model);
   record.sessions = [];
+
+  const mintMachineEnv = async () => {
+    const { token } = await mintInstallationToken({
+      credentials: githubCredentials.machine,
+      permissions: MACHINE_TOKEN_PERMISSIONS,
+    });
+    return { token, env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }) };
+  };
 
   try {
     const pipeline = await runCardPipeline({
       card,
-      buildModel: model,
-      shippingModel,
-      verifierModel,
+      buildModel: stageModels.build,
+      babysitModel: stageModels.babysit,
+      shippingModel: stageModels.shipping,
+      verifierModel: stageModels.verifier,
       homeRoot: HOME_ROOT,
-      // GitHub's record of the pull request, read with the same machine identity the stages use.
-      // A mint that fails, or no credentials at all, reads as null and carries on to Shipping.
-      pullRequestStateOf: async (prUrl: string) => {
-        if (!githubCredentials) return null;
+      pullRequestForBuild: async () => {
         try {
-          const { token } = await mintInstallationToken({
-            credentials: githubCredentials.machine,
-            permissions: MACHINE_TOKEN_PERMISSIONS,
+          const { env } = await mintMachineEnv();
+          return await findBuildPullRequest({
+            cardIdentifier: card.identifier,
+            worktreePath: worktree.path,
+            env,
           });
+        } catch (error) {
+          console.error('[card]', (error as Error)?.message ?? error);
+          return null;
+        }
+      },
+      pullRequestStateOf: async (prUrl: string) => {
+        try {
+          const { env } = await mintMachineEnv();
           return await readPullRequestState({
             prUrl,
             verdictCheck: VERDICT_CHECK_NAME,
-            env: buildSandboxGitHubEnv({ baseEnv: process.env, token, ghConfigDir: join(dir, 'gh-config') }),
+            env,
             cwd: worktree.path,
           });
         } catch (error) {
@@ -816,18 +863,18 @@ export async function main() {
         const stageStartedAt = Date.now();
         let bootedSession: Awaited<ReturnType<typeof bootSession>> | null = null;
         try {
-          const githubToken = githubCredentials
-            ? (await mintInstallationToken({
-                credentials: githubCredentials.machine,
-                permissions: MACHINE_TOKEN_PERMISSIONS,
-              })).token
-            : undefined;
-          const ghConfigDir = githubToken ? join(dir, 'gh-config') : undefined;
-          const verifierCredentials = stageInput.stage === 'shipping' ? githubCredentials?.verifier : undefined;
+          const { token: githubToken } = await mintInstallationToken({
+            credentials: githubCredentials.machine,
+            permissions: MACHINE_TOKEN_PERMISSIONS,
+          });
+          const ghConfigDir = join(dir, 'gh-config');
+          const verifierCredentials = stageInput.stage === 'shipping' ? githubCredentials.verifier : undefined;
+          const verifierModel = stageInput.stage === 'shipping' ? stageModels.verifier : undefined;
           bootedSession = await bootSession(dir, stageInput.model, worktree.path, HOME_ROOT, stageInput.subagentModel, {
             githubToken,
             ghConfigDir,
             verifierCredentials,
+            verifierModel,
           });
           const { booted, runMC, autoApprovePolicy } = bootedSession;
           const currentThreadId = () => booted.session?.thread?.getId?.() ?? record.threadId;
@@ -866,7 +913,7 @@ export async function main() {
             startedAt: stageStartedAt,
             endedAt: Date.now(),
             failure: stageRecord.failure,
-            prUrl: stageInput.prUrl ?? extractPrUrl(reply),
+            prUrl: stageInput.prUrl ?? null,
           };
         } catch (error) {
           console.error('[card]', (error as Error)?.message ?? error);
@@ -918,6 +965,7 @@ export async function main() {
     await writeRecord(dir, record);
     if (record.status === 'stopped') await commentStop(card, failure);
     if (dropWorktree({ repo, ...worktree })) await writeRecord(dir, { ...record, worktree: null });
+    await finalizeCardRunCleanup();
   }
 }
 
