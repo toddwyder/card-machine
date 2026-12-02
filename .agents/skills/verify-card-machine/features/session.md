@@ -6,6 +6,7 @@ The run behind the Run view: a real card Todd starts with Start, and the session
 
 - Idle screen (`Nothing is running right now`) listing Ready cards from Linear with one `Start` button per card
 - Pressing `Start` (`POST /control/api/start` with `{ identifier }`) launches one card session and refuses a second with 409 `A card is already running.`
+- Start settles the repo a card runs in from the one label its Linear project carries from the `Repo` group: the label names a folder under `/home/ubuntu`, that path goes into the run record beside the machine's own commit, and every stage and the merge work there. A card with no project, a project with no `Repo` label, or a label that is not a plain folder name is refused with 422 naming the card and the reason, before any checkout. The Ready list stays team-scoped and carries no repo; Start re-reads the card through `getCard` so the label is read at the moment of the press.
 - While a card runs, the Ready list and `Start` buttons disappear; only the running card panel renders
 - The stage heading names the active playbook from the session's to-do list (`Feature`, `Bug fix`, `Opening a PR`, `Babysit`, `Shipping`…)
 - The step rail follows the same list: `step N of M`, one `aria-current="step"`, the rest pending, completed, or skipped; switching playbooks replaces the rail while preserving `startedAt`

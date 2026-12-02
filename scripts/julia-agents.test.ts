@@ -76,11 +76,11 @@ test('full route reads protected keys file and launches linear-token without cal
 
 test('Linear scope loads only the three Linear OAuth settings without calling op', t => {
   const f = fixture(t);
-  assert.equal(runAgentsCommand(['--linear', '--', 'node', 'scripts/linear-cli.mjs', 'get-issue', 'JUL-360'], f.options), 0);
+  assert.equal(runAgentsCommand(['--linear', '--', 'node', 'scripts/linear-cli.ts', 'get-issue', 'JUL-360'], f.options), 0);
   assert.equal(f.calls.length, 1);
   const { command, args, options } = f.calls[0];
   assert.equal(command, process.execPath);
-  assert.deepEqual(args, [tokenScript, '--', 'node', 'scripts/linear-cli.mjs', 'get-issue', 'JUL-360']);
+  assert.deepEqual(args, [tokenScript, '--', 'node', 'scripts/linear-cli.ts', 'get-issue', 'JUL-360']);
   for (const key of linearFields) {
     assert.equal(options.env[key], f.keys[key]);
   }

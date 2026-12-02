@@ -1,5 +1,5 @@
 import { startCard } from '../../../lib/card-session.ts';
-import { getCard } from '../../../lib/linear.js';
+import { getCard } from '../../../lib/linear.ts';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;

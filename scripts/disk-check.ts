@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statfsSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.js';
+import { DASHBOARD_CARD, TODD_PROFILE, sendCardAlert } from '../dashboard/lib/ping.ts';
 import { cleanLeftovers, collectSnapshot } from './check-server-in-use.ts';
 import { DELETION_LOG_PATH, deletionLine, folderOwner, logDeletion } from './deletion-log.ts';
 import { DEFAULT_TARGET_GB, planReclaim, reclaimDisk, type ReclaimStep as PlannedStep } from './disk-reclaim.ts';

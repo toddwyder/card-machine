@@ -24,7 +24,7 @@ import type { MastraCodeConfig, MCRun } from '@mastra/code-sdk';
 import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace';
 import { createMastraCodeWorkspaceTools } from '@mastra/code-sdk/agents/tool-availability';
 import { loadSettings, resolveLspSetting } from '@mastra/code-sdk/onboarding/settings';
-import { postComment } from '../scripts/linear-cli.mjs';
+import { postComment } from '../scripts/linear-cli.ts';
 import { scratchDir } from '../scripts/scratch-dir.mjs';
 import {
   buildSandboxGitHubEnv,
@@ -88,6 +88,7 @@ type RunRecord = {
   playbook: string;
   go: unknown;
   worktree: string | null;
+  repo?: string | null;
   failure: Failure | null;
   threadId: string | null;
   tokens: number;
@@ -800,13 +801,35 @@ export async function main() {
     throw new Error('No card to run.');
   }
   const payloadData = JSON.parse(await readFile(payloadPath, 'utf8'));
-  const { card, modelsFile, sessionDir: dir, repo = REPO_ROOT, startedAt, go } = payloadData;
+  const { card, modelsFile, sessionDir: dir, repo, startedAt, go } = payloadData;
   const runId: string = typeof payloadData.runId === 'string' && payloadData.runId.trim()
     ? payloadData.runId.trim()
     : runIdOf(card.identifier, startedAt);
+  // The machine's own commit is read from the checkout that runs the card, never from the repo the
+  // card edits, or the record would credit another repo's commit to this machine.
   const runnerCommit: string | null = typeof payloadData.runnerCommit === 'string' && payloadData.runnerCommit.trim()
     ? payloadData.runnerCommit.trim()
-    : readRunnerCommit(repo);
+    : readRunnerCommit(REPO_ROOT);
+
+  // Start settles which repo the card runs in and records it. A payload without one has nowhere to
+  // open a checkout, so the run stops by name here instead of quietly running in this machine's own
+  // repo, which is the bug that started this.
+  if (typeof repo !== 'string' || !repo.trim()) {
+    const failure: Failure = {
+      check: 'Start names the repo the card runs in',
+      detail: 'The run payload records no repo for the card, so there is no checkout to open.',
+    };
+    console.error('[card]', failure.detail);
+    await writeRecord(dir, {
+      runId, runnerCommit, prUrl: null, testedHead: null,
+      card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
+      playbook: '', go: go ?? null, worktree: null, repo: null, failure,
+      threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
+    });
+    await commentStop(card, failure);
+    process.exitCode = 1;
+    return;
+  }
 
   let githubCredentials: ReturnType<typeof extractAndScrubGitHubCredentials>;
   try {
@@ -818,7 +841,7 @@ export async function main() {
     await writeRecord(dir, {
       runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: '', go: go ?? null, worktree: null, failure,
+      playbook: '', go: go ?? null, worktree: null, repo, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -836,7 +859,7 @@ export async function main() {
     await writeRecord(dir, {
       runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: '', go: go ?? null, worktree: null, failure,
+      playbook: '', go: go ?? null, worktree: null, repo, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -853,7 +876,7 @@ export async function main() {
     await writeRecord(dir, {
       runId, runnerCommit, prUrl: null, testedHead: null,
       card: card.identifier, title: card.title, startedAt, endedAt: Date.now(), status: 'stopped',
-      playbook: '', go: go ?? null, worktree: null, failure,
+      playbook: '', go: go ?? null, worktree: null, repo, failure,
       threadId: null, tokens: 0, lastActivityAt: Date.now(), heartbeatAt: Date.now(),
     });
     await commentStop(card, failure);
@@ -866,7 +889,7 @@ export async function main() {
   let record: RunRecord = {
     runId, runnerCommit, prUrl: null, testedHead: null,
     card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: '', go: go ?? null, worktree: worktree.path, failure: null,
+    playbook: '', go: go ?? null, worktree: worktree.path, repo, failure: null,
     threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
   };
   const beat = setInterval(() => {

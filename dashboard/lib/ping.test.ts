@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkForToddGuard } from '../../scripts/linear-cli.mjs';
-import { DASHBOARD_CARD, dashboardNotice, sendDashboardNotice } from './ping.js';
+import { checkForToddGuard } from '../../scripts/linear-cli.ts';
+import type { LinearFetch } from '../../scripts/linear-cli.ts';
+import { DASHBOARD_CARD, dashboardNotice, sendDashboardNotice } from './ping.ts';
 
 const KEY = 'lin_api_never_in_a_body';
 
@@ -32,14 +33,15 @@ test('both notices pass the For-Todd guard, so the sender cannot be refused', ()
 });
 
 test('the sender posts the comment, then sets the reminder on the issue id, with no key in any body', async () => {
-  const requests = [];
+  type SentRequest = { url: string; headers: Record<string, string>; body: { variables: Record<string, string> } };
+  const requests: SentRequest[] = [];
   const replies = [
     { data: { issue: { id: 'issue-uuid-1' } } },
     { data: { commentCreate: { success: true, comment: { id: 'comment-1', url: 'https://linear.app/julia-next/issue/JUL-276#comment-1' } } } },
     { data: { issueReminder: { success: true } } },
   ];
-  const fetchImpl = (url, init) => {
-    requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+  const fetchImpl: LinearFetch = (url, init) => {
+    requests.push({ url, headers: init.headers, body: JSON.parse(init.body) as SentRequest['body'] });
     return Promise.resolve(new Response(JSON.stringify(replies[requests.length - 1]), { status: 200 }));
   };
   const before = Date.now();
@@ -67,6 +69,6 @@ test('a reminder Linear did not confirm is an error, so a comment is never mista
     { data: { issueReminder: { success: false } } },
   ];
   let index = 0;
-  const fetchImpl = () => Promise.resolve(new Response(JSON.stringify(replies[index++]), { status: 200 }));
+  const fetchImpl: LinearFetch = () => Promise.resolve(new Response(JSON.stringify(replies[index++]), { status: 200 }));
   await assert.rejects(sendDashboardNotice({ kind: 'recovery' }, { apiKey: KEY, fetchImpl }), /issueReminder did not report success/);
 });

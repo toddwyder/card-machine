@@ -771,6 +771,50 @@ test('card-run process with one GitHub App key withheld ends immediately naming 
   }
 });
 
+test('card-run process whose payload names no repo stops by name instead of running in this machine\'s own repo', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-no-repo-'));
+  try {
+    const payload = join(dir, 'payload.json');
+    writeFileSync(payload, JSON.stringify({
+      card: { identifier: 'JUL-341', title: 'A recipes card' },
+      model: 'commandcode/deepseek/deepseek-v4.1-flash',
+      sessionDir: dir,
+      startedAt: Date.now(),
+      go: { by: 'test' },
+    }));
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.LINEAR_API_KEY;
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [join(REPO_ROOT, 'machine', 'card-run.ts'), '--payload', payload], {
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      failed = true;
+    }
+    assert.equal(failed, true, 'a payload with no repo must stop the run');
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.status, 'stopped');
+    assert.equal(record.repo, null);
+    assert.equal(record.worktree, null);
+    assert.equal(record.failure.check, 'Start names the repo the card runs in');
+    assert.equal(
+      record.failure.detail.includes('no checkout to open'),
+      true,
+      'the record names why the run had nowhere to go',
+    );
+    assert.equal(
+      existsSync(join(dir, 'observability.duckdb')),
+      false,
+      'the run stops before it opens a session',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('finalizeCardRunCleanup removes planted leftovers at the end of a run', async () => {
   const { finalizeCardRunCleanup } = await import('./card-run.ts');
   const { existsSync } = await import('node:fs');

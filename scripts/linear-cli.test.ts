@@ -4,11 +4,14 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { linearGraphQL, getIssue, postComment, postCommentToIssueId, checkForToddGuard, findStateId, setIssueState, createIssue, updateIssue, commentBodyFromArgs } from './linear-cli.mjs';
+import { linearGraphQL, getIssue, postComment, postCommentToIssueId, checkForToddGuard, findStateId, setIssueState, createIssue, updateIssue, commentBodyFromArgs } from './linear-cli.ts';
+import type { LinearFetch } from './linear-cli.ts';
 
-function fakeFetch(responses) {
+type FakeReply = { body: unknown; ok?: boolean; status?: number };
+
+function fakeFetch(responses: FakeReply[]): LinearFetch {
   let call = 0;
-  return async (url, opts) => {
+  return async () => {
     const response = responses[call];
     call += 1;
     return {
@@ -23,7 +26,7 @@ function fakeFetch(responses) {
 // refusal it would hit says "pass LINEAR_API_KEY" while the variable was set all along. The key
 // came only from the `apiKey` field, so a run with a working key died in 28 ms. The client now
 // reads the variable too, which means these tests must not inherit one.
-async function withoutKey(run) {
+async function withoutKey<T>(run: () => Promise<T>): Promise<T> {
   const before = process.env.LINEAR_API_KEY;
   delete process.env.LINEAR_API_KEY;
   try {
@@ -34,13 +37,20 @@ async function withoutKey(run) {
   }
 }
 
+// A refusal, typed as one, so a test can name the rule it refused on.
+function refusal(body?: unknown) {
+  const result = checkForToddGuard(body);
+  if (result.ok) throw new Error('expected the For-Todd guard to refuse this body');
+  return result;
+}
+
 test('linearGraphQL refuses to run without an API key', async () => {
   await withoutKey(() => assert.rejects(() => linearGraphQL('query {}', {}, {}), /apiKey is required/));
 });
 
 test('linearGraphQL reads the key from LINEAR_API_KEY when the caller passes none', async () => {
-  let capturedHeaders;
-  const fetchImpl = async (url, opts) => {
+  let capturedHeaders: Record<string, string> = {};
+  const fetchImpl: LinearFetch = async (_url, opts) => {
     capturedHeaders = opts.headers;
     return { ok: true, status: 200, json: async () => ({ data: {} }) };
   };
@@ -52,8 +62,8 @@ test('linearGraphQL reads the key from LINEAR_API_KEY when the caller passes non
 });
 
 test('a key the caller passes wins over the variable', async () => {
-  let capturedHeaders;
-  const fetchImpl = async (url, opts) => {
+  let capturedHeaders: Record<string, string> = {};
+  const fetchImpl: LinearFetch = async (_url, opts) => {
     capturedHeaders = opts.headers;
     return { ok: true, status: 200, json: async () => ({ data: {} }) };
   };
@@ -72,12 +82,13 @@ test('getIssue works with no key argument, which is how the Shipping machine cal
     process.env.LINEAR_API_KEY = 'lin_api_from_the_variable';
     return getIssue('JUL-301', { fetchImpl });
   });
+  assert.ok(issue);
   assert.equal(issue.identifier, 'JUL-301');
 });
 
 test('linearGraphQL sends the key as the Authorization header, not a Bearer-prefixed one -- Linear expects the raw key', async () => {
-  let capturedHeaders;
-  const fetchImpl = async (url, opts) => {
+  let capturedHeaders: Record<string, string> = {};
+  const fetchImpl: LinearFetch = async (_url, opts) => {
     capturedHeaders = opts.headers;
     return { ok: true, status: 200, json: async () => ({ data: {} }) };
   };
@@ -86,7 +97,7 @@ test('linearGraphQL sends the key as the Authorization header, not a Bearer-pref
 });
 
 test('linearGraphQL throws with the response errors on a non-ok or errored response', async () => {
-  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ errors: [{ message: 'nope' }] }) });
+  const fetchImpl: LinearFetch = async () => ({ ok: true, status: 200, json: async () => ({ errors: [{ message: 'nope' }] }) });
   await assert.rejects(() => linearGraphQL('query {}', {}, { apiKey: 'k', fetchImpl }), /nope/);
 });
 
@@ -95,15 +106,16 @@ test('getIssue reads back the issue fields', async () => {
     { body: { data: { viewer: { id: 'actor-1', name: 'Julia' }, issue: { id: 'uuid-1', identifier: 'JUL-77', title: 'Seat table', url: 'https://linear.app/x' } } } },
   ]);
   const issue = await getIssue('JUL-77', { apiKey: 'k', fetchImpl });
+  assert.ok(issue);
   assert.equal(issue.identifier, 'JUL-77');
   assert.equal(issue.title, 'Seat table');
   assert.deepEqual(issue.linearActor, { id: 'actor-1', name: 'Julia' });
 });
 
 test('getIssue asks Linear for the issue labels (and its state), so the coordinator can resolve the seats', async () => {
-  let query;
-  const fetchImpl = async (url, opts) => {
-    query = JSON.parse(opts.body).query;
+  let query = '';
+  const fetchImpl: LinearFetch = async (_url, opts) => {
+    query = (JSON.parse(opts.body) as { query: string }).query;
     return {
       ok: true,
       status: 200,
@@ -122,6 +134,7 @@ test('getIssue asks Linear for the issue labels (and its state), so the coordina
   const issue = await getIssue('JUL-79', { apiKey: 'k', fetchImpl });
   assert.match(query, /labels\s*\{\s*nodes\s*\{\s*name\s*\}\s*\}/);
   assert.match(query, /state\s*\{\s*name\s+type\s*\}/);
+  assert.ok(issue);
   assert.deepEqual(issue.labels.nodes.map((node) => node.name), ['builder-claude-opus', 'reviewer-codex']);
 });
 
@@ -174,9 +187,9 @@ test('setIssueState refuses a name the team does not have, and names the ones it
 });
 
 test('setIssueState never writes when the name is unknown', async () => {
-  const seen = [];
-  const fetchImpl = async (url, opts) => {
-    seen.push(JSON.parse(opts.body).query);
+  const seen: string[] = [];
+  const fetchImpl: LinearFetch = async (_url, opts) => {
+    seen.push((JSON.parse(opts.body) as { query: string }).query);
     return { ok: true, status: 200, json: async () => ({ data: { issue: { id: 'uuid-283', team: { states: { nodes: [{ id: 's-backlog', name: 'Backlog' }] } } } } }) };
   };
   await assert.rejects(() => setIssueState('JUL-283', 'Complete', { apiKey: 'k', fetchImpl }), /no state named "Complete"/);
@@ -188,7 +201,7 @@ test('setIssueState never writes when the name is unknown', async () => {
 // ---------------------------------------------------------------------------
 
 test('checkForToddGuard: a bare WAITING ON YOU with no category is refused (rule: category)', () => {
-  const result = checkForToddGuard('Status: blocked on the App Store listing.\n\nWAITING ON YOU');
+  const result = refusal('Status: blocked on the App Store listing.\n\nWAITING ON YOU');
   assert.equal(result.ok, false);
   assert.equal(result.rule, 'category');
   assert.match(result.reason, /\(a\)|\(b\)|\(c\)/);
@@ -226,7 +239,7 @@ test('checkForToddGuard: "waiting on yourself" is not the WAITING ON YOU marker'
 
 test('checkForToddGuard: each forbidden word alone in a For Todd line is refused (rule: git-vocabulary)', () => {
   for (const word of ['merge', 'push', 'branch', 'PR', 'commit', 'rebase']) {
-    const result = checkForToddGuard(`The step is done.\n\nFor Todd: please ${word} this`);
+    const result = refusal(`The step is done.\n\nFor Todd: please ${word} this`);
     assert.equal(result.ok, false, `expected "${word}" to be refused`);
     assert.equal(result.rule, 'git-vocabulary');
   }
@@ -242,7 +255,7 @@ test('checkForToddGuard: common inflections in a For Todd line are refused', () 
     'rebased', 'rebasing', 'rebases',
   ];
   for (const form of forms) {
-    const result = checkForToddGuard(`For Todd: the step ${form} cleanly`);
+    const result = refusal(`For Todd: the step ${form} cleanly`);
     assert.equal(result.ok, false, `expected "${form}" to be refused`);
     assert.equal(result.rule, 'git-vocabulary');
   }
@@ -259,8 +272,7 @@ test('checkForToddGuard: word-boundary near-misses inside a For Todd line are ac
 });
 
 test('checkForToddGuard: a git word on the content line after the For Todd: header is refused', () => {
-  const result = checkForToddGuard('For Todd:\nThe PR is merged.');
-  assert.equal(result.ok, false);
+  const result = refusal('For Todd:\nThe PR is merged.');
   assert.equal(result.rule, 'git-vocabulary');
 });
 
@@ -276,14 +288,12 @@ test('checkForToddGuard: never throws on a missing or non-string body', () => {
 });
 
 test('JUL-79 acceptance: asking Todd to merge is rejected', () => {
-  const result = checkForToddGuard('Everything is verified.\n\nFor Todd: please merge PR #42 for me');
-  assert.equal(result.ok, false);
+  const result = refusal('Everything is verified.\n\nFor Todd: please merge PR #42 for me');
   assert.equal(result.rule, 'git-vocabulary');
 });
 
 test('JUL-79 acceptance: WAITING ON YOU with no category is rejected', () => {
-  const result = checkForToddGuard('The build is stuck.\n\nWAITING ON YOU');
-  assert.equal(result.ok, false);
+  const result = refusal('The build is stuck.\n\nWAITING ON YOU');
   assert.equal(result.rule, 'category');
 });
 
@@ -294,20 +304,20 @@ test('JUL-79 acceptance: a valid categorized park is accepted', () => {
 
 test('postComment refuses a For Todd git request before any Linear API call, naming the rule and the acting instruction', async () => {
   let calls = 0;
-  const fetchImpl = async () => {
+  const fetchImpl: LinearFetch = async () => {
     calls += 1;
     return { ok: true, status: 200, json: async () => ({ data: {} }) };
   };
   await assert.rejects(
     () => postComment('JUL-77', 'For Todd: merge the PR', { apiKey: 'k', fetchImpl }),
-    (error) => /git-vocabulary/.test(error.message) && /Act instead of asking/.test(error.message),
+    (error) => error instanceof Error && /git-vocabulary/.test(error.message) && /Act instead of asking/.test(error.message),
   );
   assert.equal(calls, 0, 'the guard must run before the first network call');
 });
 
 test('postComment refuses an uncategorized WAITING ON YOU before any Linear API call', async () => {
   let calls = 0;
-  const fetchImpl = async () => {
+  const fetchImpl: LinearFetch = async () => {
     calls += 1;
     return { ok: true, status: 200, json: async () => ({ data: {} }) };
   };
@@ -339,13 +349,14 @@ test('a Linear failure carries its HTTP status and parsed body on the thrown err
       extensions: { type: 'authentication', code: 'AUTHENTICATION_ERROR' },
     }],
   };
-  const fetchImpl = async () => ({ ok: false, status: 401, json: async () => body });
+  const fetchImpl: LinearFetch = async () => ({ ok: false, status: 401, json: async () => body });
   await assert.rejects(
     () => linearGraphQL('query { viewer { id } }', {}, { apiKey: 'k', fetchImpl }),
     (error) => {
-      assert.equal(error.status, 401);
-      assert.deepEqual(error.body, body);
-      assert.match(error.message, /Linear API error: 401/);
+      const failure = error as Error & { status: number; body: unknown };
+      assert.equal(failure.status, 401);
+      assert.deepEqual(failure.body, body);
+      assert.match(failure.message, /Linear API error: 401/);
       return true;
     },
   );
@@ -353,25 +364,28 @@ test('a Linear failure carries its HTTP status and parsed body on the thrown err
 
 test('a 200 response carrying GraphQL errors also throws with its status and body attached', async () => {
   const body = { errors: [{ message: 'Entity not found', extensions: { type: 'invalid_input' } }] };
-  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => body });
+  const fetchImpl: LinearFetch = async () => ({ ok: true, status: 200, json: async () => body });
   await assert.rejects(
     () => linearGraphQL('query { issue { id } }', {}, { apiKey: 'k', fetchImpl }),
     (error) => {
-      assert.equal(error.status, 200);
-      assert.deepEqual(error.body, body);
+      const failure = error as Error & { status: number; body: unknown };
+      assert.equal(failure.status, 200);
+      assert.deepEqual(failure.body, body);
       return true;
     },
   );
 });
 
 test('delivery specification fetch includes complete comment evidence and refuses partial discussion', async () => {
-  let query;
-  const fetchImpl = async (_url, opts) => {
-    query = JSON.parse(opts.body).query;
+  let query = '';
+  const fetchImpl: LinearFetch = async (_url, opts) => {
+    query = (JSON.parse(opts.body) as { query: string }).query;
     return { ok: true, status: 200, json: async () => ({ data: { issue: { identifier: 'JUL-202', comments: { nodes: [{ body: 'PM-approved clarification' }], pageInfo: { hasNextPage: false } } } } }) };
   };
   const issue = await getIssue('JUL-202', { apiKey: 'fixture', fetchImpl, includeComments: true });
   assert.match(query, /comments\(first: 250\)/);
+  assert.ok(issue);
+  assert.ok(issue.comments);
   assert.equal(issue.comments.nodes[0].body, 'PM-approved clarification');
   await assert.rejects(getIssue('JUL-202', { apiKey: 'fixture', includeComments: true, fetchImpl: fakeFetch([{ body: { data: { issue: { comments: { nodes: [], pageInfo: { hasNextPage: true } } } } } }]) }), /incomplete/);
 });
@@ -407,22 +421,22 @@ test('comment refuses a real existing path on this machine, and still posts a pl
 });
 
 test('comment --file without a path is a usage error', () => {
-  assert.throws(() => commentBodyFromArgs(['--file']), /usage: linear-cli\.mjs comment <ID> --file <path>/);
+  assert.throws(() => commentBodyFromArgs(['--file']), error => error instanceof Error && error.message.startsWith('usage: linear-cli.ts comment <ID>'));
 });
 
 // JUL-407: the approve command writes a card's title and description, and these
 // pin the GraphQL it sends. They are the only tests that can: no key reaches
 // this machine, so nothing here touches the real board.
-function recordingFetch(respond) {
-  const sent = [];
-  return {
-    sent,
-    fetchImpl: async (url, opts) => {
-      const body = JSON.parse(opts.body);
-      sent.push(body);
-      return { ok: true, status: 200, json: async () => ({ data: respond(body, sent.length) }) };
-    },
+type RecordedBody = { query: string; variables: Record<string, unknown> };
+
+function recordingFetch(respond: (body: RecordedBody, call: number) => unknown) {
+  const sent: RecordedBody[] = [];
+  const fetchImpl: LinearFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body) as RecordedBody;
+    sent.push(body);
+    return { ok: true, status: 200, json: async () => ({ data: respond(body, sent.length) }) };
   };
+  return { sent, fetchImpl };
 }
 
 test('createIssue finds the team by key, then creates the card with the whole description', async () => {

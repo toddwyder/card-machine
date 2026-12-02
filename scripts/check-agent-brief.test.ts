@@ -101,7 +101,7 @@ const COPIED_DOC = `# Rules\n\nOne hard rule. ${COPIED}\n`;
 
 const NAMED = [
   'dashboard/lib/card-session.ts', 'scripts/check-agent-brief.test.ts', 'scripts/check-agent-brief.ts', 'docs/review.md',
-  'docs/plans/path-forward.md', 'scripts/linear-token.mjs', 'scripts/linear-cli.mjs',
+  'docs/plans/path-forward.md', 'scripts/linear-token.mjs', 'scripts/linear-cli.ts',
   '.agents/skills/poteto-mode/playbooks/autonomous-run.md', '.agents/skills/poteto-mode/playbooks/hillclimb.md',
 ];
 
@@ -331,7 +331,7 @@ test('a slash in a backticked choice is not a missing path', async t => {
 const REAL_CLAIM_LINE = "- A line that claims Todd's approval or decision fails, because only Todd gives those.";
 const REAL_HARNESS_LINE = '- The Claude Code personal skills folder could not be read.';
 const REAL_PLAYBOOK_LINE = "- A line that tells the agent to stop and ask fails, because the machine's `AGENTS.md` and `docs/plans/path-forward.md` hold the stop rules and pstack's playbooks (`autonomous-run.md`, `hillclimb.md`) cover being stuck. A rule about the order of events in product code needs a formal verification line in its proof.";
-const REAL_POINTER_LINE = "- The machine signs in to Linear with write permission by default and changes a card's status through Linear's update request: card-machine `scripts/linear-token.mjs` and `scripts/linear-cli.mjs` (`setIssueState`).";
+const REAL_POINTER_LINE = "- The machine signs in to Linear with write permission by default and changes a card's status through Linear's update request: card-machine `scripts/linear-token.mjs` and `scripts/linear-cli.ts` (`setIssueState`).";
 
 function withLine(text: string, line: string) {
   return edit(text, '- No model call sits anywhere in the check.', `- No model call sits anywhere in the check.\n${line}`);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// linear-cli.mjs -- JUL-77: a small command-line tool that reaches Linear
+// linear-cli.ts -- JUL-77: a small command-line tool that reaches Linear
 // with an API key, usable from any agent tool (Claude Code, Codex, Pi),
 // not only an MCP-capable client. Replaces both of the orchestrator's
 // former MCP-based Linear routes (Decision comment, JUL-77).
@@ -7,12 +7,70 @@
 // The key is never accepted on the command line or read from stdin in the
 // clear here -- callers pass it via LINEAR_API_KEY. Laptop delivery commands
 // receive it from the vault wrapper, never through argv or a shell string.
-const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql';
 import { existsSync, readFileSync } from 'node:fs';
+import type { PathOrFileDescriptor } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql';
+
+// Linear's replies are JSON written by someone else, so they arrive as `unknown` and are read
+// through these two, never trusted. An absent or non-object reply reads as an empty object, so the
+// caller's own check -- a missing issue, a success flag that is false -- is what fails.
+type JsonRecord = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is JsonRecord =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const replyObject = (value: unknown): JsonRecord => (isRecord(value) ? value : {});
+
+// What this client needs from `fetch`. The real `fetch` fits it without a cast, and so does a
+// test's reply-shaped stub.
+export type LinearFetchReply = { ok: boolean; status: number; json: () => Promise<unknown> };
+export type LinearFetch = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string },
+) => Promise<LinearFetchReply>;
+
+export type LinearOptions = {
+  apiKey?: string;
+  accessToken?: string;
+  fetchImpl?: LinearFetch;
+  url?: string;
+};
+
+export type IssueOptions = LinearOptions & { includeComments?: boolean };
+
+export type LinearState = { id: string; name: string; type?: string };
+export type LinearComment = { id: string; url: string };
+export type IssueComment = { id: string; body: string; createdAt: string; updatedAt: string; user?: { name: string } | null };
+export type WrittenIssue = { id: string; identifier: string; url: string };
+export type StateChange = { id: string; identifier: string; state: { name: string; type: string } };
+
+// A card as GET_ISSUE_QUERY reads it. The state and the labels are always asked for, so they are
+// always there; the comments only when the caller asked for them.
+export type LinearIssue = {
+  id: string;
+  identifier: string;
+  title: string;
+  description: string;
+  url: string;
+  state: { name: string; type: string };
+  labels: { nodes: { name: string }[] };
+  comments?: { nodes: IssueComment[]; pageInfo?: { hasNextPage: boolean } };
+  linearActor?: { id: string; name: string } | null;
+};
+
+export type GuardResult =
+  | { ok: true }
+  | { ok: false; rule: 'category' | 'git-vocabulary'; reason: string };
+
+// The failure carries its HTTP status and parsed body, so a caller can tell an expired token from
+// every other refusal without reading the message.
+type LinearError = Error & { status: number; body: unknown };
 
 // Two identities reach Linear through this one function, and they are sent
 // DIFFERENTLY. A personal API key (`lin_api_...`) is sent raw, with no scheme
-// prefix -- Linear expects exactly that, and scripts/linear-cli.test.mjs pins
+// prefix -- Linear expects exactly that, and scripts/linear-cli.test.ts pins
 // it. An OAuth access token, which is what the "Julia controller" app gets from
 // a client-credentials grant, is a bearer token
 // and must be sent as `Bearer <token>`; sent raw it is refused.
@@ -25,17 +83,17 @@ import { existsSync, readFileSync } from 'node:fs';
 // caller to "pass LINEAR_API_KEY". A script outside the CLI read the message, set the variable,
 // and still died in 28 milliseconds because the field was empty. The variable is where a key
 // lives on this machine, so it is read here, and both calls behave the same way.
-export async function linearGraphQL(query, variables, { apiKey = process.env.LINEAR_API_KEY, accessToken, fetchImpl = fetch, url = LINEAR_GRAPHQL_URL } = {}) {
+export async function linearGraphQL(query: string, variables: Record<string, unknown>, { apiKey = process.env.LINEAR_API_KEY, accessToken, fetchImpl = fetch, url = LINEAR_GRAPHQL_URL }: LinearOptions = {}): Promise<JsonRecord> {
   if (!apiKey && !accessToken) {
     throw new Error('linearGraphQL: apiKey is required (pass LINEAR_API_KEY), or an accessToken for the app identity');
   }
-  const authorization = accessToken ? `Bearer ${accessToken}` : apiKey;
+  const authorization = accessToken ? `Bearer ${accessToken}` : apiKey ?? '';
   const res = await fetchImpl(url, {
     method: 'POST',
     headers: { Authorization: authorization, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables }),
   });
-  const body = await res.json();
+  const body = replyObject(await res.json());
   if (!res.ok || body.errors) {
     // JUL-98 step 2: the controller has to tell an EXPIRED TOKEN (renew and
     // retry once) from a scope error, a rate limit or a bad query (do not).
@@ -43,12 +101,12 @@ export async function linearGraphQL(query, variables, { apiKey = process.env.LIN
     // travel on the error itself; callers can classify an auth refusal from
     // the one place that reads them. The message is unchanged, so every
     // existing caller and test still matches on it.
-    const error = new Error(`Linear API error: ${res.status} ${JSON.stringify(body.errors ?? body)}`);
+    const error = new Error(`Linear API error: ${res.status} ${JSON.stringify(body.errors ?? body)}`) as LinearError;
     error.status = res.status;
     error.body = body;
     throw error;
   }
-  return body.data;
+  return replyObject(body.data);
 }
 
 // The delivery intake reads the card state and labels through this shared query.
@@ -67,9 +125,9 @@ const GET_ISSUE_QUERY = `
   }
 `;
 
-export async function getIssue(identifier, opts) {
+export async function getIssue(identifier: string | undefined, opts?: IssueOptions): Promise<LinearIssue | null | undefined> {
   const query = opts?.includeComments ? GET_ISSUE_QUERY.replace('labels { nodes { name } }', 'labels { nodes { name } }\n      comments(first: 250) { nodes { id body createdAt updatedAt user { name } } pageInfo { hasNextPage } }') : GET_ISSUE_QUERY;
-  const data = await linearGraphQL(query, { id: identifier }, opts);
+  const data = await linearGraphQL(query, { id: identifier }, opts) as { issue?: LinearIssue | null; viewer?: { id: string; name: string } | null };
   if (opts?.includeComments && data.issue && (data.issue.comments?.pageInfo?.hasNextPage !== false || !Array.isArray(data.issue.comments?.nodes))) throw new Error('incomplete specification comments; refusing truncated intake');
   return data.issue ? { ...data.issue, linearActor: data.viewer ?? null } : data.issue;
 }
@@ -119,7 +177,7 @@ const PRODUCT_VOCABULARY = /\b(?:product|products|decision|decisions|accept|acce
 // "commitment" (no boundary before the trailing "ment"), and `\bprs?\b` misses
 // "approach"/"imprint" (no boundary before the "pr") and "PRint" (no boundary
 // after it). The inflection trap is real: `\bpush\b` alone misses "pushed".
-const FOR_TODD_GIT_WORDS = [
+const FOR_TODD_GIT_WORDS: { word: string; pattern: RegExp }[] = [
   { word: 'merge', pattern: /\bmerg(?:e|es|ed|ing)\b/i },
   { word: 'push', pattern: /\bpush(?:es|ed|ing)?\b/i },
   { word: 'branch', pattern: /\bbranch(?:es|ed|ing)?\b/i },
@@ -130,7 +188,7 @@ const FOR_TODD_GIT_WORDS = [
 
 const FOR_TODD_HEADER = /^\s*(?:[#>*_]+\s*)*For Todd:/i;
 
-function namesACategory(text) {
+function namesACategory(text: string): boolean {
   return CATEGORY_MARKER.test(text)
     || ACCOUNT_ONLY_VOCABULARY.test(text)
     || MONEY_VOCABULARY.test(text)
@@ -141,11 +199,11 @@ function namesACategory(text) {
 // of the report; everything from that header to the first blank line (or the
 // end of the body) is "a For Todd line". The same words above the header -- in
 // the report body -- are ordinary prose and are not the guard's business.
-function forToddSectionLines(text) {
+function forToddSectionLines(text: string): string[] {
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((line) => FOR_TODD_HEADER.test(line));
   if (start === -1) return [];
-  const section = [];
+  const section: string[] = [];
   for (let i = start; i < lines.length; i += 1) {
     if (i > start && lines[i].trim() === '') break;
     section.push(lines[i]);
@@ -156,7 +214,7 @@ function forToddSectionLines(text) {
 // Exported and pure: returns `{ ok: true }` or `{ ok: false, rule, reason }`,
 // never throws, whatever the body is. Rule names `category` and
 // `git-vocabulary` are what the thrown error names too.
-export function checkForToddGuard(body) {
+export function checkForToddGuard(body?: unknown): GuardResult {
   const text = typeof body === 'string' ? body : '';
   if (WAITING_ON_YOU_MARKER.test(text) && !namesACategory(text)) {
     return {
@@ -183,29 +241,30 @@ export function checkForToddGuard(body) {
 // post to force through.
 const GUARD_ACTING_INSTRUCTION = 'Act instead of asking: the agent decides, does and logs this itself; a genuinely Todd-only thing outside those three kinds is a design defect -- log it on the ticket or in docs/agents/server-runbook.md, never force this comment through.';
 
-function guardRefusalError(result) {
+function guardRefusalError(result: { rule: string; reason: string }): Error {
   return new Error(`postComment refused by the For-Todd guard (rule: ${result.rule}): ${result.reason}. ${GUARD_ACTING_INSTRUCTION}`);
 }
 
-export async function postComment(identifier, body, opts) {
+export async function postComment(identifier: string | undefined, body?: unknown, opts?: LinearOptions): Promise<LinearComment> {
   // The guard runs before the first network call, so a refused post costs no
   // API request and no Linear write.
   const guard = checkForToddGuard(body);
-  if (!guard.ok) {
+  if (guard.ok === false) {
     throw guardRefusalError(guard);
   }
-  const { issue } = await linearGraphQL(ISSUE_ID_QUERY, { id: identifier }, opts);
+  const { issue } = await linearGraphQL(ISSUE_ID_QUERY, { id: identifier }, opts) as { issue: { id: string } };
   return postCommentToIssueId(issue.id, body, opts);
 }
 
-export async function postCommentToIssueId(issueId, body, opts) {
+export async function postCommentToIssueId(issueId: string, body?: unknown, opts?: LinearOptions): Promise<LinearComment> {
   const guard = checkForToddGuard(body);
-  if (!guard.ok) throw guardRefusalError(guard);
-  const data = await linearGraphQL(COMMENT_CREATE_MUTATION, { issueId, body }, opts);
-  if (!data.commentCreate.success) {
+  if (guard.ok === false) throw guardRefusalError(guard);
+  const data = await linearGraphQL(COMMENT_CREATE_MUTATION, { issueId, body }, opts) as { commentCreate?: { success: boolean; comment: LinearComment } };
+  const created = data.commentCreate;
+  if (!created?.success) {
     throw new Error(`commentCreate did not report success for ${issueId}`);
   }
-  return data.commentCreate.comment;
+  return created.comment;
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +294,7 @@ const ISSUE_UPDATE_MUTATION = `
   }
 `;
 
-export function findStateId(states, wanted) {
+export function findStateId(states: LinearState[] | null | undefined, wanted: string): string {
   const names = (states ?? []).map(state => state.name);
   const match = (states ?? []).find(state => String(state.name).toLowerCase() === String(wanted).toLowerCase());
   if (!match) {
@@ -244,14 +303,15 @@ export function findStateId(states, wanted) {
   return match.id;
 }
 
-export async function setIssueState(identifier, stateName, opts) {
-  const { issue } = await linearGraphQL(ISSUE_TEAM_STATES_QUERY, { id: identifier }, opts);
+export async function setIssueState(identifier: string | undefined, stateName: string, opts?: LinearOptions): Promise<StateChange> {
+  const { issue } = await linearGraphQL(ISSUE_TEAM_STATES_QUERY, { id: identifier }, opts) as { issue: { id: string; team?: { states?: { nodes?: LinearState[] } } } };
   const stateId = findStateId(issue.team?.states?.nodes, stateName);
-  const data = await linearGraphQL(ISSUE_UPDATE_MUTATION, { id: issue.id, stateId }, opts);
-  if (!data.issueUpdate.success) {
+  const data = await linearGraphQL(ISSUE_UPDATE_MUTATION, { id: issue.id, stateId }, opts) as { issueUpdate?: { success: boolean; issue: StateChange } };
+  const moved = data.issueUpdate;
+  if (!moved?.success) {
     throw new Error(`issueUpdate did not report success for ${identifier}`);
   }
-  return data.issueUpdate.issue;
+  return moved.issue;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,23 +350,25 @@ const ISSUE_TEXT_UPDATE_MUTATION = `
   }
 `;
 
-export async function createIssue({ teamKey, title, description }, opts) {
-  const { teams } = await linearGraphQL(TEAM_BY_KEY_QUERY, { key: teamKey }, opts);
+export async function createIssue({ teamKey, title, description }: { teamKey: string; title: string; description: string }, opts?: LinearOptions): Promise<WrittenIssue> {
+  const { teams } = await linearGraphQL(TEAM_BY_KEY_QUERY, { key: teamKey }, opts) as { teams?: { nodes?: { id: string; key: string }[] } };
   const team = (teams?.nodes ?? []).find(candidate => String(candidate.key).toLowerCase() === String(teamKey).toLowerCase());
   if (!team) throw new Error(`Linear has no team with the key "${teamKey}"`);
-  const data = await linearGraphQL(ISSUE_CREATE_MUTATION, { teamId: team.id, title, description }, opts);
-  if (!data.issueCreate.success) throw new Error(`issueCreate did not report success for "${title}"`);
-  return data.issueCreate.issue;
+  const data = await linearGraphQL(ISSUE_CREATE_MUTATION, { teamId: team.id, title, description }, opts) as { issueCreate?: { success: boolean; issue: WrittenIssue } };
+  const created = data.issueCreate;
+  if (!created?.success) throw new Error(`issueCreate did not report success for "${title}"`);
+  return created.issue;
 }
 
-export async function updateIssue(identifier, { title, description }, opts) {
-  const { issue } = await linearGraphQL(ISSUE_ID_QUERY, { id: identifier }, opts);
+export async function updateIssue(identifier: string | undefined, { title, description }: { title: string; description: string }, opts?: LinearOptions): Promise<WrittenIssue> {
+  const { issue } = await linearGraphQL(ISSUE_ID_QUERY, { id: identifier }, opts) as { issue?: { id: string } | null };
   if (!issue) throw new Error(`Linear returned no card for ${identifier}`);
-  const data = await linearGraphQL(ISSUE_TEXT_UPDATE_MUTATION, { id: issue.id, title, description }, opts);
-  if (!data.issueUpdate.success) {
+  const data = await linearGraphQL(ISSUE_TEXT_UPDATE_MUTATION, { id: issue.id, title, description }, opts) as { issueUpdate?: { success: boolean; issue: WrittenIssue } };
+  const updated = data.issueUpdate;
+  if (!updated?.success) {
     throw new Error(`issueUpdate did not report success for ${identifier}`);
   }
-  return data.issueUpdate.issue;
+  return updated.issue;
 }
 
 // ---------------------------------------------------------------------------
@@ -324,14 +386,19 @@ export async function updateIssue(identifier, { title, description }, opts) {
 // Three things now make that refusal loud instead of silent: `--file` reads the
 // body from a path, `-` reads it from stdin, and a body that IS the path of an
 // existing file is refused with the command that would have worked.
-export function commentBodyFromArgs(args, { readFileImpl = readFileSync, fileExists = existsSync } = {}) {
+export type BodyOptions = {
+  readFileImpl?: (path: PathOrFileDescriptor, encoding: BufferEncoding) => string;
+  fileExists?: (path: string) => boolean;
+};
+
+export function commentBodyFromArgs(args: string[], { readFileImpl = readFileSync, fileExists = existsSync }: BodyOptions = {}): string {
   const [first, second, ...extra] = args;
   if (first === '--file') {
-    if (!second || extra.length) throw new Error('usage: linear-cli.mjs comment <ID> --file <path>   (use - for stdin)');
+    if (!second || extra.length) throw new Error('usage: linear-cli.ts comment <ID> --file <path>   (use - for stdin)');
     try {
       return readFileImpl(second, 'utf8');
     } catch (error) {
-      throw new Error(`comment --file could not read ${second}: ${error.message}`);
+      throw new Error(`comment --file could not read ${second}: ${(error as Error).message}`);
     }
   }
   if (args.length === 1 && first === '-') {
@@ -339,25 +406,26 @@ export function commentBodyFromArgs(args, { readFileImpl = readFileSync, fileExi
   }
   const body = args.join(' ');
   if (args.length === 1 && fileExists(body)) {
-    throw new Error(`refusing to post "${body}": that is the path of an existing file, not a comment body. Post its contents with: linear-cli.mjs comment <ID> --file ${body}`);
+    throw new Error(`refusing to post "${body}": that is the path of an existing file, not a comment body. Post its contents with: linear-cli.ts comment <ID> --file ${body}`);
   }
   return body;
 }
 
-async function main() {
+async function main(): Promise<void> {
   const [command, identifier, ...rest] = process.argv.slice(2);
   const apiKey = process.env.LINEAR_API_KEY;
   try {
     if (command === 'list-ready') {
-      const { listReady } = await import('../dashboard/lib/linear.js');
+      const { listReady } = await import('../dashboard/lib/linear.ts');
       console.log(JSON.stringify(await listReady({ apiKey }), null, 2));
     } else if (command === 'get-issue') {
       const issue = await getIssue(identifier, { apiKey });
       console.log(JSON.stringify(issue, null, 2));
     } else if (command === 'comments') {
       const issue = await getIssue(identifier, { apiKey, includeComments: true });
-      const comments = (issue.comments?.nodes ?? []).map(comment => ({ id: comment.id, createdAt: comment.createdAt, author: comment.user?.name ?? null, body: comment.body }));
-      console.log(JSON.stringify({ identifier: issue.identifier, count: comments.length, comments }, null, 2));
+      // A missing card has always thrown here, when the comments were read off it.
+      const comments = (issue!.comments?.nodes ?? []).map(comment => ({ id: comment.id, createdAt: comment.createdAt, author: comment.user?.name ?? null, body: comment.body }));
+      console.log(JSON.stringify({ identifier: issue!.identifier, count: comments.length, comments }, null, 2));
     } else if (command === 'comment') {
       const body = commentBodyFromArgs(rest);
       const comment = await postComment(identifier, body, { apiKey });
@@ -366,20 +434,19 @@ async function main() {
       console.log(`posted ${body.length} characters to ${identifier}: ${comment.url}`);
     } else if (command === 'state') {
       const stateName = rest.join(' ').trim();
-      if (!stateName) throw new Error('usage: linear-cli.mjs state <ID> <state name>');
+      if (!stateName) throw new Error('usage: linear-cli.ts state <ID> <state name>');
       const issue = await setIssueState(identifier, stateName, { apiKey });
       console.log(JSON.stringify(issue, null, 2));
     } else {
-      console.error('usage: linear-cli.mjs list-ready | get-issue <ID> | comments <ID> | comment <ID> <body> | comment <ID> --file <path> | comment <ID> - | state <ID> <state name>');
+      console.error('usage: linear-cli.ts list-ready | get-issue <ID> | comments <ID> | comment <ID> <body> | comment <ID> --file <path> | comment <ID> - | state <ID> <state name>');
       process.exitCode = 2;
     }
   } catch (error) {
-    console.error(error.message);
+    console.error((error as Error).message);
     process.exitCode = 1;
   }
 }
 
-import { pathToFileURL } from 'node:url';
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

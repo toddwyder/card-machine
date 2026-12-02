@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,7 +107,7 @@ test('a launched session outlives the process that launched it', () => {
 
 test('Start launches the session for the card it was given, and refuses a second press', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'start-card-'));
-  const card = { identifier: 'JUL-419', title: 'A card', description: 'What the card asks for.', url: 'https://linear.test/JUL-419' };
+  const card = { identifier: 'JUL-419', title: 'A card', description: 'What the card asks for.', url: 'https://linear.test/JUL-419', repo: 'card-machine', project: 'machine-setup' };
   const launches: { command: string; args: string[] }[] = [];
   await startCard(card, {
     model: 'commandcode/deepseek/deepseek-v4.1-flash',
@@ -136,6 +136,70 @@ test('Start launches the session for the card it was given, and refuses a second
   );
 });
 
+test('Start runs a card in the repo its project names, and pairs it with the machine\'s own commit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-repo-'));
+  const reposRoot = mkdtempSync(join(tmpdir(), 'repos-'));
+  const launches: { command: string; args: string[]; cwd: string }[] = [];
+  try {
+    await startCard(
+      { identifier: 'JUL-341', title: 'A recipes card', repo: 'julia-next', project: 'recipes' },
+      {
+        model: 'm', dir, now: 1000, reposRoot,
+        checkResources: async () => ({ ok: true, problems: [] }),
+        launch: async launch => { launches.push(launch); },
+        confirm: async () => {},
+      },
+    );
+
+    const payload = JSON.parse(readFileSync(join(dir, 'run-payload.json'), 'utf8'));
+    assert.equal(payload.repo, join(reposRoot, 'julia-next'), 'the card edits the repo its project names, not this machine\'s own checkout');
+    assert.equal(
+      payload.runnerCommit,
+      execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      'the record pairs the card\'s repo with the commit of the checkout that ran it, never with a commit read from the card\'s repo',
+    );
+    assert.equal(launches[0].cwd, REPO_ROOT, 'the machine still launches card-machine\'s own code');
+    const record = JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'));
+    assert.equal(record.repo, join(reposRoot, 'julia-next'), 'the run record carries the repo every stage and the merge work from');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(reposRoot, { recursive: true, force: true });
+  }
+});
+
+test('Start refuses a card nothing routes to a repo, before it launches anything', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-unrouted-'));
+  let launched = false;
+  const options = {
+    model: 'm', dir,
+    checkResources: async () => ({ ok: true, problems: [] }),
+    launch: async () => { launched = true; },
+    confirm: async () => {},
+  };
+  const refusal = (said: string) => (error: unknown) => {
+    const { status, message } = error as Error & { status?: number };
+    return status === 422 && message.includes(said);
+  };
+  try {
+    await assert.rejects(
+      () => startCard({ identifier: 'JUL-341', title: 'A card' }, options),
+      refusal('Card JUL-341 cannot run: it has no project'),
+    );
+    await assert.rejects(
+      () => startCard({ identifier: 'JUL-341', title: 'A card', project: 'dashboard' }, options),
+      refusal('its project dashboard carries no Repo label'),
+    );
+    await assert.rejects(
+      () => startCard({ identifier: 'JUL-341', title: 'A card', repo: '../recipes', project: 'recipes' }, options),
+      refusal('is not the name of a checkout folder'),
+    );
+    assert.equal(launched, false, 'a card with nowhere to run is never launched');
+    assert.equal(existsSync(join(dir, 'run.json')), false, 'a refusal leaves the last run on the Run view rather than recording a run that never began');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the Run view reads the to-do list through Mastra\'s thread-state store', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'run-view-tasks-'));
   const storage = buildLibSQLStore({ id: 'run-view-tasks-test', url: `file:${join(dir, 'state.db')}` });
@@ -160,11 +224,11 @@ test('the Run view reads the to-do list through Mastra\'s thread-state store', a
 test('Start refuses a launch target that is not there, and records why', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'start-missing-'));
   const emptyRepo = mkdtempSync(join(tmpdir(), 'empty-repo-'));
-  const card = { identifier: 'JUL-426', title: 'A card' };
+  const card = { identifier: 'JUL-426', title: 'A card', repo: 'card-machine', project: 'machine-setup' };
   let launched = false;
   await assert.rejects(
     () => startCard(card, {
-      model: 'm', dir, repo: emptyRepo, now: 1795979709665,
+      model: 'm', dir, machineRepo: emptyRepo, now: 1795979709665,
       checkResources: async () => ({ ok: true, problems: [] }), launch: async () => { launched = true; },
       confirm: async () => {},
     }),
@@ -181,7 +245,7 @@ test('Start refuses a launch target that is not there, and records why', async (
 
 test('Start records why a session died as it came up', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'start-died-'));
-  const card = { identifier: 'JUL-426', title: 'A card' };
+  const card = { identifier: 'JUL-426', title: 'A card', repo: 'card-machine', project: 'machine-setup' };
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir,
@@ -252,7 +316,7 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'card-wrote-'));
   const startedAt = 1795979709665;
   await assert.rejects(
-    () => startCard({ identifier: 'JUL-426', title: 'A card' }, {
+    () => startCard({ identifier: 'JUL-426', title: 'A card', repo: 'card-machine', project: 'machine-setup' }, {
       model: 'm', dir, now: startedAt,
       checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {
         await writeRecord(dir, {
@@ -278,10 +342,9 @@ test('Start refuses a card when free-space threshold exceeds what the server has
   try {
     await assert.rejects(
       () => startCard(
-        { identifier: 'JUL-434', title: 'Disk gate test' },
+        { identifier: 'JUL-434', title: 'Disk gate test', repo: 'card-machine', project: 'machine-setup' },
         {
           dir,
-          repo: REPO_ROOT,
           model: 'commandcode/deepseek/deepseek-v4.1-flash',
           checkResources: () => ensureServerRoom({
             collect: () => ({ sessionKnown: true, activeCards: [], runs: [] }),
@@ -314,7 +377,7 @@ test('Start refuses a card when shipping-verifier line is missing from models fi
   try {
     await assert.rejects(
       () => startCard(
-        { identifier: 'JUL-434', title: 'Missing verifier line' },
+        { identifier: 'JUL-434', title: 'Missing verifier line', repo: 'card-machine', project: 'machine-setup' },
         {
           dir,
           modelsFile,
@@ -347,10 +410,9 @@ test('two starts keep both run records under runs/<runId>.json with runnerCommit
   const dir = mkdtempSync(join(tmpdir(), 'card-session-kept-runs-'));
   try {
     const first = await startCard(
-      { identifier: 'JUL-101', title: 'First card' },
+      { identifier: 'JUL-101', title: 'First card', repo: 'card-machine', project: 'machine-setup' },
       {
         dir,
-        repo: REPO_ROOT,
         model: 'prov/build',
         now: 1000,
         checkResources: async () => ({ ok: true, problems: [] }),
@@ -379,10 +441,9 @@ test('two starts keep both run records under runs/<runId>.json with runnerCommit
     });
 
     const second = await startCard(
-      { identifier: 'JUL-102', title: 'Second card' },
+      { identifier: 'JUL-102', title: 'Second card', repo: 'card-machine', project: 'machine-setup' },
       {
         dir,
-        repo: REPO_ROOT,
         model: 'prov/build',
         now: 2000,
         checkResources: async () => ({ ok: true, problems: [] }),
