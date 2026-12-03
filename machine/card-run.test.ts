@@ -382,6 +382,22 @@ test('order(card) sends the session to prove the change and stop at Opening a PR
   assert.ok(text.includes('do not run `gh pr merge` or any GitHub merge API call'));
 });
 
+// JUL-439: a card that already carries an open pull request runs on it, so Build must continue
+// that pull request rather than open a second one.
+test('order(card) names the pull request the card already has open, and names none otherwise', () => {
+  const prUrl = 'https://github.com/toddwyder/recipes/pull/744';
+  const card = { identifier: 'JUL-438', title: 'Prove Julia with e2e on its preview', description: 'Fix the tests.' };
+  const withPullRequest = order({ ...card, pullRequest: prUrl });
+  assert.ok(withPullRequest.includes('already has an open pull request'));
+  assert.ok(withPullRequest.includes(prUrl));
+  assert.ok(withPullRequest.includes('instead of opening another'));
+  assert.ok(withPullRequest.includes('put its address in your report'));
+  for (const withoutPullRequest of [order(card), order({ ...card, pullRequest: null })]) {
+    assert.ok(!withoutPullRequest.includes('pull request, https://github.com'));
+    assert.ok(!withoutPullRequest.includes('already has an open pull request'));
+  }
+});
+
 // The guard read every tool input as if it were a merge. These are the calls recorded in card
 // runs that it stopped: JUL-432 saved a file whose text says not to merge, and JUL-434 grepped
 // for the words. Neither was merging anything, so both runs must carry on.
