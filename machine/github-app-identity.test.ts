@@ -137,7 +137,7 @@ test('buildVerdictCheckPayload names the card the verifier judged against, first
   assert.ok(text.indexOf('Card: JUL-441') < text.indexOf('## Artifacts'));
   assert.throws(
     () => buildVerdictCheckPayload({ repo: 'toddwyder/card-machine', card: '   ', headSha: sha, verdict: 'PASS', summary: 'ok', artifacts }),
-    /Verdict card must name the card the verifier judged against\./,
+    (err: unknown) => (err as Error).message.includes('Verdict card must name the card the verifier judged against.'),
   );
 });
 
