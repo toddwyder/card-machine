@@ -132,6 +132,87 @@ export async function getIssue(identifier: string | undefined, opts?: IssueOptio
   return data.issue ? { ...data.issue, linearActor: data.viewer ?? null } : data.issue;
 }
 
+// JUL-439: a card can already have a pull request. Linear writes it onto the card as an
+// attachment whose `sourceType` is `github`, whose `url` is the pull request's address and whose
+// `metadata.status` is `open`, `merged` or `closed`.
+const CARD_ATTACHMENTS_QUERY = `
+  query CardAttachments($id: String!) {
+    issue(id: $id) {
+      identifier
+      attachments(first: 100) {
+        nodes { sourceType url metadata }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+`;
+
+const PULL_REQUEST_HOST = 'github.com';
+const PULL_REQUEST_SCHEME = 'https:';
+
+// `https://github.com/<owner>/<repo>/pull/<digits>` and nothing else. Read by splitting the URL's
+// path, so a query string, a trailing slash or a page after the number all fail to count.
+function isPullRequestUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== PULL_REQUEST_SCHEME || parsed.hostname !== PULL_REQUEST_HOST || parsed.search || parsed.hash) return false;
+  const [, owner, repo, pull, number, ...rest] = parsed.pathname.split('/');
+  return Boolean(owner) && Boolean(repo) && pull === 'pull'
+    && number !== undefined && number !== '' && [...number].every(digit => digit >= '0' && digit <= '9')
+    && rest.length === 0;
+}
+
+// The status Linear writes is a string inside `metadata`, which arrives either as an object or as
+// the JSON text Linear stores. Anything this cannot read is not an open pull request.
+function attachmentStatus(metadata: unknown): string | null {
+  if (typeof metadata === 'string') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(metadata);
+    } catch {
+      return null;
+    }
+    return isRecord(parsed) && typeof parsed.status === 'string' ? parsed.status : null;
+  }
+  return isRecord(metadata) && typeof metadata.status === 'string' ? metadata.status : null;
+}
+
+// Pure: takes Linear's attachment `nodes` as `unknown` and returns the open pull requests on the
+// card, deduplicated in the order Linear listed them. Every attachment it cannot read as an open
+// GitHub pull request is left out rather than guessed at.
+export function openPullRequestUrls(attachments: unknown): string[] {
+  if (!Array.isArray(attachments)) return [];
+  const urls: string[] = [];
+  for (const node of attachments) {
+    if (!isRecord(node) || node.sourceType !== 'github') continue;
+    const url = typeof node.url === 'string' ? node.url : '';
+    if (!isPullRequestUrl(url)) continue;
+    if (attachmentStatus(node.metadata) !== 'open') continue;
+    if (!urls.includes(url)) urls.push(url);
+  }
+  return urls;
+}
+
+export async function cardOpenPullRequests(identifier: string, opts?: LinearOptions): Promise<string[]> {
+  const data = await linearGraphQL(CARD_ATTACHMENTS_QUERY, { id: identifier }, opts);
+  const issue = isRecord(data.issue) ? data.issue : {};
+  if (issue.identifier !== identifier) {
+    throw new Error(`Linear returned card ${String(issue.identifier)} when asked for ${identifier}.`);
+  }
+  const attachments = isRecord(issue.attachments) ? issue.attachments : {};
+  if (!isRecord(attachments.pageInfo) || !Array.isArray(attachments.nodes)) {
+    throw new Error(`Linear's reply for ${identifier} carries no attachment list, so its pull requests cannot be read.`);
+  }
+  if (attachments.pageInfo.hasNextPage) {
+    throw new Error(`${identifier} has more attachments than one Linear page holds, so its pull request list cannot be trusted.`);
+  }
+  return openPullRequestUrls(attachments.nodes);
+}
+
 const ISSUE_ID_QUERY = `
   query IssueIdByIdentifier($id: String!) {
     issue(id: $id) { id }

@@ -4,7 +4,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { linearGraphQL, getIssue, postComment, postCommentToIssueId, checkForToddGuard, findStateId, setIssueState, createIssue, updateIssue, commentBodyFromArgs } from './linear-cli.ts';
+import { linearGraphQL, getIssue, postComment, postCommentToIssueId, checkForToddGuard, findStateId, setIssueState, createIssue, updateIssue, commentBodyFromArgs, cardOpenPullRequests, openPullRequestUrls } from './linear-cli.ts';
 import type { LinearFetch } from './linear-cli.ts';
 
 type FakeReply = { body: unknown; ok?: boolean; status?: number };
@@ -476,4 +476,89 @@ test('updateIssue refuses a card Linear does not have, and a write that did not 
     ? { issue: { id: 'uuid-1' } }
     : { issueUpdate: { success: false, issue: null } }));
   await assert.rejects(() => updateIssue('JUL-407', { title: 'A card', description: 'body' }, { apiKey: 'fixture', fetchImpl: refused.fetchImpl }), /issueUpdate did not report success for JUL-407/);
+});
+
+// JUL-439. These two attachment lists are what Linear really returned for the cards on
+// 3 December 2026, cut down to the fields this reader looks at: JUL-438 carries the open pull
+// request 744, JUL-341 carries 743 (merged) and 461 (closed).
+const jul438Nodes = [{
+  sourceType: 'github',
+  url: 'https://github.com/toddwyder/recipes/pull/744',
+  metadata: {
+    id: '5615338347', url: 'https://github.com/toddwyder/recipes/pull/744', draft: false,
+    branch: 'feat/example-branch', number: 744, repoName: 'recipes', repoLogin: 'toddwyder',
+    status: 'open', mergedAt: null, closedAt: null, isPullRequestProjection: true,
+  },
+}];
+const jul341Nodes = [
+  {
+    sourceType: 'github',
+    url: 'https://github.com/toddwyder/recipes/pull/743',
+    metadata: { number: 743, branch: 'jul-341-apothecary-build', status: 'merged', mergedAt: '2026-12-02T19:14:59.000Z', closedAt: '2026-12-02T19:14:59.000Z' },
+  },
+  {
+    sourceType: 'github',
+    url: 'https://github.com/toddwyder/recipes/pull/461',
+    metadata: { number: 461, branch: 'jul-341-apothecary', status: 'closed', mergedAt: null, closedAt: '2026-12-02T18:17:54.000Z' },
+  },
+];
+const jul438Reply = { identifier: 'JUL-438', attachments: { nodes: jul438Nodes, pageInfo: { hasNextPage: false } } };
+
+test('openPullRequestUrls counts the one open pull request Linear attaches to a card', () => {
+  assert.deepEqual(openPullRequestUrls(jul438Nodes), ['https://github.com/toddwyder/recipes/pull/744']);
+  assert.deepEqual(openPullRequestUrls(jul341Nodes), [], 'a merged and a closed pull request are not open');
+  assert.deepEqual(openPullRequestUrls([]), []);
+  assert.deepEqual(openPullRequestUrls(undefined), []);
+});
+
+test('openPullRequestUrls fails closed on an attachment it cannot read as an open GitHub pull request', () => {
+  const control = 'https://github.com/toddwyder/recipes/pull/499';
+  const nodes = [
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/1', metadata: {} },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/2', metadata: '{not json' },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/3' },
+    { sourceType: 'oauthClient', url: 'https://github.com/toddwyder/recipes/pull/4', metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://gitlab.com/toddwyder/recipes/pull/5', metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/abc', metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/6/checks', metadata: { status: 'open' } },
+    { sourceType: 'github', metadata: { status: 'open' } },
+    { sourceType: 'github', url: control, metadata: { status: 'open' } },
+    null,
+    'an attachment Linear wrote as text',
+  ];
+  assert.deepEqual(openPullRequestUrls(nodes), [control], 'only the well-formed open pull request is counted');
+});
+
+test('openPullRequestUrls reads metadata written as JSON text and collapses duplicates in first-seen order', () => {
+  const first = 'https://github.com/toddwyder/recipes/pull/744';
+  const second = 'https://github.com/toddwyder/recipes/pull/745';
+  const nodes = [
+    { sourceType: 'github', url: first, metadata: '{"status":"open","number":744}' },
+    { sourceType: 'github', url: second, metadata: { status: 'open' } },
+    { sourceType: 'github', url: first, metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/746', metadata: '["open"]' },
+  ];
+  assert.deepEqual(openPullRequestUrls(nodes), [first, second]);
+});
+
+test('cardOpenPullRequests reads the attachments of the card it asked for, and refuses a reply it cannot trust', async () => {
+  const { sent, fetchImpl } = recordingFetch(() => ({ issue: jul438Reply }));
+  assert.deepEqual(await cardOpenPullRequests('JUL-438', { apiKey: 'fixture', fetchImpl }), ['https://github.com/toddwyder/recipes/pull/744']);
+  assert.ok(sent[0].query.includes('attachments(first: 100)'), 'the query asks Linear for the attachments');
+  assert.ok(sent[0].query.includes('pageInfo { hasNextPage }'));
+  assert.deepEqual(sent[0].variables, { id: 'JUL-438' });
+
+  const refusedWith = (expected: string) => (error: unknown) => error instanceof Error && error.message === expected;
+
+  const truncated = recordingFetch(() => ({ issue: { ...jul438Reply, attachments: { ...jul438Reply.attachments, pageInfo: { hasNextPage: true } } } }));
+  await assert.rejects(
+    cardOpenPullRequests('JUL-438', { apiKey: 'fixture', fetchImpl: truncated.fetchImpl }),
+    refusedWith('JUL-438 has more attachments than one Linear page holds, so its pull request list cannot be trusted.'),
+  );
+
+  const other = recordingFetch(() => ({ issue: { ...jul438Reply, identifier: 'JUL-341' } }));
+  await assert.rejects(cardOpenPullRequests('JUL-438', { apiKey: 'fixture', fetchImpl: other.fetchImpl }), refusedWith('Linear returned card JUL-341 when asked for JUL-438.'));
+
+  const empty = recordingFetch(() => ({ issue: null }));
+  await assert.rejects(cardOpenPullRequests('JUL-438', { apiKey: 'fixture', fetchImpl: empty.fetchImpl }), refusedWith('Linear returned card undefined when asked for JUL-438.'));
 });

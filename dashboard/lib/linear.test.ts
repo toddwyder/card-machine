@@ -99,9 +99,18 @@ const project = (name = 'recipes', labels: Array<{ name: string; parent: { name:
 const full = (overrides: Record<string, unknown> = {}) => ({
   id: 'uuid', identifier: 'JUL-419', title: 'Start on the Run view', description: 'The card body',
   url: 'https://linear.app/julia-next/issue/JUL-419/start', createdAt: '2026-11-27T00:00:00Z',
-  state: { name: 'Ready' }, team: { name: 'Julia-next' }, project: project(), ...overrides,
+  state: { name: 'Ready' }, team: { name: 'Julia-next' }, project: project(),
+  attachments: attachmentsOf([]), ...overrides,
 });
 const issue = (node: unknown) => opts(async () => Response.json({ data: { issue: node } }));
+// What Linear really attaches to a card (read from the API on 3 December 2026, trimmed to the
+// fields Start looks at): a GitHub pull request with its status in `metadata`.
+const attached = (pullRequest: number, status: string) => ({
+  sourceType: 'github',
+  url: `https://github.com/toddwyder/recipes/pull/${pullRequest}`,
+  metadata: { number: pullRequest, repoLogin: 'toddwyder', repoName: 'recipes', status },
+});
+const attachmentsOf = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false } });
 const refusedAsUnexpected = (error: unknown): boolean => error instanceof Error && error.message.includes('unexpected card');
 
 test('the card Start hands the session carries its title, body, address and the repo its project names', async () => {
@@ -113,10 +122,11 @@ test('the card Start hands the session carries its title, body, address and the 
   const read = await getCard('JUL-419', { apiKey: 'test-secret', fetchImpl });
   assert.equal(asked?.variables.id, 'JUL-419');
   assert.match(String(asked?.query), /description/);
+  assert.ok(String(asked?.query).includes('attachments(first: 100)'), 'the query asks Linear for the card attachments');
   assert.deepEqual(read, {
     id: 'uuid', identifier: 'JUL-419', title: 'Start on the Run view',
     description: 'The card body', url: 'https://linear.app/julia-next/issue/JUL-419/start',
-    repo: 'julia-next', project: 'recipes',
+    repo: 'julia-next', project: 'recipes', pullRequest: null,
   });
   assert.equal((await getCard('JUL-419', issue(full({ description: null })))).description, '');
 });
@@ -144,4 +154,29 @@ test('a card that is not Ready or not Julia-next is refused rather than started'
   await assert.rejects(getCard('JUL-419', issue(full({ identifier: 'JUL-1' }))), /unexpected card/);
   await assert.rejects(getCard('JUL-419', issue(full({ url: 'http://elsewhere' }))), /unexpected card/);
   await assert.rejects(getCard('JUL-419', { apiKey: '' }), /LINEAR_API_KEY/);
+});
+
+// JUL-439: a card that already has an open pull request runs on that pull request from Build to
+// merge, so Start reads the address off the card's Linear attachments and hands it to the run.
+test('Start hands the run the one open pull request Linear attaches to the card', async () => {
+  const open = full({ attachments: attachmentsOf([attached(744, 'open'), attached(743, 'merged')]) });
+  assert.equal((await getCard('JUL-419', issue(open))).pullRequest, 'https://github.com/toddwyder/recipes/pull/744');
+});
+
+test('a card whose attached pull requests are merged or closed reads back with no pull request', async () => {
+  const done = full({ attachments: attachmentsOf([attached(743, 'merged'), attached(461, 'closed')]) });
+  assert.equal((await getCard('JUL-419', issue(done))).pullRequest, null);
+  const uploaded = full({ attachments: attachmentsOf([{ sourceType: 'oauthClient', url: 'https://uploads.linear.app/a/b/c', metadata: {} }]) });
+  assert.equal((await getCard('JUL-419', issue(uploaded))).pullRequest, null);
+});
+
+test('two open pull requests on one card are refused rather than guessed between', async () => {
+  const twice = full({ attachments: attachmentsOf([attached(744, 'open'), attached(700, 'open')]) });
+  const refusal = await getCard('JUL-419', issue(twice)).catch(error => error);
+  assert.ok(refusal instanceof Error);
+  assert.equal(
+    refusal.message,
+    'Linear returned an unexpected card. It attaches 2 open pull requests: '
+      + 'https://github.com/toddwyder/recipes/pull/744, https://github.com/toddwyder/recipes/pull/700.',
+  );
 });
