@@ -35,7 +35,8 @@ import {
   VERDICT_CHECK_NAME,
   type AppCredentials,
 } from './github-app-identity.ts';
-import { findBuildPullRequest, readPullRequestState, type PullRequestState } from './pull-request-state.ts';
+import { readPullRequestState, type PullRequestState } from './pull-request-state.ts';
+import { findCardsPullRequest } from './pull-request-lookup.ts';
 import { pstackModelsFile, readCardStageModels, readStageModel } from '../dashboard/lib/model-settings.ts';
 import { cleanWholeServer } from '../scripts/disk-check.ts';
 export { pstackModelsFile, readCardStageModels, readStageModel };
@@ -46,7 +47,14 @@ export const REPO_ROOT = resolve(HERE, '..');
 const STATE = 'state.db';
 const SETTINGS = 'settings.json';
 
-type Card = { identifier: string; title: string; description?: string; url?: string };
+type Card = {
+  identifier: string;
+  title: string;
+  description?: string;
+  url?: string;
+  // The one open pull request Linear attaches to the card, read by Start.
+  pullRequest?: string | null;
+};
 export type Failure = { check: string | null; detail?: string };
 export type HelperRecord = {
   toolCallId: string;
@@ -126,6 +134,9 @@ export function order(card: Card, homeRoot: string = HOME_ROOT): string {
   return [
     `Follow pstack on ${card.identifier}: ${card.title}`,
     card.url ? card.url : '',
+    card.pullRequest
+      ? `This card already has an open pull request, ${card.pullRequest}. Continue that pull request instead of opening another one, and put its address in your report.`
+      : '',
     '',
     card.description ?? '',
     '',
@@ -918,10 +929,13 @@ export async function main() {
       verifierModel: stageModels.verifier,
       homeRoot: HOME_ROOT,
       pullRequestForBuild: async () => {
+        // The Linear read takes LINEAR_API_KEY from this process; the minted token is GitHub's,
+        // for the branch fallback and the state lookups.
         const { env } = await mintMachineEnv();
-        return await findBuildPullRequest({
+        return await findCardsPullRequest({
+          identifier: card.identifier,
           worktreePath: worktree.path,
-          env,
+          githubEnv: env,
         });
       },
       pullRequestStateOf: async (prUrl: string) => {

@@ -396,6 +396,9 @@ export type StartableCard = {
   // can say which one carried no label.
   repo?: string | null;
   project?: string | null;
+  // The one open pull request Linear attaches to the card. The run continues it instead of
+  // opening a second one.
+  pullRequest?: string | null;
 };
 
 export type StartOptions = {

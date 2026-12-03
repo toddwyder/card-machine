@@ -28,6 +28,7 @@ export const PROGRAMS = [
   ['dashboard/lib/card-session.ts', 'The Start action: begins one card in one Mastra Code session following pstack, and reads that session\'s to-do list back for the Run view.'],
   ['machine/card-run.ts', 'The session that runs one card, in a process of its own so a mission control restart does not end the card with it.'],
   ['machine/github-app-identity.ts', 'Mints scoped todd-card-machine tokens for card runs, scrubs 1Password and App private keys from session sandboxes, and exposes the todd-card-verifier verdict check tool exclusively to the Shipping verifier subagent.'],
+  ['machine/pull-request-lookup.ts', 'Finds the open pull request a card already carries in Linear, so a run continues that pull request instead of looking for one on the branch its own checkout happens to hold.'],
   ['machine/pull-request-state.ts', 'Reads a pull request\'s state and the verifier\'s verdict check from GitHub, so a card run ends on what GitHub records rather than on the words a session ends with.'],
 ].map(([path, what]) => ({ path, what }));
 

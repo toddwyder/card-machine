@@ -1,3 +1,5 @@
+import { openPullRequestUrls } from '../../scripts/linear-cli.ts';
+
 const endpoint = 'https://api.linear.app/graphql';
 const readyQuery = `query DashboardReady($after: String) {
   issues(first: 100, after: $after, orderBy: createdAt,
@@ -12,10 +14,11 @@ export type LinearOptions = { apiKey?: string; fetchImpl?: typeof fetch };
 // A Ready card as the queue offers it: the row's text and the id Start acts on.
 export type ReadyCard = { id: string; identifier: string; title: string; createdAt: string };
 
-// The whole card Start hands the session, read fresh from Linear.
+// The whole card Start hands the session, read fresh from Linear. `pullRequest` is the one open
+// pull request Linear attaches to the card, if any: the run continues it instead of opening one.
 export type CardDetails = {
   id: string; identifier: string; title: string; description: string; url: string;
-  repo: string | null; project: string | null;
+  repo: string | null; project: string | null; pullRequest: string | null;
 };
 
 // Linear's reply is JSON written by someone else, so it is `unknown` until a guard here reads it.
@@ -102,6 +105,7 @@ const cardQuery = `query DashboardCard($id: String!) {
     state { name }
     team { name }
     project { name labels(first: 20) { nodes { name parent { name } } } }
+    attachments(first: 100) { nodes { sourceType url metadata } }
   }
 }`;
 
@@ -157,6 +161,13 @@ export async function getCard(identifier: string, { apiKey = process.env.LINEAR_
     throw new Error(`Card ${identifier} is not Ready in Julia-next.`);
   }
   const { repo, project } = repoOf(card.project);
+  // A card runs on the one pull request Linear attaches to it. Two open pull requests leave Start
+  // nothing to choose from, so the card is refused rather than guessed between.
+  const attachments = isRecord(card.attachments) ? card.attachments : {};
+  const open = openPullRequestUrls(attachments.nodes);
+  if (open.length > 1) {
+    throw new Error(`Linear returned an unexpected card. It attaches ${open.length} open pull requests: ${open.join(', ')}.`);
+  }
   return {
     id: card.id,
     identifier: card.identifier,
@@ -165,5 +176,6 @@ export async function getCard(identifier: string, { apiKey = process.env.LINEAR_
     url: card.url,
     repo,
     project,
+    pullRequest: open[0] ?? null,
   };
 }
