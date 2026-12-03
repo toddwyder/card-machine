@@ -830,6 +830,11 @@ const tailOf = (text: string): string => {
   return trimmed.length > CHILD_TAIL ? `…${trimmed.slice(-CHILD_TAIL)}` : trimmed;
 };
 
+const lastLineOf = (text: string): string => {
+  const lines = text.trim().split('\n');
+  return (lines.at(-1) ?? '').trim();
+};
+
 /**
  * Ask the disk check for room in a child process. The sweep reads every process on the server and
  * takes minutes, so it runs where it cannot block this process's event loop: the heartbeat that
@@ -868,7 +873,8 @@ export function roomCheckInChild(
         return;
       }
       try {
-        resolve(JSON.parse(out) as ServerRoomResult);
+        // The child echoes a deletion-log line for everything it frees, so its answer is its last line.
+        resolve(JSON.parse(lastLineOf(out)) as ServerRoomResult);
       } catch {
         resolve(roomCheckFailed(`The room check printed no result: ${tailOf(out) || 'no output'}`));
       }

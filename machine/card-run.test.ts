@@ -1105,6 +1105,17 @@ test('the room check runs as its own process, leaving the run beating while the 
   assert.deepEqual(call.args.slice(1), ['--room', '--ignore-card', 'JUL-440'], 'the child sweeps for room and leaves this run out');
 });
 
+test('a room check that freed space still reads its answer, printed after what it deleted', async () => {
+  // The 3 Dec 2026 run's answer came after two reclaims, each of which echoes its deletion-log line.
+  const echoed = [
+    '{"at":"2026-12-03T07:31:40.531Z","path":"Docker build cache","sizeMb":0,"lastChanged":null,"owner":"Docker"}',
+    '{"at":"2026-12-03T07:31:40.590Z","path":"Docker dangling images","sizeMb":0,"lastChanged":null,"owner":"Docker"}',
+  ].join('\n');
+  const spawnChild = (() => fakeChild({ stdout: `${echoed}\n${JSON.stringify(roomFor(true))}\n` })) as unknown as SpawnChild;
+
+  assert.deepEqual(await makeRoom('JUL-440', undefined, spawnChild), { ok: true });
+});
+
 test('a room check whose child dies reports the cause the child printed', async () => {
   const spawnChild = (() =>
     fakeChild({ code: 1, stderr: 'Error: ssh: connect to host ovh port 22: Connection timed out\n    at connect (net.js:1:1)' })) as unknown as SpawnChild;
