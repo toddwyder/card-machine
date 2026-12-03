@@ -55,7 +55,7 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
 
   const logged = readFileSync(join(root, 'deletions.log'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   assert.deepEqual(
-    logged.map((entry: { path: string }) => entry.path).sort(),
+    logged.map((entry: { path: string }) => entry.path).filter((path: string) => !path.startsWith('process ')).sort(),
     [...leftovers].sort(),
     'each removed folder is logged with its path',
   );
@@ -63,6 +63,9 @@ test('a cleanup removes an ended run and a dead service while a waiting card kee
     logged.every((entry: { owner: string; sizeMb: number }) => typeof entry.owner === 'string' && entry.sizeMb >= 0),
     'each line records a size and what the folder belonged to',
   );
+  const loggedProcess = logged.find((entry: { owner: string }) => entry.owner === 'process');
+  assert.equal(loggedProcess?.path, `process ${dead.pid} sleep 300`, 'the killed process is logged with its pid and command');
+  assert.match(String(loggedProcess?.at), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, 'the process line carries the time it was killed');
   assert.ok(existsSync(join(card, 'repo', 'work.mjs')), 'the waiting card keeps its work');
   assert.ok(existsSync(join(card, 'notes', 'plan.md')), 'the waiting card keeps its notes');
   assert.ok(existsSync(join(root, 'cards', 'JUL-998', 'resumable.txt')), 'the other waiting card keeps its file');

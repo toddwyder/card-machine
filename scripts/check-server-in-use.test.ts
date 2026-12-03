@@ -102,7 +102,8 @@ test('fails on leftover timer/service, failed unit, process, worktree, scratch, 
     ],
     processes: [
       ...cleanSnapshot().processes,
-      { pid: 999, rssKb: 230000, cmd: 'command-code --yolo', serviceUnit: null },
+      { pid: 999, rssKb: 230000, cmd: 'node leftover-child.js', serviceUnit: 'card-run-jul-324-1.service' },
+      { pid: 998, rssKb: 50000, cmd: 'command-code --yolo', serviceUnit: null },
     ],
     worktrees: [
       ...cleanSnapshot().worktrees,
@@ -137,6 +138,9 @@ test('fails on leftover timer/service, failed unit, process, worktree, scratch, 
   const kinds = new Set(result.leftovers.map(item => item.kind));
   assert.ok(kinds.has('user-unit'));
   assert.ok(kinds.has('process'));
+  assert.ok(result.leftovers.some(item => item.pid === 999), 'a process a finished card run left behind is a leftover');
+  const unowned = result.kept.find(item => item.pid === 998);
+  assert.equal(unowned?.usedBy, 'Not started by the machine; it stops nothing it did not start');
   assert.ok(kinds.has('worktree'));
   assert.ok(kinds.has('scratch'));
   assert.ok(kinds.has('scratch-card'));
@@ -296,7 +300,7 @@ test('a dry run lists kept services and what would be deleted, without cleaning'
       ...cleanSnapshot().userUnits,
       { name: 'memory-watch.service', load: 'loaded', active: 'active', sub: 'running' },
       { name: 'julia-disk-check.service', load: 'loaded', active: 'active', sub: 'running' },
-      { name: 'julia-hours.timer', load: 'loaded', active: 'active', sub: 'waiting' },
+      { name: 'julia-hours.service', load: 'loaded', active: 'failed', sub: 'failed' },
     ],
   }));
 
@@ -308,7 +312,7 @@ test('a dry run lists kept services and what would be deleted, without cleaning'
   assert.match(report, /\[user-unit\] memory-watch\.service/);
   assert.match(report, /\[user-unit\] julia-disk-check\.service/);
   assert.match(report, /Would delete:/);
-  assert.match(report, /\[user-unit\] julia-hours\.timer: 0 MB disk/);
+  assert.match(report, /\[user-unit\] julia-hours\.service: 0 MB disk/);
   assert.match(report, /\[reclaim\] Docker build cache: 6000 MB/);
   assert.match(report, /Free now: 5\.00 GB/);
   assert.match(report, /Projected free after this cleanup: 11\.00 GB/);
@@ -540,11 +544,11 @@ test('the same folders are leftovers again once no card runs', () => {
   assert.ok(result.leftovers.some(item => item.name === '/home/ubuntu/dist'));
 });
 
-test('a leftover unit found outside the home config folder is removed where it actually lives', () => {
+test('a failed unit found outside the home config folder is removed where it actually lives', () => {
   const result = evaluateServerState(cleanSnapshot({
     userUnits: [
       ...cleanSnapshot().userUnits,
-      { name: 'jul-old-job.service', load: 'loaded', active: 'active', sub: 'running' },
+      { name: 'jul-old-job.service', load: 'loaded', active: 'failed', sub: 'failed' },
     ],
     unitFiles: {
       'jul-old-job.service': {
@@ -601,7 +605,7 @@ test('a drop-in that points at the old setup makes its unit a leftover, and the 
   assert.ok(script.includes(`rm -f '${join(USER_UNIT_DIR, 'julia-old-address.service')}'`), script);
 });
 
-test('a unit a running card started is kept, and stopped once no card runs', () => {
+test('a unit a running card started stays while systemd runs it, and the run state it left goes', () => {
   const snapshot = {
     userUnits: [
       ...cleanSnapshot().userUnits,
@@ -619,7 +623,10 @@ test('a unit a running card started is kept, and stopped once no card runs', () 
   assert.ok(running.kept.some(item => item.name.endsWith('/run-123')));
 
   const idle = evaluateServerState(cleanSnapshot(snapshot));
-  assert.ok(idle.leftovers.some(item => item.name === 'julia-card-service.service'));
+  // The unit still runs, so it is in use whatever the card list says; stopping it would cut a live
+  // service short. Its card's build output has nothing running it, so that goes.
+  assert.equal(idle.leftovers.some(item => item.name === 'julia-card-service.service'), false);
+  assert.equal(idle.kept.find(item => item.name === 'julia-card-service.service')?.usedBy, 'Running now; systemd reports it running');
   assert.ok(idle.leftovers.some(item => item.name.endsWith('/run-123')));
 });
 
@@ -859,6 +866,146 @@ test('a scratch folder touched in the last day is in use; the same folder untouc
 
   const unreadable = evaluateServerState(cleanSnapshot({ scratchEntries: [{ ...entry(now - 3 * 24 * 60 * 60 * 1000), lastChangedMs: null, processUses: null }] }), { now });
   assert.equal(unreadable.leftovers.length, 0, 'a folder that cannot be inspected is kept');
+});
+
+const RUNNER_UNIT = 'actions.runner.toddwyder-card-machine.card-machine-vps.service';
+
+const unitIn = (name: string, active: string | boolean, sub = 'running') => ({ name, load: 'loaded', active, sub });
+
+const processIn = (serviceUnit: string | null, pid: number, cmd: string, rssKb = 50000) =>
+  ({ pid, rssKb, cmd, serviceUnit });
+
+// The snapshot taken on 3 Dec 2026, when the GitHub Actions runner was killed three times: systemd
+// reports its unit running, and both of its processes carry that unit.
+function runnerSnapshot() {
+  return cleanSnapshot({
+    systemUnits: [...cleanSnapshot().systemUnits, unitIn(RUNNER_UNIT, 'active')],
+    processes: [
+      ...cleanSnapshot().processes,
+      processIn(RUNNER_UNIT, 628705, '/bin/bash /opt/card-machine/actions-runner/runsvc.sh', 4000),
+      processIn(RUNNER_UNIT, 628715, '/opt/card-machine/actions-runner/bin/Runner.Listener run --startuptype service', 90000),
+    ],
+  });
+}
+
+test('a user unit the machine did not create is never stopped, and the reason says why', () => {
+  const unit = 'someone-elses-agent.service';
+  const result = evaluateServerState(cleanSnapshot({
+    userUnits: [...cleanSnapshot().userUnits, unitIn(unit, 'active')],
+  }));
+
+  assert.equal(result.leftovers.some(item => item.name === unit), false);
+  assert.equal(result.kept.find(item => item.name === unit)?.usedBy, 'Not a unit this machine creates; it stops nothing it did not start');
+});
+
+test('a process inside a service systemd is running is kept, and the reason names the unit', () => {
+  const unit = 'build-agent.service';
+  const result = evaluateServerState(cleanSnapshot({
+    systemUnits: [...cleanSnapshot().systemUnits, unitIn(unit, 'active')],
+    processes: [...cleanSnapshot().processes, processIn(unit, 4100, 'node agent.js')],
+  }));
+
+  const kept = result.kept.find(item => item.pid === 4100);
+  assert.ok(kept, JSON.stringify(result.leftovers));
+  assert.equal(kept.usedBy, `Runs inside ${unit}, which systemd reports running`);
+  assert.equal(result.leftovers.some(item => item.kind === 'process'), false);
+});
+
+test('a process left by a finished card run is a leftover, whichever state its unit is in', () => {
+  for (const active of ['failed', 'inactive']) {
+    const unit = 'card-run-jul-420-1.service';
+    const result = evaluateServerState(cleanSnapshot({
+      userUnits: [...cleanSnapshot().userUnits, unitIn(unit, active, 'dead')],
+      processes: [...cleanSnapshot().processes, processIn(unit, 4200, 'node stray.js')],
+    }));
+
+    assert.ok(result.leftovers.some(item => item.pid === 4200), `a process in an ${active} card-run unit is a leftover`);
+  }
+});
+
+test('a process outside every unit, or in a unit the machine did not create, is kept with its reason', () => {
+  const unit = 'someone-else.service';
+  const result = evaluateServerState(cleanSnapshot({
+    userUnits: [...cleanSnapshot().userUnits, unitIn(unit, 'failed', 'dead')],
+    processes: [
+      ...cleanSnapshot().processes,
+      processIn(null, 4400, 'node stray.js'),
+      processIn(unit, 4500, 'node other.js'),
+    ],
+  }));
+
+  for (const pid of [4400, 4500]) {
+    assert.equal(result.leftovers.some(item => item.pid === pid), false, `pid ${pid} is not the machine's to stop`);
+    assert.equal(result.kept.find(item => item.pid === pid)?.usedBy, 'Not started by the machine; it stops nothing it did not start');
+  }
+});
+
+test('a process whose unit is still activating is kept, because systemd is starting it', () => {
+  const unit = 'starting-job.service';
+  const result = evaluateServerState(cleanSnapshot({
+    userUnits: [...cleanSnapshot().userUnits, unitIn(unit, 'activating', 'start')],
+    processes: [...cleanSnapshot().processes, processIn(unit, 4300, 'node starting.js')],
+  }));
+
+  const kept = result.kept.find(item => item.pid === 4300);
+  assert.ok(kept, JSON.stringify(result.leftovers));
+  assert.equal(kept.usedBy, `Runs inside ${unit}, which systemd reports running`);
+});
+
+test('a killed process is written to the deletion log, with its name and a time, before it is killed', () => {
+  const script = buildCleanScript({
+    sessionKnown: true,
+    activeCards: [],
+    leftovers: [{ kind: 'process', name: '999 command-code --yolo', pid: 999, rssMb: 230, reason: 'Left behind by a finished card run' }],
+  });
+
+  const killAt = script.indexOf('kill -9 999');
+  const logAt = script.lastIndexOf('python3 -c', killAt);
+  assert.ok(logAt > -1, script);
+  assert.ok(killAt > -1, script);
+  assert.ok(logAt < killAt, 'the log line is written while the process still exists');
+
+  const logged = script.slice(logAt, killAt);
+  assert.match(logged, /"at":stamp/);
+  assert.match(logged, /"owner":"process"/);
+  assert.doesNotMatch(logged, /"du","-sm"/, 'a process has no folder to measure');
+  assert.ok(logged.includes(`'process 999 command-code --yolo' '230'`), 'the log line carries the pid, the command and the memory the process held');
+});
+
+test('the GitHub Actions runner stays: systemd reports its unit running, so both of its processes are kept', () => {
+  const result = evaluateServerState(runnerSnapshot());
+
+  assert.equal(result.leftovers.length, 0, JSON.stringify(result.leftovers));
+  for (const pid of [628705, 628715]) {
+    const kept = result.kept.find(item => item.pid === pid);
+    assert.ok(kept, `pid ${pid} is kept`);
+    assert.equal(kept.usedBy, `Runs inside ${RUNNER_UNIT}, which systemd reports running`);
+  }
+  assert.equal(buildCleanScript(result), '');
+});
+
+test('a card run\'s own unit is kept while systemd reports it running, even with no card listed as active', () => {
+  const base = cleanSnapshot();
+  // The moment a reader catches a stale heartbeat: the run's record looks dead, but its unit runs.
+  const snapshot = cleanSnapshot({
+    userUnits: [
+      ...base.userUnits,
+      { name: 'card-run-jul-440-1.service', active: 'active', sub: 'running' },
+    ],
+    processes: [
+      ...base.processes,
+      { pid: 440, cmd: 'node machine/card-run.ts', serviceUnit: 'card-run-jul-440-1.service' },
+    ],
+    activeCards: [],
+  });
+
+  const result = evaluateServerState(snapshot);
+
+  const unit = result.kept.find(item => item.kind === 'user-unit' && item.name === 'card-run-jul-440-1.service');
+  assert.ok(unit, JSON.stringify(result.leftovers));
+  assert.equal(unit.usedBy, 'Running now; systemd reports it running');
+  assert.equal(result.leftovers.some(item => item.name === 'card-run-jul-440-1.service'), false);
+  assert.equal(buildCleanScript(result).includes('card-run-jul-440-1.service'), false);
 });
 
 test('a worktree touched in the last day is not removed while someone is working in it', () => {

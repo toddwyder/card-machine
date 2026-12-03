@@ -102,7 +102,8 @@ export type Evaluation = {
   summary: EvaluationSummary;
 };
 
-type UnitState = { name: string; load?: string; active?: string; sub?: string };
+// `active` is systemd's own state word, or a boolean in a snapshot recorded as a flag.
+type UnitState = { name: string; load?: string; active?: string | boolean; sub?: string };
 
 type UnitFile = {
   ExecStart?: string;
@@ -158,13 +159,28 @@ type OldSetupUnit = { path: string; scope: 'user' | 'system'; file?: string };
 
 type ProcessVerdict = { allowed: true; usedBy: string } | { allowed: false; usedBy: null };
 
-function classifyProcess(proc: ProcessEntry, activeCards: string[]): ProcessVerdict {
+// systemd's own words for a unit it is running.
+const RUNNING_UNIT_STATES = new Set(['active', 'activating']);
+
+const unitIsRunning = (unit: UnitState): boolean =>
+  unit.active === true || (typeof unit.active === 'string' && RUNNING_UNIT_STATES.has(unit.active));
+
+// Every unit systemd reports running is in use, whether or not a list names it: the machine is
+// running it now.
+const runningUnitNames = (snapshot: ServerSnapshot): Set<string> => new Set(
+  [...(snapshot.userUnits ?? []), ...(snapshot.systemUnits ?? [])].filter(unitIsRunning).map(unit => unit.name),
+);
+
+function classifyProcess(proc: ProcessEntry, activeCards: string[], runningUnits: Set<string>): ProcessVerdict {
   const cmd = proc.cmd ?? '';
   if (proc.isSelfOrAncestor) {
     return { allowed: true, usedBy: 'Current inspection/cleanup process chain' };
   }
   if (proc.serviceUnit && (IN_USE_SPEC.userUnits.has(proc.serviceUnit) || IN_USE_SPEC.systemUnits.has(proc.serviceUnit))) {
     return { allowed: true, usedBy: proc.serviceUnit };
+  }
+  if (proc.serviceUnit && runningUnits.has(proc.serviceUnit)) {
+    return { allowed: true, usedBy: `Runs inside ${proc.serviceUnit}, which systemd reports running` };
   }
   if (/^\/usr\/lib\/systemd\/systemd --user\b/.test(cmd) || /^\(sd-pam\)$/.test(cmd)) {
     return { allowed: true, usedBy: 'Ubuntu user systemd session' };
@@ -190,6 +206,12 @@ function classifyProcess(proc: ProcessEntry, activeCards: string[]): ProcessVerd
 }
 
 const OLD_SETUP_PATHS = ['/home/ubuntu/julia-dashboard', '/home/ubuntu/julia-flow-repo', '/home/ubuntu/julia-builder'];
+
+// Units this machine creates. A unit outside these names belongs to somebody else, and the cleanup
+// stops nothing it did not start.
+const MACHINE_UNIT_PREFIXES = ['card-run-', 'card-machine-', 'julia-', 'jul', 'mastra'];
+
+const machineMadeUnit = (name: string): boolean => MACHINE_UNIT_PREFIXES.some(prefix => name.startsWith(prefix));
 
 const UNITS_OWNED_ELSEWHERE = new Map([
   ['julia-update-report.service', 'Update report, owned by JUL-413'],
@@ -247,6 +269,7 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
   const kept: KeptItem[] = [];
   const leftovers: LeftoverItem[] = [];
   const fromOldSetup = oldSetupUnits(snapshot);
+  const runningUnits = runningUnitNames(snapshot);
 
   for (const [name, hit] of fromOldSetup) {
     const ownedElsewhere = UNITS_OWNED_ELSEWHERE.get(name);
@@ -286,6 +309,27 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
       continue;
     }
     const failed = unit.active === 'failed' || unit.sub === 'failed';
+    if (!machineMadeUnit(unit.name)) {
+      kept.push({
+        kind: 'user-unit',
+        name: unit.name,
+        rssMb: 0,
+        diskMb: 0,
+        usedBy: 'Not a unit this machine creates; it stops nothing it did not start',
+      });
+      continue;
+    }
+    if (unitIsRunning(unit)) {
+      // A unit systemd reports running is in use now, so stopping it would cut a live run short.
+      kept.push({
+        kind: 'user-unit',
+        name: unit.name,
+        rssMb: 0,
+        diskMb: 0,
+        usedBy: 'Running now; systemd reports it running',
+      });
+      continue;
+    }
     const suspect = failed || unit.active === 'active' || unit.sub === 'running' || unit.sub === 'waiting'
       || unit.name.startsWith('julia-') || unit.name.startsWith('jul');
     if (!suspect) continue;
@@ -319,7 +363,7 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
     const allowedReason = IN_USE_SPEC.systemUnits.get(unit.name);
     if (allowedReason) {
       kept.push({ kind: 'system-unit', name: unit.name, rssMb: 0, diskMb: 0, usedBy: allowedReason });
-    } else if (unit.name.startsWith('julia-') || unit.name.startsWith('jul') || unit.name.includes('mastra')) {
+    } else if (machineMadeUnit(unit.name)) {
       // A system service the machine itself needs is never ours to stop, whatever its state.
       if (activeCards.length > 0) {
         kept.push({
@@ -344,7 +388,7 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
 
   for (const proc of snapshot.processes ?? []) {
     const rssMb = Math.round(((proc.rssKb ?? 0) / 1024) * 10) / 10;
-    const verdict = classifyProcess(proc, activeCards);
+    const verdict = classifyProcess(proc, activeCards, runningUnits);
     if (verdict.allowed) {
       kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: verdict.usedBy });
     } else if (!sessionKnown) {
@@ -352,8 +396,12 @@ export function evaluateServerState(snapshot: ServerSnapshot, { now = Date.now()
     } else if (activeCards.length > 0) {
       // A card's commands run in transient scopes that carry no card name, so none of them is a leftover while a card runs.
       kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: `A card is running (${activeCards.join(', ')}); its commands are not leftovers` });
+    } else if (proc.serviceUnit?.startsWith('card-run-')) {
+      // The one process the machine can prove it started: a child of a card run's own unit.
+      leftovers.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, reason: 'Left behind by a finished card run' });
     } else {
-      leftovers.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, reason: 'Orphaned or non-service process' });
+      // Anything else may be a person's build or a service nobody listed. It is not ours to stop.
+      kept.push({ kind: 'process', name: `${proc.pid} ${proc.cmd}`, pid: proc.pid, rssMb, diskMb: 0, usedBy: 'Not started by the machine; it stops nothing it did not start' });
     }
   }
 

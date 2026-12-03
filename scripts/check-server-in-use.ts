@@ -427,6 +427,33 @@ const LOG_DELETION_SCRIPT = [
 const logDeletionCommand = (path: string, owner: string, logPath?: string): string =>
   `python3 -c ${shellQuote(LOG_DELETION_SCRIPT)} ${shellQuote(path)} ${shellQuote(owner)} ${shellQuote(logPath ?? '')} 2>/dev/null || true`;
 
+// A killed process is recorded in the same log, in the same one-line shape, but nothing about it can
+// be measured with du or a folder walk: its size is the memory it held, and it has no last-change
+// time. The line is written before the kill, while the process still exists to be named.
+const LOG_PROCESS_DELETION_SCRIPT = [
+  'import json,os,sys,time',
+  'p,m=sys.argv[1],int(float(sys.argv[2] or 0))',
+  'log=sys.argv[3] if len(sys.argv)>3 and sys.argv[3] else os.path.expanduser("~/.local/state/julia-disk-check/deletions.log")',
+  'os.makedirs(os.path.dirname(log),exist_ok=True)',
+  'stamp=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())',
+  'line=json.dumps({"at":stamp,"path":p,"sizeMb":m,"lastChanged":None,"owner":"process"})',
+  'open(log,"a").write(line+"\\n")',
+  'kept=open(log).read().splitlines()[-2000:]',
+  'open(log,"w").write("\\n".join(kept)+"\\n")',
+  'print(line)',
+].join('\n');
+
+const logProcessCommand = (pid: number, cmd: string, rssMb: number | undefined, logPath?: string): string =>
+  `python3 -c ${shellQuote(LOG_PROCESS_DELETION_SCRIPT)} ${shellQuote(`process ${pid} ${cmd}`)} ${shellQuote(String(rssMb ?? 0))} ${shellQuote(logPath ?? '')} 2>/dev/null || true`;
+
+// The leftover's name is `<pid> <command>`; the log line wants the command on its own, on one line
+// and short enough to read back.
+const processCommand = (item: CleanupLeftover, pid: number): string => {
+  const prefix = `${pid} `;
+  const name = item.name.startsWith(prefix) ? item.name.slice(prefix.length) : item.name;
+  return name.replace(/\s+/g, ' ').trim().slice(0, 160);
+};
+
 function selfAncestorPids(): Set<number> {
   const skip = new Set<number>([process.pid, process.ppid]);
   let current = process.ppid;
@@ -475,6 +502,7 @@ export function buildCleanScript(evaluation: CleanupTarget, options: { logPath?:
         if (item.pid) {
           const pid = Number(item.pid);
           if (!protectedPids.has(pid)) {
+            commands.push(logProcessCommand(pid, processCommand(item, pid), item.rssMb, options.logPath));
             commands.push(`kill -9 ${pid} 2>/dev/null || true`);
             killedPids.push(pid);
           }
