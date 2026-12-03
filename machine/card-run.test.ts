@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -16,6 +17,7 @@ import {
   harnessDocPath,
   HELPERS_FILE,
   HOME_ROOT,
+  makeRoom,
   makeWorktree,
   order,
   readCardRunSettings,
@@ -23,6 +25,7 @@ import {
   REPO_ROOT,
   runCardPipeline,
   shippingOrder,
+  type SpawnChild,
 } from './card-run.ts';
 import type { PullRequestState } from './pull-request-state.ts';
 import { foldRunView } from '../dashboard/lib/run-view.ts';
@@ -968,6 +971,42 @@ test('replayed run with distinct stage lines records every session and helper st
   }
 });
 
+test('a stage that starts from a copy with an old heartbeat writes a fresh heartbeat', async () => {
+  const { executeCardRun } = await import('./card-run.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'card-run-heartbeat-'));
+  try {
+    const written: any[] = [];
+    const run = {
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'subagent_start', toolCallId: 'helper', agentType: 'poteto-agent', task: 'work' };
+        yield { type: 'subagent_end', toolCallId: 'helper', result: 'ok', isError: false, durationMs: 10 };
+      },
+    };
+    const before = Date.now();
+    await executeCardRun({
+      run: run as any,
+      dir,
+      card: { identifier: 'JUL-440', title: 'Heartbeat from a stage copy' },
+      startedAt: 1000,
+      go: { by: 'test' },
+      worktreePath: null,
+      settings: { timeLimitMs: 60_000 },
+      initialRecord: {
+        card: 'JUL-440', title: 'Heartbeat from a stage copy', startedAt: 1000, endedAt: null,
+        status: 'running', playbook: '', go: { by: 'test' }, worktree: null, failure: null,
+        threadId: null, tokens: 0, lastActivityAt: 1000, heartbeatAt: 1000, helpers: [], sessions: [],
+      } as any,
+      writeRecordFn: async (_dir, record) => { written.push({ ...record }); },
+    });
+    assert.ok(written.length > 0, 'the stage wrote a record');
+    for (const record of written) {
+      assert.ok(record.heartbeatAt >= before, 'a written heartbeat is the moment of the write, not the stage copy');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('runCardPipeline distinguishes a failed GitHub PR lookup from Build opening no PR', async () => {
   const result = await runCardPipeline({
     card: { identifier: 'JUL-434', title: 'Lookup error test' },
@@ -1004,4 +1043,77 @@ test('runCardPipeline records testedHead from GitHub pull request state', async 
   assert.equal(result.prUrl, 'https://github.com/toddwyder/card-machine/pull/88');
   assert.equal(result.testedHead, sha);
   assert.equal(result.sessions.at(-1)?.headSha, sha);
+});
+
+type RoomStub = { ok: boolean; problems: string[]; freeBytes: number; thresholdGb: number; availableMemoryMb: number; minMemoryMb: number; reclaimedMb: number };
+const roomFor = (ok: boolean, problems: string[] = []): RoomStub => ({ ok, problems, freeBytes: 0, thresholdGb: 10, availableMemoryMb: 4096, minMemoryMb: 1024, reclaimedMb: 0 });
+
+test('a run with no room on the server stops on that failure, before any checkout is made', async () => {
+  const asked: { ignoreCards: string[] }[] = [];
+  const room = await makeRoom('JUL-440', async options => {
+    asked.push(options);
+    return roomFor(false, [
+      'Disk: 97% used, 0.4 GB available on / (threshold: 10 GB, target 20 GB).',
+      'Memory: 300 MB available (threshold: 1024 MB).',
+    ]);
+  });
+
+  assert.deepEqual(asked, [{ ignoreCards: ['JUL-440'] }], 'the run leaves its own card out of the cards in the way, because it is not a leftover');
+  assert.deepEqual(room, {
+    ok: false,
+    failure: {
+      check: 'Room on the server to run a card',
+      detail: 'Disk: 97% used, 0.4 GB available on / (threshold: 10 GB, target 20 GB). Memory: 300 MB available (threshold: 1024 MB).',
+    },
+  });
+});
+
+test('a run with room on the server carries on to its work', async () => {
+  assert.deepEqual(await makeRoom('JUL-440', async () => roomFor(true)), { ok: true });
+});
+
+// A stand-in for the disk-check child: it answers the way a process answers, one event at a time,
+// so the test can prove the room check asked another process rather than calling the sweep itself.
+function fakeChild({ code = 0, stdout = '', stderr = '', error }: { code?: number | null; stdout?: string; stderr?: string; error?: Error }) {
+  const stream = () => Object.assign(new EventEmitter(), { setEncoding: () => {} });
+  const child = Object.assign(new EventEmitter(), { stdout: stream(), stderr: stream() });
+  queueMicrotask(() => {
+    if (error) {
+      child.emit('error', error);
+      return;
+    }
+    if (stdout) child.stdout.emit('data', stdout);
+    if (stderr) child.stderr.emit('data', stderr);
+    child.emit('close', code);
+  });
+  return child;
+}
+
+test('the room check runs as its own process, leaving the run beating while the sweep works', async () => {
+  const spawned: { command: string; args: string[] }[] = [];
+  const spawnChild = ((command: string, args: string[]) => {
+    spawned.push({ command, args });
+    return fakeChild({ stdout: JSON.stringify(roomFor(true)) });
+  }) as unknown as SpawnChild;
+
+  assert.deepEqual(await makeRoom('JUL-440', undefined, spawnChild), { ok: true });
+  assert.equal(spawned.length, 1, 'the sweep ran in a child, not inside the run');
+  const [call] = spawned;
+  assert.ok(call, 'the child was started');
+  assert.equal(call.command, process.execPath);
+  assert.equal(call.args[0].endsWith(join('scripts', 'disk-check.ts')), true, 'the child is the disk check');
+  assert.deepEqual(call.args.slice(1), ['--room', '--ignore-card', 'JUL-440'], 'the child sweeps for room and leaves this run out');
+});
+
+test('a room check whose child dies reports the cause the child printed', async () => {
+  const spawnChild = (() =>
+    fakeChild({ code: 1, stderr: 'Error: ssh: connect to host ovh port 22: Connection timed out\n    at connect (net.js:1:1)' })) as unknown as SpawnChild;
+
+  const room = await makeRoom('JUL-440', undefined, spawnChild);
+
+  assert.equal(room.ok, false);
+  assert.equal(room.failure.check, 'Room on the server to run a card');
+  const detail = room.failure.detail ?? '';
+  assert.match(detail, /exited 1/);
+  assert.match(detail, /connect to host ovh port 22: Connection timed out/, "the failure carries the child's own error");
 });

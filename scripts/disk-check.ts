@@ -40,6 +40,9 @@ type ResourceCheckResult = {
 
 type ResourceCheckOptions = {
   env?: NodeJS.ProcessEnv;
+  // Cards to leave out of the active cards the check evaluates: the run making room for itself is
+  // not a leftover, and it must not count as the card whose work blocks its own reclaim.
+  ignoreCards?: string[];
   collect?: () => ServerSnapshot;
   clean?: (evaluation: Evaluation) => unknown;
   reclaim?: (options: { targetGb: number; statfs: () => Statfs }) => ReclaimResult;
@@ -91,6 +94,7 @@ function largestFolders(): Folder[] {
 
 export async function runDailyResourceCheck({
   env = process.env,
+  ignoreCards = [],
   collect = () => collectSnapshot({ local: true }),
   clean = evaluation => cleanLeftovers(evaluation, { local: true }),
   // Every path reclaim removes is written to the deletion log before it goes.
@@ -118,9 +122,13 @@ export async function runDailyResourceCheck({
   }
 
   // A failed measurement is a problem to report, not a reason to end the run without an alert.
+  // The ignored cards are dropped here, the one place the check collects, so its first read, its
+  // re-read and its read after cleanup all see the same list.
   const safeCollect = (): ServerSnapshot => {
     try {
-      return collect();
+      const snapshot = collect();
+      const activeCards = (snapshot.activeCards ?? []).filter(card => !ignoreCards.includes(card));
+      return { ...snapshot, activeCards };
     } catch (error) {
       const detail = (error as { message?: string }).message ?? error;
       return {
@@ -305,14 +313,33 @@ export async function cleanWholeServer(options: Omit<ResourceCheckOptions, 'send
   return ensureServerRoom(options);
 }
 
+// The cards a caller asks the sweep to leave out of the cards it sees, one `--ignore-card` each. A
+// card run passes its own identifier, because the run making room for itself is not a leftover.
+export function ignoreCardsFrom(argv: string[]): string[] {
+  const cards: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const next = argv[i + 1];
+    if (argv[i] === '--ignore-card' && next) {
+      cards.push(next);
+      i += 1;
+    }
+  }
+  return cards;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const ignoreCards = ignoreCardsFrom(process.argv.slice(2));
   if (process.argv.includes('--dry-run')) {
     const planned = dryRunResourceCheck();
     console.log(`Deletion log: ${planned.logPath}`);
     if (planned.lines.length === 0) console.log('Nothing would be deleted.');
     for (const line of planned.lines) console.log(line);
+  } else if (process.argv.includes('--room')) {
+    // One line of JSON, so a caller in another process reads the result rather than parsing prose.
+    // The exit code stays 0 whenever there is a result to report: the answer is in the JSON.
+    console.log(JSON.stringify(await ensureServerRoom({ ignoreCards })));
   } else {
-    const result = await runDailyResourceCheck();
+    const result = await runDailyResourceCheck({ ignoreCards });
     console.log(JSON.stringify(result));
   }
 }
