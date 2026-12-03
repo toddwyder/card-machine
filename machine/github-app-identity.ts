@@ -57,6 +57,7 @@ export type VerdictArtifact = {
 
 export type PostVerdictInput = {
   repo: string;
+  card: string;
   headSha: string;
   verdict: VerdictValue;
   summary: string;
@@ -178,6 +179,8 @@ export function buildVerdictCheckPayload(input: PostVerdictInput): {
   if (input.verdict !== 'PASS' && input.verdict !== 'PASS+NOTES' && input.verdict !== 'FAIL') {
     throw new Error(`Invalid verdict: ${String(input.verdict)}`);
   }
+  const card = input.card?.trim();
+  if (!card) throw new Error('Verdict card must name the card the verifier judged against.');
   const summary = input.summary.trim();
   if (!summary) throw new Error('Verdict summary must not be empty.');
   if (!Array.isArray(input.artifacts) || input.artifacts.length === 0) {
@@ -193,12 +196,13 @@ export function buildVerdictCheckPayload(input: PostVerdictInput): {
     normalizedArtifacts.push({ feature, artifact });
   }
   const conclusion: VerdictConclusion = input.verdict === 'FAIL' ? 'failure' : 'success';
+  const cardLine = `Card: ${card}`;
   const artifactSection = [
     '## Artifacts',
     ...normalizedArtifacts.map(a => `- **${a.feature}**: ${a.artifact}`),
   ].join('\n');
   const details = input.details?.trim();
-  const text = details ? `${artifactSection}\n\n${details}` : artifactSection;
+  const text = details ? `${cardLine}\n\n${artifactSection}\n\n${details}` : `${cardLine}\n\n${artifactSection}`;
   return {
     repo,
     body: {
@@ -303,6 +307,7 @@ export function createVerifierVerdictTool(credentials: AppCredentials) {
       type: 'object',
       properties: {
         repo: { type: 'string', description: 'Repository in owner/name form, e.g. toddwyder/card-machine' },
+        card: { type: 'string', description: 'The Linear card identifier the verifier judged against, e.g. JUL-441' },
         headSha: { type: 'string', description: '40-character commit SHA of the pull request head being verified' },
         verdict: { type: 'string', enum: ['PASS', 'PASS+NOTES', 'FAIL'] },
         summary: { type: 'string', description: 'Concise verdict summary with the key proof results' },
@@ -321,7 +326,7 @@ export function createVerifierVerdictTool(credentials: AppCredentials) {
         },
         details: { type: 'string', description: 'Optional detailed verification notes or failure findings' },
       },
-      required: ['repo', 'headSha', 'verdict', 'summary', 'artifacts'],
+      required: ['repo', 'card', 'headSha', 'verdict', 'summary', 'artifacts'],
     }),
     execute: async (input) => postVerdictCheckRun({ credentials, input }),
   });

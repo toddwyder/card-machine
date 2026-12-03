@@ -25,6 +25,7 @@ import {
   REPO_ROOT,
   runCardPipeline,
   shippingOrder,
+  VERIFIER_SUBAGENT_ID,
   type SpawnChild,
 } from './card-run.ts';
 import type { PullRequestState } from './pull-request-state.ts';
@@ -863,6 +864,47 @@ test('shippingOrder instructs the verifier to post card-verifier/verdict with po
   assert.ok(prompt.includes('git diff --name-only origin/main...HEAD'));
   assert.ok(prompt.includes('verify skill feature map'));
   assert.ok(prompt.includes('refuses a verdict without artifacts'));
+});
+
+test('shippingOrder carries the card body and tells Shipping to hand the card itself to the verifier', () => {
+  const description = 'Goal: every verdict names the card it judged. Constraint: do not merge on FAIL.';
+  const prompt = shippingOrder({
+    card: { identifier: 'JUL-441', title: 'Shipping judges the pull request against its card', description },
+    prUrl: 'https://github.com/toddwyder/card-machine/pull/99',
+    verifierModel: 'test/model',
+  });
+  assert.ok(
+    prompt.includes(description),
+    'without the body Shipping reads a title and nothing else, so the verdict judges the pull request against no goal or constraint',
+  );
+  assert.ok(
+    prompt.includes('Hand the verifier the card itself'),
+    'the verifier has to receive the card, not the pull request description that Build wrote over it',
+  );
+  assert.ok(prompt.includes("the card's goal and constraints"));
+});
+
+test('cardSubagents gives poteto-agent the helper model and shipping-verifier its own verifier model', () => {
+  const home = mkdtempSync(join(tmpdir(), 'card-subagents-models-'));
+  try {
+    mkdirSync(join(home, '.agents', 'agents'), { recursive: true });
+    writeFileSync(join(home, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: test\n---\nBody\n');
+    const agents = cardSubagents(home, {
+      helperModel: 'prov/helper-model',
+      verifierCredentials: { appId: 6003704, privateKeyPem: 'pem' },
+      verifierModel: 'prov/verifier-model',
+    });
+    const poteto = agents.find(agent => agent.id === 'poteto-agent');
+    const verifier = agents.find(agent => agent.id === VERIFIER_SUBAGENT_ID);
+    assert.equal(
+      poteto?.defaultModelId,
+      'prov/helper-model',
+      'each definition carries its own model, because a global override returns first and the verifier would run on the builder model',
+    );
+    assert.equal(verifier?.defaultModelId, 'prov/verifier-model');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('replayed run with distinct stage lines records every session and helper start with its model from pstack-models.md', async () => {
