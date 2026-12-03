@@ -106,11 +106,12 @@ type RunRecord = {
   sessions?: StageSessionRecord[];
   lastReply?: string;
 };
-type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; model?: string; subagentModel?: string; repo?: string; dir: string; homeRoot?: string; githubToken?: string; ghConfigDir?: string };
+type SessionOptions = { settingsPath: string; subagents: AgentControllerSubagent[]; repo?: string; dir: string; homeRoot?: string; githubToken?: string; ghConfigDir?: string };
 
 // A partial settings file is merged over the stock defaults. It carries only what the session
 // needs to behave: the built-in helpers, and a trace for each model call. The model every helper
-// call runs on is set on the session itself, just below, so it stays one value in one place.
+// call runs on is set on the subagent definitions `cardSubagents` builds, never on the session,
+// because a session-wide value outranks them all.
 export function sessionSettings(): Record<string, unknown> {
   return {
     preferences: { subagentsEnabled: true },
@@ -195,10 +196,15 @@ export function shippingOrder({
   const kickoffLine = expectedHelperKickoffLine(homeRoot);
   return [
     `Follow ${join(homeRoot, '.agents', 'skills', 'poteto-mode', 'playbooks', 'shipping.md')} as written on ${prUrl} for ${card.identifier}: ${card.title}.`,
+    '',
+    card.description ?? '',
+    '',
     `Read ${harnessDocPath(homeRoot)} for how Cursor names in pstack playbooks map to Mastra Code on this machine.`,
     'No person is available during the run, so make choices that can be undone and say why, decide rather than ask, keep working rather than wait, and use helpers as the playbook says.',
     `On this machine pstack's helper rules override Mastra Code's built-in Subagent Rules. Start an independent verifier as a \`shipping-verifier\` through the \`subagent\` tool (only \`shipping-verifier\` holds \`post_verdict_check\`, and it runs on the shipping-verifier role model ${verifierModel}) with kickoff first line \`${kickoffLine}\`.`,
-    `Tell the verifier to read the PR diff against main (\`git diff --name-only origin/main...HEAD\`), look up every touched feature in the repository's verify skill feature map (\`.agents/skills/verify-*/features/README.md\`), exercise each touched feature itself for real (test results alone prove nothing), keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/), pass its own observed artifact (record, GitHub state, screen, or server state) for every judged feature in \`post_verdict_check\` (${VERDICT_CHECK_NAME}, which refuses a verdict without artifacts) on the PR's current head SHA, and post a short PASS, PASS+NOTES, or FAIL comment with those artifacts on the PR.`,
+    `Hand the verifier the card itself, not the pull request's description: give it the card's goal and constraints (the body above) verbatim in its kickoff, so it judges the pull request against what the card asked for.`,
+    `Tell the verifier to read the PR diff against main (\`git diff --name-only origin/main...HEAD\`), look up every touched feature in the repository's verify skill feature map (\`.agents/skills/verify-*/features/README.md\`), exercise each touched feature itself for real (test results alone prove nothing), and keep its evidence where the verify skill names (under .e2e/proof/${card.identifier}/verifier/).`,
+    `On the PR's current head SHA the verifier calls \`post_verdict_check\` (${VERDICT_CHECK_NAME}, which refuses a verdict without artifacts) with its own observed artifact (record, GitHub state, screen, or server state) for every judged feature, its required \`card\` field set to \`${card.identifier}\`, and a short PASS, PASS+NOTES, or FAIL comment carrying those artifacts on the PR.`,
     'Land ONLY a PASS or PASS+NOTES verdict, and read the PR back with `gh pr view <pr> --json state,mergedAt,baseRefName` to confirm the merge.',
     'If the verifier posts FAIL, do NOT merge; end your reply with `Verdict: FAIL` and summarize the findings from the PR.',
   ].join('\n');
@@ -509,7 +515,7 @@ function parseFrontmatter(raw: string, file: string): { meta: Map<string, string
   return { meta, body: lines.slice(closing + 1).join('\n').trim() };
 }
 
-export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSubagent {
+export function loadPotetoAgent(homeRoot: string = HOME_ROOT, model?: string): AgentControllerSubagent {
   const file = join(homeRoot, '.agents', 'agents', 'poteto-agent.md');
   const { meta, body } = parseFrontmatter(readFileSync(file, 'utf8'), file);
   const id = meta.get('name') || 'poteto-agent';
@@ -520,6 +526,7 @@ export function loadPotetoAgent(homeRoot: string = HOME_ROOT): AgentControllerSu
     description,
     instructions: body,
     maxSteps: 1000,
+    ...(model ? { defaultModelId: model } : {}),
   };
 }
 
@@ -538,11 +545,14 @@ export function loadShippingVerifierAgent(
   };
 }
 
+// Each definition carries its own model. The code-sdk's subagent-model hook returns a
+// session-wide subagentModelId before any definition's defaultModelId, so a session-wide value
+// would run Shipping's verifier on the builder's model and its own model would never apply.
 export function cardSubagents(
   homeRoot: string = HOME_ROOT,
-  { verifierCredentials, verifierModel }: { verifierCredentials?: AppCredentials; verifierModel?: string } = {},
+  { verifierCredentials, verifierModel, helperModel }: { verifierCredentials?: AppCredentials; verifierModel?: string; helperModel?: string } = {},
 ): AgentControllerSubagent[] {
-  const agents: AgentControllerSubagent[] = [loadPotetoAgent(homeRoot)];
+  const agents: AgentControllerSubagent[] = [loadPotetoAgent(homeRoot, helperModel)];
   if (verifierCredentials) {
     agents.push(loadShippingVerifierAgent(homeRoot, { verifierCredentials, verifierModel }));
   }
@@ -680,14 +690,13 @@ export function cardWorkspace({
   });
 }
 
-export function sessionConfig({ settingsPath, subagents, model, subagentModel, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT, githubToken, ghConfigDir }: SessionOptions): MastraCodeConfig {
+export function sessionConfig({ settingsPath, subagents, repo = REPO_ROOT, dir, homeRoot = HOME_ROOT, githubToken, ghConfigDir }: SessionOptions): MastraCodeConfig {
   let workspace: ReturnType<typeof cardWorkspace> | undefined;
   return {
     cwd: repo,
     homeDir: homeRoot,
     settingsPath,
     createInitialThread: true,
-    ...((subagentModel ?? model) ? { initialState: { subagentModelId: subagentModel ?? model } } : {}),
     storage: { backend: 'libsql', url: `file:${join(dir, STATE)}`, isRemote: false },
     subagents,
     disableBuiltinTools: ['ask_user', 'submit_plan'],
@@ -722,13 +731,11 @@ export async function bootSession(
   const booted = await bootLocalAgentController(sessionConfig({
     settingsPath: settings,
     dir,
-    model,
-    subagentModel,
     repo,
     homeRoot,
     githubToken,
     ghConfigDir,
-    subagents: cardSubagents(homeRoot, { verifierCredentials, verifierModel }),
+    subagents: cardSubagents(homeRoot, { verifierCredentials, verifierModel, helperModel: subagentModel ?? model }),
   }));
   return { booted, runMC, autoApprovePolicy };
 }
