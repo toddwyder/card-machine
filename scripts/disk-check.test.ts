@@ -324,7 +324,8 @@ test('the run making room for itself is left out of the cards the check sees', a
 
   assert.equal(reclaimed, true, 'a card that is making room for itself does not hold the reclaim it needs');
   assert.equal(collects.length, 2, 'the check read the server the same way both times');
-  assert.doesNotMatch(result.problems?.join('\n') ?? '', /Disk reclaim waited/);
+  const problems = result.problems ?? [];
+  assert.equal(problems.some(problem => problem.includes('Disk reclaim waited')), false, problems.join('\n'));
 });
 
 test('reclaim still waits for a card that is not the one making room', async () => {
@@ -345,7 +346,7 @@ test('reclaim still waits for a card that is not the one making room', async () 
   });
 
   assert.equal(reclaimed, false, 'another card is still using its build caches and images');
-  assert.match(result.problems.join('\n'), /a card is running \(JUL-417\)/);
+  assert.ok(result.problems.some(problem => problem.includes('a card is running (JUL-417)')), result.problems.join('\n'));
 });
 
 test('a caller that passes --ignore-card gets that card left out of the sweep', async () => {
@@ -370,5 +371,5 @@ test('a caller that passes --ignore-card gets that card left out of the sweep', 
 
   assert.equal(reclaimed, true, 'the cards the caller named do not hold the reclaim it asked for');
   assert.equal(result.ok, true);
-  assert.doesNotMatch(result.problems.join('\n'), /a card is running/);
+  assert.equal(result.problems.some(problem => problem.includes('a card is running')), false, result.problems.join('\n'));
 });

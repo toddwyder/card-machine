@@ -1125,6 +1125,6 @@ test('a room check whose child dies reports the cause the child printed', async 
   assert.equal(room.ok, false);
   assert.equal(room.failure.check, 'Room on the server to run a card');
   const detail = room.failure.detail ?? '';
-  assert.match(detail, /exited 1/);
-  assert.match(detail, /connect to host ovh port 22: Connection timed out/, "the failure carries the child's own error");
+  assert.ok(detail.includes('exited 1'), detail);
+  assert.ok(detail.includes('connect to host ovh port 22: Connection timed out'), "the failure carries the child's own error");
 });

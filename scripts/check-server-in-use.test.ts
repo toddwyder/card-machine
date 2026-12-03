@@ -312,7 +312,7 @@ test('a dry run lists kept services and what would be deleted, without cleaning'
   assert.match(report, /\[user-unit\] memory-watch\.service/);
   assert.match(report, /\[user-unit\] julia-disk-check\.service/);
   assert.match(report, /Would delete:/);
-  assert.match(report, /\[user-unit\] julia-hours\.service: 0 MB disk/);
+  assert.ok(report.includes('[user-unit] julia-hours.service: 0 MB disk'), report);
   assert.match(report, /\[reclaim\] Docker build cache: 6000 MB/);
   assert.match(report, /Free now: 5\.00 GB/);
   assert.match(report, /Projected free after this cleanup: 11\.00 GB/);
@@ -966,9 +966,9 @@ test('a killed process is written to the deletion log, with its name and a time,
   assert.ok(logAt < killAt, 'the log line is written while the process still exists');
 
   const logged = script.slice(logAt, killAt);
-  assert.match(logged, /"at":stamp/);
-  assert.match(logged, /"owner":"process"/);
-  assert.doesNotMatch(logged, /"du","-sm"/, 'a process has no folder to measure');
+  assert.ok(logged.includes('"at":stamp'), logged);
+  assert.ok(logged.includes('"owner":"process"'), logged);
+  assert.equal(logged.includes('"du","-sm"'), false, 'a process has no folder to measure');
   assert.ok(logged.includes(`'process 999 command-code --yolo' '230'`), 'the log line carries the pid, the command and the memory the process held');
 });
 

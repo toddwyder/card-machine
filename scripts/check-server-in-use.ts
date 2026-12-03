@@ -451,7 +451,14 @@ const logProcessCommand = (pid: number, cmd: string, rssMb: number | undefined, 
 const processCommand = (item: CleanupLeftover, pid: number): string => {
   const prefix = `${pid} `;
   const name = item.name.startsWith(prefix) ? item.name.slice(prefix.length) : item.name;
-  return name.replace(/\s+/g, ' ').trim().slice(0, 160);
+  return name
+    .replaceAll('\n', ' ')
+    .replaceAll('\r', ' ')
+    .replaceAll('\t', ' ')
+    .split(' ')
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 160);
 };
 
 function selfAncestorPids(): Set<number> {
