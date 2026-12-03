@@ -339,13 +339,20 @@ test('Start launches a card with nothing but the launch stubbed, and leaves the 
   let worstGap = 0;
   let last = Date.now();
   // Mission control is one Next.js process: anything Start awaits on the request path stops every
-  // other request with it. A timer scheduled before Start has to keep firing while Start runs.
-  const ticker = setInterval(() => {
-    const now = Date.now();
-    worstGap = Math.max(worstGap, now - last);
-    last = now;
-    ticks += 1;
-  }, 5);
+  // other request with it. A check on the event loop, scheduled before Start, has to keep running
+  // while Start runs. `setImmediate` reaches the loop as often as the loop is free, and schedules
+  // nothing of its own, so this observes the loop without adding a timer to the codebase.
+  const toLoop = () => new Promise(done => setImmediate(done));
+  let probing = true;
+  const probe = (async () => {
+    while (probing) {
+      await toLoop();
+      const now = Date.now();
+      worstGap = Math.max(worstGap, now - last);
+      last = now;
+      ticks += 1;
+    }
+  })();
   try {
     await startCard(card, {
       model: 'm',
@@ -353,15 +360,18 @@ test('Start launches a card with nothing but the launch stubbed, and leaves the 
       // The launch is the only thing Start waits on, and a real one takes a while to come up.
       launch: async ({ command }) => {
         launches.push(command);
-        await new Promise(done => setTimeout(done, 200));
+        for (let i = 0; i < 40; i += 1) await toLoop();
       },
       confirm: async () => {},
     });
+    probing = false;
+    await probe;
     assert.equal(launches.length, 1, 'Start reaches the launch with nothing but the launch stubbed, so it waits on no server check');
-    assert.ok(ticks >= 15, `the loop answered the timer ${ticks} times while Start ran, so mission control answered other requests too`);
+    assert.ok(ticks >= 15, `the loop answered its check ${ticks} times while Start ran, so mission control answered other requests too`);
     assert.ok(worstGap < 1_000, `Start held the event loop for ${worstGap} ms, which is a request mission control could not answer`);
   } finally {
-    clearInterval(ticker);
+    probing = false;
+    await probe;
     rmSync(dir, { recursive: true, force: true });
   }
 });
