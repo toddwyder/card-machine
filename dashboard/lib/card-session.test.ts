@@ -9,13 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import { confirmLaunched, detachedCommand, launcherEnv, readCardSession, startCard, unitIsActive, writeRecord } from './card-session.ts';
-import { sessionConfig, sessionSettings } from '../../machine/card-run.ts';
+import { cardSubagents, sessionConfig, sessionSettings } from '../../machine/card-run.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOME = mkdtempSync(join(tmpdir(), 'card-home-'));
 const SKILL = '# poteto-mode\n\nFollow the playbooks.\n';
 mkdirSync(join(HOME, '.agents', 'skills', 'poteto-mode'), { recursive: true });
 writeFileSync(join(HOME, '.agents', 'skills', 'poteto-mode', 'SKILL.md'), SKILL);
+mkdirSync(join(HOME, '.agents', 'agents'), { recursive: true });
+writeFileSync(join(HOME, '.agents', 'agents', 'poteto-agent.md'), '---\nname: poteto-agent\ndescription: Poteto delegate\n---\nFollow poteto-mode.\n');
 test.after(() => rmSync(HOME, { recursive: true, force: true }));
 
 test('the session carries pstack as standing instructions', () => {
@@ -35,11 +37,23 @@ test('the session cannot ask a question or wait on an approval', () => {
 
 test('every helper call runs on the model the run itself runs on', () => {
   const model = 'commandcode/deepseek/deepseek-v4.1-flash';
-  const config = sessionConfig({ settingsPath: '/tmp/settings.json', dir: '/tmp', subagents: [], model, homeRoot: HOME });
+  const config = sessionConfig({
+    settingsPath: '/tmp/settings.json',
+    dir: '/tmp',
+    subagents: cardSubagents(HOME, { helperModel: model }),
+    homeRoot: HOME,
+  });
+  const helper = (config.subagents ?? []).find(agent => agent.id === 'poteto-agent');
+  assert.ok(helper, 'the session boots the poteto-agent definition its helpers run as');
   assert.equal(
-    config.initialState?.subagentModelId,
+    helper?.defaultModelId,
     model,
     'without this the built-in helpers fall back to the build mode default, which is another account and another bill',
+  );
+  assert.equal(
+    config.initialState,
+    undefined,
+    'a session-wide subagentModelId outranks every definition, so Shipping\'s verifier would run on the builder model',
   );
 });
 
