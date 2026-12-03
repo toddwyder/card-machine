@@ -113,7 +113,7 @@ test('Start launches the session for the card it was given, and refuses a second
     model: 'commandcode/deepseek/deepseek-v4.1-flash',
     now: Date.now(),
     dir,
-    checkResources: async () => ({ ok: true, problems: [] }), launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
+    launch: async ({ command, args }: { command: string; args: string[] }) => { launches.push({ command, args }); },
     confirm: async () => {},
   });
 
@@ -130,7 +130,7 @@ test('Start launches the session for the card it was given, and refuses a second
   assert.equal(record.endedAt, null);
 
   await assert.rejects(
-    () => startCard(card, { model: 'm', dir, checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {}, confirm: async () => {} }),
+    () => startCard(card, { model: 'm', dir, launch: async () => {}, confirm: async () => {} }),
     (error: unknown) => (error as { status?: number }).status === 409,
     'a second press while a card is running has to be refused, or two sessions run one card',
   );
@@ -145,7 +145,6 @@ test('Start runs a card in the repo its project names, and pairs it with the mac
       { identifier: 'JUL-341', title: 'A recipes card', repo: 'julia-next', project: 'recipes' },
       {
         model: 'm', dir, now: 1000, reposRoot,
-        checkResources: async () => ({ ok: true, problems: [] }),
         launch: async launch => { launches.push(launch); },
         confirm: async () => {},
       },
@@ -172,7 +171,6 @@ test('Start refuses a card nothing routes to a repo, before it launches anything
   let launched = false;
   const options = {
     model: 'm', dir,
-    checkResources: async () => ({ ok: true, problems: [] }),
     launch: async () => { launched = true; },
     confirm: async () => {},
   };
@@ -229,7 +227,7 @@ test('Start refuses a launch target that is not there, and records why', async (
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir, machineRepo: emptyRepo, now: 1795979709665,
-      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => { launched = true; },
+      launch: async () => { launched = true; },
       confirm: async () => {},
     }),
     (error: unknown) => (error as { status?: number }).status === 500,
@@ -249,7 +247,7 @@ test('Start records why a session died as it came up', async () => {
   await assert.rejects(
     () => startCard(card, {
       model: 'm', dir,
-      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {},
+      launch: async () => {},
       confirm: async () => { throw new Error('The card session did not stay up. Error: Cannot find module'); },
     }),
     /Cannot find module/,
@@ -318,7 +316,7 @@ test('Start keeps the reason a card process wrote for itself', async () => {
   await assert.rejects(
     () => startCard({ identifier: 'JUL-426', title: 'A card', repo: 'card-machine', project: 'machine-setup' }, {
       model: 'm', dir, now: startedAt,
-      checkResources: async () => ({ ok: true, problems: [] }), launch: async () => {
+      launch: async () => {
         await writeRecord(dir, {
           card: 'JUL-426', title: 'A card', startedAt, endedAt: startedAt + 1_500, status: 'stopped',
           failure: { check: 'Open a checkout of its own off main' },
@@ -333,38 +331,47 @@ test('Start keeps the reason a card process wrote for itself', async () => {
 });
 
 
-test('Start refuses a card when free-space threshold exceeds what the server has', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'start-disk-gate-'));
-  const prev = process.env.JULIA_DISK_THRESHOLD_GB;
-  process.env.JULIA_DISK_THRESHOLD_GB = '999999';
-  let launched = false;
-  const { ensureServerRoom } = await import('../../scripts/disk-check.ts');
+test('Start launches a card with nothing but the launch stubbed, and leaves the event loop free while it does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'start-room-free-'));
+  const card = { identifier: 'JUL-440', title: 'A card', repo: 'card-machine', project: 'machine-setup' };
+  const launches: string[] = [];
+  let ticks = 0;
+  let worstGap = 0;
+  let last = Date.now();
+  // Mission control is one Next.js process: anything Start awaits on the request path stops every
+  // other request with it. A check on the event loop, scheduled before Start, has to keep running
+  // while Start runs. `setImmediate` reaches the loop as often as the loop is free, and schedules
+  // nothing of its own, so this observes the loop without adding a timer to the codebase.
+  const toLoop = () => new Promise(done => setImmediate(done));
+  let probing = true;
+  const probe = (async () => {
+    while (probing) {
+      await toLoop();
+      const now = Date.now();
+      worstGap = Math.max(worstGap, now - last);
+      last = now;
+      ticks += 1;
+    }
+  })();
   try {
-    await assert.rejects(
-      () => startCard(
-        { identifier: 'JUL-434', title: 'Disk gate test', repo: 'card-machine', project: 'machine-setup' },
-        {
-          dir,
-          model: 'commandcode/deepseek/deepseek-v4.1-flash',
-          checkResources: () => ensureServerRoom({
-            collect: () => ({ sessionKnown: true, activeCards: [], runs: [] }),
-            clean: () => {},
-            sweepWorktrees: () => ({ removed: [], failed: [] }),
-            reclaim: () => ({ freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] }),
-          }),
-          launch: async () => { launched = true; },
-          confirm: async () => {},
-        },
-      ),
-      (err: unknown) => {
-        const error = err as Error & { status?: number };
-        return error.status === 503 && error.message.toLowerCase().includes('disk');
+    await startCard(card, {
+      model: 'm',
+      dir,
+      // The launch is the only thing Start waits on, and a real one takes a while to come up.
+      launch: async ({ command }) => {
+        launches.push(command);
+        for (let i = 0; i < 40; i += 1) await toLoop();
       },
-    );
-    assert.equal(launched, false);
+      confirm: async () => {},
+    });
+    probing = false;
+    await probe;
+    assert.equal(launches.length, 1, 'Start reaches the launch with nothing but the launch stubbed, so it waits on no server check');
+    assert.ok(ticks >= 15, `the loop answered its check ${ticks} times while Start ran, so mission control answered other requests too`);
+    assert.ok(worstGap < 1_000, `Start held the event loop for ${worstGap} ms, which is a request mission control could not answer`);
   } finally {
-    if (prev === undefined) delete process.env.JULIA_DISK_THRESHOLD_GB;
-    else process.env.JULIA_DISK_THRESHOLD_GB = prev;
+    probing = false;
+    await probe;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -382,7 +389,6 @@ test('Start refuses a card when shipping-verifier line is missing from models fi
           dir,
           modelsFile,
           now: 1796166459999,
-          checkResources: async () => ({ ok: true, problems: [] }),
           launch: async () => { launched = true; },
           confirm: async () => {},
         },
@@ -415,7 +421,6 @@ test('two starts keep both run records under runs/<runId>.json with runnerCommit
         dir,
         model: 'prov/build',
         now: 1000,
-        checkResources: async () => ({ ok: true, problems: [] }),
         launch: async () => {},
         confirm: async () => {},
       },
@@ -446,7 +451,6 @@ test('two starts keep both run records under runs/<runId>.json with runnerCommit
         dir,
         model: 'prov/build',
         now: 2000,
-        checkResources: async () => ({ ok: true, problems: [] }),
         launch: async () => {},
         confirm: async () => {},
       },

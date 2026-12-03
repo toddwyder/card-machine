@@ -11,7 +11,7 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +38,7 @@ import {
 import { readPullRequestState, type PullRequestState } from './pull-request-state.ts';
 import { findCardsPullRequest } from './pull-request-lookup.ts';
 import { pstackModelsFile, readCardStageModels, readStageModel } from '../dashboard/lib/model-settings.ts';
-import { cleanWholeServer } from '../scripts/disk-check.ts';
+import { cleanWholeServer, type ServerRoomResult } from '../scripts/disk-check.ts';
 export { pstackModelsFile, readCardStageModels, readStageModel };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -805,6 +805,103 @@ export async function finalizeCardRunCleanup(clean: () => Promise<unknown> = () 
   }
 }
 
+export type RoomResult = { ok: true } | { ok: false; failure: Failure };
+
+export type SpawnChild = typeof spawn;
+export type RoomCheck = (options: { ignoreCards: string[] }, spawnChild?: SpawnChild) => Promise<ServerRoomResult>;
+
+const DISK_CHECK_PATH = join(REPO_ROOT, 'scripts/disk-check.ts');
+const CHILD_TAIL = 2000;
+
+function roomCheckFailed(detail: string): ServerRoomResult {
+  return {
+    ok: false,
+    problems: [detail],
+    freeBytes: 0,
+    thresholdGb: 0,
+    availableMemoryMb: 0,
+    minMemoryMb: 0,
+    reclaimedMb: 0,
+  };
+}
+
+const tailOf = (text: string): string => {
+  const trimmed = text.trim();
+  return trimmed.length > CHILD_TAIL ? `…${trimmed.slice(-CHILD_TAIL)}` : trimmed;
+};
+
+const lastLineOf = (text: string): string => {
+  const lines = text.trim().split('\n');
+  return (lines.at(-1) ?? '').trim();
+};
+
+/**
+ * Ask the disk check for room in a child process. The sweep reads every process on the server and
+ * takes minutes, so it runs where it cannot block this process's event loop: the heartbeat that
+ * keeps the run live for the Run view is an interval on that loop. There is no in-process fallback,
+ * because the fallback is the stall this replaced.
+ */
+export function roomCheckInChild(
+  { ignoreCards }: { ignoreCards: string[] },
+  spawnChild: SpawnChild = spawn,
+): Promise<ServerRoomResult> {
+  return new Promise(resolve => {
+    const args = [DISK_CHECK_PATH, '--room', ...ignoreCards.flatMap(card => ['--ignore-card', card])];
+    let child: ReturnType<SpawnChild>;
+    try {
+      child = spawnChild(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve(roomCheckFailed(`The room check could not start: ${(error as Error).message}`));
+      return;
+    }
+    let out = '';
+    let err = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      out += chunk;
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      err += chunk;
+    });
+    child.on('error', (error: Error) => {
+      resolve(roomCheckFailed(`The room check could not start: ${error.message}`));
+    });
+    child.on('close', (code: number | null) => {
+      if (code !== 0) {
+        resolve(roomCheckFailed(`The room check exited ${code}: ${tailOf(err) || 'no error output'}`));
+        return;
+      }
+      try {
+        // The child echoes a deletion-log line for everything it frees, so its answer is its last line.
+        resolve(JSON.parse(lastLineOf(out)) as ServerRoomResult);
+      } catch {
+        resolve(roomCheckFailed(`The room check printed no result: ${tailOf(out) || 'no output'}`));
+      }
+    });
+  });
+}
+
+/**
+ * Make room on the server before the run does any work. The card making room is left out of the
+ * cards the check sees, because it is not a leftover and its own build is not what is in the way.
+ */
+export async function makeRoom(
+  identifier: string,
+  check: RoomCheck = roomCheckInChild,
+  spawnChild: SpawnChild = spawn,
+): Promise<RoomResult> {
+  const room = await check({ ignoreCards: [identifier] }, spawnChild);
+  if (room.ok) return { ok: true };
+  return {
+    ok: false,
+    failure: {
+      check: 'Room on the server to run a card',
+      detail: room.problems.length ? room.problems.join(' ') : 'Not enough disk space or memory to run a card.',
+    },
+  };
+}
+
 export async function main() {
   const payloadPath = valueAfter('--payload');
   if (!payloadPath || !existsSync(payloadPath)) {
@@ -878,10 +975,43 @@ export async function main() {
     return;
   }
 
+  // A record still counts as a live run only while the process running it keeps saying so. The
+  // beat starts before the run makes room for itself, so the sweeping this process does is never
+  // read as a run that died.
+  let record: RunRecord = {
+    runId, runnerCommit, prUrl: null, testedHead: null,
+    card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
+    playbook: '', go: go ?? null, worktree: null, repo, failure: null,
+    threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
+  };
+  const beat = setInterval(() => {
+    record.heartbeatAt = Date.now();
+    void writeRecord(dir, record);
+  }, BEAT_MS);
+  await writeRecord(dir, record);
+
+  // Room is made here, in the run's own process, so a sweep of the whole server never stops
+  // mission control from answering. The sweep itself runs in a child, so the beat above keeps
+  // beating while it works and the Run view never reads a live run as dead.
+  const room = await makeRoom(card.identifier);
+  if (!room.ok) {
+    clearInterval(beat);
+    console.error('[card]', room.failure.detail);
+    const at = Date.now();
+    await writeRecord(dir, {
+      ...record, endedAt: at, status: 'stopped', failure: room.failure,
+      lastActivityAt: at, heartbeatAt: at,
+    });
+    await commentStop(card, room.failure);
+    process.exitCode = 1;
+    return;
+  }
+
   let worktree: { path: string; base: string };
   try {
     worktree = makeWorktree({ repo, card, startedAt });
   } catch (error) {
+    clearInterval(beat);
     console.error('[card]', (error as Error)?.message ?? error);
     const failure: Failure = { check: 'Open a checkout of its own off main' };
     await writeRecord(dir, {
@@ -894,20 +1024,7 @@ export async function main() {
     process.exitCode = 1;
     return;
   }
-
-  // A record still counts as a live run only while the process running it keeps saying so. The
-  // beat starts before the boot, because a boot can take longer than a reader is willing to wait.
-  let record: RunRecord = {
-    runId, runnerCommit, prUrl: null, testedHead: null,
-    card: card.identifier, title: card.title, startedAt, endedAt: null, status: 'running',
-    playbook: '', go: go ?? null, worktree: worktree.path, repo, failure: null,
-    threadId: null, tokens: 0, lastActivityAt: startedAt, heartbeatAt: Date.now(),
-  };
-  const beat = setInterval(() => {
-    record.heartbeatAt = Date.now();
-    void writeRecord(dir, record);
-  }, BEAT_MS);
-  await writeRecord(dir, record);
+  record.worktree = worktree.path;
 
   const settings = readCardRunSettings();
   record.sessions = [];
@@ -1124,6 +1241,11 @@ export async function executeCardRun({
   let lastWrite = 0;
   const keepCurrent = async (force = false) => {
     record.lastActivityAt = Date.now();
+    // A record written while its run is live proves the run is live, whatever heartbeat the copy
+    // this stage started from carried. Without this the beat in the card process and this writer
+    // take turns writing different heartbeats, and a reader that catches the stale one reads a
+    // running card as dead.
+    record.heartbeatAt = record.lastActivityAt;
     record.threadId = currentThreadId();
     onRecordUpdate?.(record);
     if (!force && record.lastActivityAt - lastWrite < BEAT_MS) return;

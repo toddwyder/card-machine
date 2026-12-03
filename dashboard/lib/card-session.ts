@@ -14,7 +14,6 @@ import { promisify } from 'node:util';
 import { buildLibSQLStore } from '@mastra/code-sdk/utils/storage-factory';
 
 import type { RunAction, StepReport, Task } from './run-view.ts';
-import { ensureServerRoom } from '../../scripts/disk-check.ts';
 import { readCardStageModels } from './model-settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -410,7 +409,6 @@ export type StartOptions = {
   reposRoot?: string;
   launch?: (launch: { command: string; args: string[]; cwd: string }) => Promise<void>;
   confirm?: (unit: string) => Promise<void>;
-  checkResources?: () => Promise<{ ok: boolean; problems: string[] }>;
 };
 
 // A card runs in one folder under the repos root, named by its Repo label. A label that is not a
@@ -421,7 +419,7 @@ export function cardRepoPath(label: string, root: string = REPOS_ROOT): string |
 }
 
 /** Begin one card. Rejects while a run is live, because the Run view shows one run at a time. */
-export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, machineRepo = REPO_ROOT, reposRoot = REPOS_ROOT, launch = launchDetached, confirm = confirmLaunched, checkResources = ensureServerRoom }: StartOptions = {}) {
+export async function startCard(card: StartableCard, { model, modelsFile, now = Date.now(), dir = SESSION_DIR, machineRepo = REPO_ROOT, reposRoot = REPOS_ROOT, launch = launchDetached, confirm = confirmLaunched }: StartOptions = {}) {
   if (await isRunning({ dir })) throw Object.assign(new Error('A card is already running.'), { status: 409 });
   // Which repo the card runs in is settled here, once, before anything is launched: the card's
   // project names it with the one label from the Repo group. A card nothing can route is refused
@@ -459,12 +457,6 @@ export async function startCard(card: StartableCard, { model, modelsFile, now = 
       await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
       throw Object.assign(new Error(detail), { status: 400 });
     }
-  }
-  const room = await checkResources();
-  if (!room.ok) {
-    const detail = room.problems.length ? room.problems.join(' ') : 'Not enough disk space or memory to start a card.';
-    await writeRecord(dir, { ...record, status: 'stopped', endedAt: startedAt, failure: { check: START_CHECK, detail } });
-    throw Object.assign(new Error(detail), { status: 503 });
   }
   const unit = unitName(card.identifier, startedAt);
   const command = detachedCommand({ unit, payload: payloadPath(dir), machineRepo });

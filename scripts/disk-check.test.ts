@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runDailyResourceCheck } from './disk-check.ts';
+import { ensureServerRoom, ignoreCardsFrom, runDailyResourceCheck } from './disk-check.ts';
 import { collectSnapshot } from './check-server-in-use.ts';
 import { evaluateServerState } from './server-in-use.ts';
 const CARD = 'JUL-999';
@@ -50,7 +50,7 @@ test('does not alert when cleanup recovers leftovers and disk and memory are hea
       step += 1;
       if (step === 1) {
         return cleanSnapshot({
-          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
+          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: 'card-run-jul-999-1.service' }],
         });
       }
       return cleanSnapshot();
@@ -141,7 +141,7 @@ test('a card that starts between the cleanup and the reclaim keeps the caches', 
       step += 1;
       if (step === 1) {
         return cleanSnapshot({
-          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
+          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: 'card-run-jul-999-1.service' }],
         });
       }
       return cleanSnapshot({ activeCards: ['JUL-417'] });
@@ -195,7 +195,7 @@ test('stops reclaiming when the second look cannot read the session record', asy
       step += 1;
       if (step === 1) {
         return cleanSnapshot({
-          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: null }],
+          processes: [{ pid: 999, rssKb: 4000000, cmd: 'orphan-proc', serviceUnit: 'card-run-jul-999-1.service' }],
         });
       }
       return cleanSnapshot({ sessionKnown: false, sessionError: 'the record names no card' });
@@ -298,4 +298,78 @@ test('a running Start card keeps its folders, and the card ending clears them', 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the run making room for itself is left out of the cards the check sees', async () => {
+  let reclaimed = false;
+  const collects: number[] = [];
+  const result = await runDailyResourceCheck({
+    env: {},
+    ignoreCards: ['JUL-440'],
+    collect: () => {
+      collects.push(1);
+      return cleanSnapshot({ activeCards: ['JUL-440'] });
+    },
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
+    reclaim: () => {
+      reclaimed = true;
+      return { freeBeforeBytes: 0, freeAfterBytes: 2_000_000_000, steps: [] };
+    },
+    clean: () => {},
+    statfs: () => ({ bavail: 2_000_000, bfree: 2_000_000, blocks: 40_000_000, bsize: 1000 }),
+    readMemoryMb: () => 4096,
+    readLargestFolders: () => [],
+    sendAlert: async () => ({ comment: 'unused' }),
+  });
+
+  assert.equal(reclaimed, true, 'a card that is making room for itself does not hold the reclaim it needs');
+  assert.equal(collects.length, 2, 'the check read the server the same way both times');
+  const problems = result.problems ?? [];
+  assert.equal(problems.some(problem => problem.includes('Disk reclaim waited')), false, problems.join('\n'));
+});
+
+test('reclaim still waits for a card that is not the one making room', async () => {
+  let reclaimed = false;
+  const result = await ensureServerRoom({
+    env: {},
+    ignoreCards: ['JUL-440'],
+    collect: () => cleanSnapshot({ activeCards: ['JUL-440', 'JUL-417'] }),
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
+    reclaim: () => {
+      reclaimed = true;
+      return { freeBeforeBytes: 0, freeAfterBytes: 0, steps: [] };
+    },
+    clean: () => {},
+    statfs: () => ({ bavail: 2_000_000, bfree: 2_000_000, blocks: 40_000_000, bsize: 1000 }),
+    readMemoryMb: () => 4096,
+    readLargestFolders: () => [],
+  });
+
+  assert.equal(reclaimed, false, 'another card is still using its build caches and images');
+  assert.ok(result.problems.some(problem => problem.includes('a card is running (JUL-417)')), result.problems.join('\n'));
+});
+
+test('a caller that passes --ignore-card gets that card left out of the sweep', async () => {
+  const argv = ['--room', '--ignore-card', 'JUL-440', '--ignore-card', 'JUL-417'];
+  assert.deepEqual(ignoreCardsFrom(argv), ['JUL-440', 'JUL-417'], 'each --ignore-card names one card to leave out');
+  assert.deepEqual(ignoreCardsFrom(['--room']), [], 'a caller that passes none gets the whole server');
+
+  let reclaimed = false;
+  const result = await ensureServerRoom({
+    env: {},
+    ignoreCards: ignoreCardsFrom(argv),
+    collect: () => cleanSnapshot({ activeCards: ['JUL-440', 'JUL-417'] }),
+    sweepWorktrees: () => ({ removed: [], failed: [] }),
+    reclaim: () => {
+      reclaimed = true;
+      return { freeBeforeBytes: 0, freeAfterBytes: 2_000_000_000, steps: [] };
+    },
+    clean: () => {},
+    statfs: () => ({ bavail: 20_000_000, bfree: 20_000_000, blocks: 40_000_000, bsize: 1000 }),
+    readMemoryMb: () => 4096,
+  });
+
+  assert.equal(reclaimed, true, 'the cards the caller named do not hold the reclaim it asked for');
+  assert.equal(result.ok, true);
+  assert.equal(result.problems.some(problem => problem.includes('a card is running')), false, result.problems.join('\n'));
 });
