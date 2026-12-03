@@ -67,6 +67,50 @@ test('catches swapping an existing JS timer for a different timer in the same fi
   }
 });
 
+test('passes when a PR moves an existing timer further down the same file', () => {
+  const dir = initGitRepo();
+  try {
+    const beat = 'export function beat() { return ' + 'setInterval' + '(() => {}, 1000); }\n';
+    writeFileSync(join(dir, 'legacy.ts'), `${beat}export const padding = 1;\n`.repeat(1) + 'export const tail = 0;\n');
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'legacy timer'], { stdio: 'ignore' });
+    const base = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+    const filler = Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i};\n`).join('');
+    writeFileSync(join(dir, 'legacy.ts'), `export const padding = 1;\nexport const tail = 0;\n${filler}${beat}`);
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'move the timer down'], { stdio: 'ignore' });
+
+    assert.deepEqual(checkDiffForAddedTimers(dir, base), [], 'a timer that only changed place is the timer the file already had');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('catches a timer that moved and changed while it moved', () => {
+  const dir = initGitRepo();
+  try {
+    const beat = 'export function beat() { return ' + 'setInterval' + '(() => {}, 1000); }\n';
+    writeFileSync(join(dir, 'legacy.ts'), `${beat}export const tail = 0;\n`);
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'legacy timer'], { stdio: 'ignore' });
+    const base = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+    const filler = Array.from({ length: 40 }, (_, i) => `export const line${i} = ${i};\n`).join('');
+    const slower = 'export function beat() { return ' + 'setInterval' + '(() => {}, 5000); }\n';
+    writeFileSync(join(dir, 'legacy.ts'), `export const tail = 0;\n${filler}${slower}`);
+    execFileSync('git', ['-C', dir, 'add', 'legacy.ts'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'move and slow the timer'], { stdio: 'ignore' });
+
+    const violations = checkDiffForAddedTimers(dir, base);
+    assert.equal(violations.length, 1);
+    assert.equal(violations[0].path, 'legacy.ts');
+    assert.equal(violations[0].message, NO_TIMER_MESSAGE);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('passes when a PR adds event-driven workflows and leaves an existing timer untouched', () => {
   const dir = initGitRepo();
   try {

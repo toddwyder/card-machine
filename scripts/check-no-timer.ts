@@ -159,14 +159,19 @@ function readRefFile(cwd: string, ref: string, path: string): string | null {
   }
 }
 
-// Parse `git diff -U0` hunks for one file and return the set of 1-based line numbers
-// in the new file whose trimmed text was added or changed (ignoring pure re-indentation).
+// Parse `git diff -U0` for one file and return the set of 1-based line numbers in the new file
+// whose trimmed text the change adds. A line whose text also leaves the same file, anywhere in it,
+// was moved rather than added, so it does not count: git splits a move that spans more than a few
+// unchanged lines into separate hunks, and a timer that only changes place is still the timer the
+// file already had.
 function changedNewLines(cwd: string, base: string, filePath: string, head?: string): Set<number> {
   const args = head
     ? ['diff', '-U0', base, head, '--', filePath]
     : ['diff', '-U0', base, '--', filePath];
   const diff = git(cwd, ...args);
   const changed = new Set<number>();
+  const removedCounts = new Map<string, number>();
+  const addedEntries: Array<{ lineNumber: number; trimmed: string }> = [];
   const lines = diff.replaceAll('\r', '').split('\n');
   let i = 0;
   while (i < lines.length) {
@@ -184,8 +189,6 @@ function changedNewLines(cwd: string, base: string, filePath: string, head?: str
     const rangeSpec = line.slice(plusIdx + 2, endMarker);
     const commaIdx = rangeSpec.indexOf(',');
     const startLine = Number.parseInt(commaIdx === -1 ? rangeSpec : rangeSpec.slice(0, commaIdx), 10);
-    const removedCounts = new Map<string, number>();
-    const addedEntries: Array<{ lineNumber: number; trimmed: string }> = [];
     let currentNewLine = startLine;
     i += 1;
     while (i < lines.length && !lines[i].startsWith('@@ ') && !lines[i].startsWith('diff --git ')) {
@@ -199,13 +202,13 @@ function changedNewLines(cwd: string, base: string, filePath: string, head?: str
       }
       i += 1;
     }
-    for (const entry of addedEntries) {
-      const remaining = removedCounts.get(entry.trimmed) ?? 0;
-      if (remaining > 0) {
-        removedCounts.set(entry.trimmed, remaining - 1);
-      } else {
-        changed.add(entry.lineNumber);
-      }
+  }
+  for (const entry of addedEntries) {
+    const remaining = removedCounts.get(entry.trimmed) ?? 0;
+    if (remaining > 0) {
+      removedCounts.set(entry.trimmed, remaining - 1);
+    } else {
+      changed.add(entry.lineNumber);
     }
   }
   return changed;
