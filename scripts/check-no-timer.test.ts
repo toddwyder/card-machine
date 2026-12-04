@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { findRegexNodes } from './check-no-regex.ts';
-import { checkDiffForAddedTimers, NO_TIMER_MESSAGE } from './check-no-timer.ts';
+import { APPROVED_SCHEDULES, checkDiffForAddedTimers, describeApprovedSchedules, NO_TIMER_MESSAGE } from './check-no-timer.ts';
 
 function initGitRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'check-no-timer-'));
@@ -22,6 +22,34 @@ function initGitRepo(): string {
 test('check-no-timer.ts holds no regex itself', () => {
   const selfSource = readFileSync(new URL('./check-no-timer.ts', import.meta.url), 'utf8');
   assert.deepEqual(findRegexNodes(selfSource, 'check-no-timer.ts'), []);
+});
+
+test('the approved list holds exactly the two schedules Todd approved, and names them in a refusal', () => {
+  assert.deepEqual(
+    APPROVED_SCHEDULES.map((entry) => `${entry.what}|${entry.cadence}`),
+    ["Root's hourly audit|0 * * * *", 'Weekly skills update|weekly'],
+  );
+  assert.equal(APPROVED_SCHEDULES.some((entry) => entry.path !== undefined), false, 'both approvals are armed outside a checkout');
+  assert.ok(describeApprovedSchedules().includes("Root's hourly audit"));
+  assert.ok(NO_TIMER_MESSAGE.includes('Weekly skills update'));
+});
+
+test('a schedule a checkout holds is refused even at the approved cadence', () => {
+  const dir = initGitRepo();
+  try {
+    const base = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(dir, '.github', 'workflows', 'audit.yml'), 'name: audit\non:\n  schedule:\n    - cron: "0 * * * *"\n');
+    execFileSync('git', ['-C', dir, 'add', '.'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'hourly workflow'], { stdio: 'ignore' });
+
+    const violations = checkDiffForAddedTimers(dir, base);
+    assert.equal(violations.length, 1);
+    assert.equal(violations[0].path, '.github/workflows/audit.yml');
+    assert.equal(violations[0].message, NO_TIMER_MESSAGE);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('catches a planted JS timer, a planted systemd .timer unit, and a planted workflow schedule', () => {

@@ -11,11 +11,10 @@ const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 function makeCleanTempRepo(): string {
   const root = mkdtempSync(join(tmpdir(), 'check-role-models-'));
-  mkdirSync(join(root, 'dashboard', 'lib'), { recursive: true });
   mkdirSync(join(root, 'dashboard', 'config'), { recursive: true });
   mkdirSync(join(root, 'machine'), { recursive: true });
   writeFileSync(
-    join(root, 'dashboard', 'lib', 'model-settings.ts'),
+    join(root, 'machine', 'models.ts'),
     'export function pstackModelsFile() { return process.env.PSTACK_MODELS_FILE || "pstack-models.md"; }\n',
   );
   return root;

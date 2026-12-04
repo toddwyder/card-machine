@@ -34,8 +34,13 @@ test('agent instructions use the trial rulebook and the runbook marks Factory re
   assert.doesNotMatch(trial, /scripts\/scorecard\.mjs|stop-ping/);
   assert.doesNotMatch(trial, /15 minutes with no activity|pauses on a runaway/);
   assert.doesNotMatch(trial, /one \$10 total model budget|Spending is \$0|cost readback above \$0 stops/);
-  assert.ok(trial.includes('node scripts/julia-agents.ts'));
-  assert.match(read('docs/agents/work-execution.md'), /historical evidence only/);
+  assert.ok(trial.includes('Cards are stopped for the rebuild'));
+  assert.ok(!trial.includes('julia-agents'));
+  assert.ok(!trial.includes('machine-programs'));
+  assert.ok(!trial.includes('check-agent-brief'));
+  assert.ok(trial.includes('checks/no-self-hosted-pr.ts'));
+  assert.ok(trial.includes('checks/no-sweeps.ts'));
+  assert.ok(read('docs/agents/work-execution.md').includes('historical evidence only'));
   const tracker = read('docs/agents/issue-tracker.md');
   assert.match(tracker, /New Julia and machine cards live.*Linear/i);
   assert.match(tracker, /change status to `Ready` only after Todd says `settled` and launcher admission passes/);

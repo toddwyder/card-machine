@@ -14,12 +14,97 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, card-machine]
+    env:
+      HOME: /home/ubuntu
+      PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+      NODE_ENV: production
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Move mission control onto main and restart it
+      - name: Fetch main anonymously and select the triggering commit
+        id: source
         env:
-          HOME: /home/ubuntu
-          PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
-          NODE_ENV: production
-        run: /usr/local/bin/node /home/ubuntu/card-machine/scripts/update-mission-control.ts
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          cd /home/ubuntu/card-machine
+          git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          previous=$(git rev-parse HEAD)
+          git checkout --detach "$GITHUB_SHA"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+      - name: Install the locked dependencies
+        run: |
+          set -euo pipefail
+          cd /home/ubuntu/card-machine
+          npm ci --include=dev
+          cd dashboard
+          npm ci --include=dev
+
+      - name: Build mission control
+        run: |
+          set -euo pipefail
+          cd /home/ubuntu/card-machine/dashboard
+          npm run build
+
+      - name: Install the mission control unit
+        run: |
+          set -euo pipefail
+          install -m 0644 /home/ubuntu/card-machine/scripts/server/card-machine-run-view.service "$HOME/.config/systemd/user/card-machine-run-view.service"
+          systemctl --user daemon-reload
+
+      - name: Restart mission control
+        run: systemctl --user restart card-machine-run-view.service
+
+      - name: Verify the served build and record its commit
+        env:
+          DEPLOY_HEAD: ${{ steps.source.outputs.head }}
+          DEPLOY_PREVIOUS: ${{ steps.source.outputs.previous }}
+        run: |
+          set -euo pipefail
+          cd /home/ubuntu/card-machine
+          node --input-type=module <<'NODE'
+          import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { setTimeout } from 'node:timers/promises';
+
+          const expectedHead = process.env.DEPLOY_HEAD;
+          const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          if (head !== expectedHead) throw new Error(`Checkout moved from ${expectedHead} to ${head}`);
+          const buildId = readFileSync('dashboard/.next/BUILD_ID', 'utf8').trim();
+          if (!buildId) throw new Error('The build produced no BUILD_ID');
+          let lastError;
+          for (let attempt = 0; attempt < 30; attempt += 1) {
+            try {
+              const response = await fetch('http://127.0.0.1:4314/control', {
+                headers: { RSC: '1', 'cache-control': 'no-cache' },
+                signal: AbortSignal.timeout(2000),
+              });
+              if (!response.ok || !response.headers.get('content-type')?.includes('text/x-component')) {
+                throw new Error(`Mission control returned ${response.status} without an RSC payload`);
+              }
+              const record = (await response.text()).split('\n').find(line => line.startsWith('0:{'));
+              const servedBuildId = record ? JSON.parse(record.slice(2)).b : undefined;
+              if (servedBuildId !== buildId) throw new Error(`Expected build ${buildId}; served ${servedBuildId}`);
+              const pid = execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', 'card-machine-run-view.service'], { encoding: 'utf8' }).trim();
+              if (!/^[1-9]\d*$/.test(pid)) throw new Error('Mission control has no running main process');
+              const result = {
+                commit: head, previous: process.env.DEPLOY_PREVIOUS, buildId,
+                pid: Number(pid), updatedAt: new Date().toISOString(), checkout: process.cwd(),
+              };
+              mkdirSync('.artifacts', { recursive: true });
+              writeFileSync('.artifacts/mission-control-build.json.tmp', `${JSON.stringify(result, null, 2)}\n`);
+              renameSync('.artifacts/mission-control-build.json.tmp', '.artifacts/mission-control-build.json');
+              console.log(JSON.stringify(result));
+              process.exit(0);
+            } catch (error) {
+              lastError = error;
+              await setTimeout(1000);
+            }
+          }
+          throw lastError ?? new Error('Mission control did not serve the built commit');
+          NODE

@@ -13,32 +13,30 @@ import type { IConfiguration } from 'dependency-cruiser';
 
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
-  '^dashboard/app/api/run-view/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
-  '^dashboard/app/run-view\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
-  '^machine/card-run\\.ts$',
 ];
 
-const SERVER_SERVICES_AND_TIMERS = [
-  '^scripts/julia-agents\\.ts$',
-  '^scripts/disk-check\\.ts$',
-  '^scripts/update-report\\.mjs$',
-  // `card-machine-update.timer` runs this from the checkout every five minutes.
-  '^scripts/update-mission-control\\.ts$',
+// PR 1 deletes the old stage loop. These files stay because later PRs in the rebuild
+// name them (models in PR 4, the Linear/gh lookup in PR 9, App keys in PR 7); until
+// then no live path imports them.
+const MIGRATION_FILES = [
+  '^machine/models\\.ts$',
+  '^machine/pull-request-lookup\\.ts$',
+  '^machine/github-app-identity\\.ts$',
 ];
 
 const CI = [
   '^scripts/check-skill-names\\.mjs$',
-  '^scripts/check-agent-links\\.mjs$',
-  '^scripts/check-no-adr-folder\\.mjs$',
+  '^scripts/check-agent-links\\.ts$',
   '^scripts/check-doc-models\\.mjs$',
   '^scripts/check-root-jsx-types\\.ts$',
   '^scripts/check-role-models\\.ts$',
-  '^scripts/machine-programs\\.ts$',
   '^scripts/check-no-julia-reach\\.ts$',
   '^scripts/check-branch-pr\\.mjs$',
+  '^checks/no-self-hosted-pr\\.ts$',
+  '^checks/no-sweeps\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
   '^scripts/check-no-regex\\.ts$',
@@ -50,16 +48,10 @@ const CI = [
 ];
 
 const WORK_THAT_RUNS_ON_A_CHECKOUT = [
-  // Named by path rather than imported: the test runner is handed this reporter file, and
-  // julia-agents spawns the token trade as its own command.
+  // Named by path rather than imported: the test runner is handed this reporter file.
   '^scripts/test-owners-playwright\\.ts$',
-  '^scripts/linear-token\\.mjs$',
   // The checks an operator runs on this machine, named in package.json.
-  '^scripts/check-server-in-use\\.ts$',
-  '^scripts/check-agent-brief\\.ts$',
   '^scripts/check-before-push\\.ts$',
-  '^scripts/server-migrate-jul-434\\.ts$',
-  '^dashboard/scripts/quota-live-check\\.mjs$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
@@ -73,10 +65,47 @@ const TEST_FILES = [
 
 export const liveEntries = [
   ...START_AND_MISSION_CONTROL,
-  ...SERVER_SERVICES_AND_TIMERS,
+  ...MIGRATION_FILES,
   ...CI,
   ...WORK_THAT_RUNS_ON_A_CHECKOUT,
   ...TEST_FILES,
+];
+
+// Every module PR 1 removes. An import of one of these is a caller the deletion missed,
+// so the guard fails even if the file still exists in a half-applied checkout.
+const deletedModules = [
+  'machine/card-run\\.ts',
+  'machine/pull-request-state\\.ts',
+  'dashboard/lib/card-session\\.ts',
+  'dashboard/lib/ping\\.ts',
+  'dashboard/lib/linear\\.ts',
+  'dashboard/lib/model-settings\\.ts',
+  'dashboard/lib/run-view\\.ts',
+  'dashboard/lib/run-view-server\\.ts',
+  'dashboard/app/run-view\\.tsx',
+  'dashboard/lib/model-prices\\.js',
+  'dashboard/lib/models\\.js',
+  'dashboard/scripts/quota-live-check\\.mjs',
+  'scripts/server-in-use\\.ts',
+  'scripts/check-server-in-use\\.ts',
+  'scripts/disk-check\\.ts',
+  'scripts/disk-reclaim\\.ts',
+  'scripts/stale-worktrees\\.ts',
+  'scripts/in-use\\.ts',
+  'scripts/deletion-log\\.ts',
+  'scripts/process-group\\.mjs',
+  'scripts/update-report\\.mjs',
+  'scripts/run-update-report\\.ts',
+  'scripts/check-agent-brief\\.ts',
+  'scripts/linear-cli\\.ts',
+  'scripts/linear-token\\.mjs',
+  'scripts/julia-agents\\.ts',
+  'scripts/update-mission-control\\.ts',
+  'scripts/server-migrate-jul-434\\.ts',
+  'scripts/replay-run\\.ts',
+  'scripts/machine-programs\\.ts',
+  'scripts/anthropic-releases\\.mjs',
+  'scripts/check-no-adr-folder\\.mjs',
 ];
 
 const plantedFixtures = '^machine/guards/fixtures/';
@@ -99,6 +128,16 @@ export default {
         // An entry point is the start of a live path, not a stop along one.
         pathNot: [plantedFixtures, declarations, '^node_modules/', ...liveEntries],
         reachable: false,
+      },
+    },
+    {
+      name: 'no-import-of-a-deleted-module',
+      severity: 'error',
+      comment:
+        'PR 1 removes the old machine. Nothing may import a deleted stage-loop, sweep, update-report, brief, Linear CLI, key-wrapper, deploy or guard module.',
+      from: {},
+      to: {
+        path: `^(?:${deletedModules.join('|')})$`,
       },
     },
     {

@@ -8,7 +8,40 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-export const NO_TIMER_MESSAGE = "Use an event. A timer needs Todd's OK.";
+export type ApprovedSchedule = {
+  what: string;
+  where: string;
+  cadence: string;
+  reason: string;
+  /** Checkout path whose schedules this approval covers; absent when it is armed outside every checkout. */
+  path?: string;
+};
+
+// Todd's decisions, 4 Dec (PLAN.md): Root's hourly audit and the existing weekly
+// skills update are the only approved schedules. Both are armed outside a
+// checkout, so no file a pull request adds or changes can claim either one.
+export const APPROVED_SCHEDULES: ApprovedSchedule[] = [
+  {
+    what: "Root's hourly audit",
+    where: 'Root arms it at run start, in its own Mastra store',
+    cadence: '0 * * * *',
+    reason: 'Todd, 4 Dec: Root rereads the work each hour and posts ketchup when something changed.',
+  },
+  {
+    what: 'Weekly skills update',
+    where: 'the host that updates the shared skills',
+    cadence: 'weekly',
+    reason: 'Todd, 4 Dec: the existing skills update is the only schedule on a host.',
+  },
+];
+
+export const NO_TIMER_MESSAGE = `Use an event. The only approved schedules are ${APPROVED_SCHEDULES.map((entry) => entry.what).join(
+  ' and ',
+)}; a timer needs Todd's OK.`;
+
+export function describeApprovedSchedules(): string {
+  return APPROVED_SCHEDULES.map((entry) => `${entry.what} (${entry.cadence}, ${entry.where})`).join('; ');
+}
 
 const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const TIMER_FUNCTIONS = new Set(['setInterval', 'setTimeout']);
@@ -115,6 +148,34 @@ export function findWorkflowSchedules(filePath: string, content: string): TimerF
     }
   }
   return findings;
+}
+
+function unquote(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/** The cadence a schedule finding names, or null when it names none. */
+export function scheduleCadence(content: string, finding: TimerFinding): string | null {
+  if (finding.kind === 'setInterval' || finding.kind === 'setTimeout') return null;
+  const lines = content.replaceAll('\r', '').split('\n');
+  for (let line = finding.line; line <= finding.endLine && line <= lines.length; line += 1) {
+    const trimmed = lines[line - 1].trim();
+    if (trimmed.startsWith('cron:')) return unquote(trimmed.slice('cron:'.length));
+    if (trimmed.startsWith('OnCalendar=')) return unquote(trimmed.slice('OnCalendar='.length));
+  }
+  return null;
+}
+
+/** The approval that covers this finding, or null. An approval covers one path and one cadence. */
+export function approvedScheduleFor(path: string, cadence: string | null): ApprovedSchedule | null {
+  if (cadence === null) return null;
+  return APPROVED_SCHEDULES.find((entry) => entry.path === path && entry.cadence === cadence) ?? null;
 }
 
 type DiffEntry = { status: string; oldPath: string; newPath: string };
@@ -250,6 +311,7 @@ export function checkDiffForAddedTimers(
 
     if (entry.status.startsWith('A')) {
       for (const finding of headFindings) {
+        if (approvedScheduleFor(entry.newPath, scheduleCadence(headText, finding))) continue;
         violations.push({ path: entry.newPath, line: finding.line, message: NO_TIMER_MESSAGE });
       }
       continue;
@@ -257,9 +319,9 @@ export function checkDiffForAddedTimers(
 
     const changed = changedNewLines(root, base, entry.newPath, head);
     for (const finding of headFindings) {
-      if (findingTouchesChangedLines(finding, changed)) {
-        violations.push({ path: entry.newPath, line: finding.line, message: NO_TIMER_MESSAGE });
-      }
+      if (!findingTouchesChangedLines(finding, changed)) continue;
+      if (approvedScheduleFor(entry.newPath, scheduleCadence(headText, finding))) continue;
+      violations.push({ path: entry.newPath, line: finding.line, message: NO_TIMER_MESSAGE });
     }
   }
   return violations;
@@ -274,8 +336,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     for (const v of violations) {
       console.error(`${v.path}:${v.line}: ${v.message}`);
     }
+    console.error(`Approved schedules: ${describeApprovedSchedules()}.`);
     process.exitCode = 1;
   } else {
-    console.log('no-timer check passed');
+    console.log(`no-timer check passed; approved schedules: ${describeApprovedSchedules()}.`);
   }
 }

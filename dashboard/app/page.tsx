@@ -1,10 +1,9 @@
-import { readRunViewSnapshot } from '../lib/run-view-server.ts';
-import { RunView } from './run-view.tsx';
-
-// The run moves while the page is open, so every visit is read fresh.
-export const dynamic = 'force-dynamic';
-
-export default async function Page() {
-  const snapshot = await readRunViewSnapshot();
-  return <RunView initialSnapshot={snapshot} />;
+export default function Page() {
+  return (
+    <main>
+      <h1>Mission control</h1>
+      <p role="status">Cards are stopped for the rebuild.</p>
+      <button type="button" disabled>Start</button>
+    </main>
+  );
 }

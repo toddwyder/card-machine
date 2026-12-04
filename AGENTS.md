@@ -3,8 +3,8 @@
 Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file holds what is specific to card-machine, the machine that runs cards for every project.
 
 ## Work
-- A card begins when Todd presses Start on it in mission control's Run view, and nowhere else; no script starts one. [docs/agents/machine-programs.md](docs/agents/machine-programs.md) names every program that begins a card or carries a stage.
-- A specific model lives only in the pstack models file; `node scripts/check-agent-brief.ts` flags a criterion that names one.
+- Cards are stopped for the rebuild. Start stays in mission control but says so and starts nothing until PR 9 wires it to the `cardRun` workflow; no script starts a card.
+- A specific model lives only in the pstack models file, `~/.agents/pstack-models.md`. The machine's models reader is the only code that names its lines; no guard in this repository enforces a criterion's wording.
 - `check-branch-pr` fails any branch that is pushed without a pull request. Run `npm run check:before-push` before a branch's first push. It runs every CI check this machine can run without a network account, in CI's order.
 - Card runs read shared skills, pstack included, from `/home/ubuntu/home`; this repo keeps only its own skill, `verify-card-machine`, in `.agents/skills/`, read from the checkout. Edit a skill in the folder it lives in.
 
@@ -16,25 +16,26 @@ This repository has two knowledge graphs built with [Graphify](https://docs.grap
 - Code rebuilds after each commit through the installed git hooks. Markdown changes and Mastra upgrades need the commands in [docs/agents/graphify.md](docs/agents/graphify.md).
 
 ## Server
-- Start keeps each card run's record in `.artifacts/run-view`, and the Run view reads that record; nothing else is a list of running cards.
-- Commands needing Julia keys: `node scripts/julia-agents.ts -- <command>`.
+- Mission control is served by `card-machine-run-view.service`, from `/home/ubuntu/card-machine/dashboard` on port 4314. A merge to main deploys it through `.github/workflows/deploy-mission-control.yml`, which fetches main anonymously, installs, builds, installs the unit file and restarts the unit; there is no update timer, and nobody pulls or builds by hand.
+- Nothing on the server sweeps, kills a process, stops a unit or deletes anything outside a run's own `card-<run-id>-*` units and directory. `checks/no-sweeps.ts` fails machine code or a workflow step that tries.
+- Credentials live in the owning service's systemd credentials, never in a shared wrapper or another user's environment.
 
 ## Finish
-Mastra's storage retention prunes old trace rows at the end of every card.
+A card's own cleanup session removes that run's checkouts and files; it is the only code path allowed to delete.
 
 ## Enforced rules
 
 | Rule | Enforcement |
 | --- | --- |
 | Skill names are unique across this repo's skills. | `node scripts/check-skill-names.mjs` rejects duplicate frontmatter names. |
-| Current agent-read files point only at paths that exist. | `node scripts/check-agent-links.mjs` checks the entry points and this repo's skills. |
-| The ADR folder stays retired; no document may be added to `docs/adr`. | `node scripts/check-no-adr-folder.mjs` runs in the `repository-hygiene` CI job. `scripts/check-no-adr-folder.test.mjs` plants a document in `docs/adr` and fails if the check stops catching it. |
+| Current agent-read files point only at paths that exist. | `node scripts/check-agent-links.ts` checks the entry points and this repo's skills. |
 | Agent-facing docs name kinds of model only (free or paid), never specific models. | `node scripts/check-doc-models.mjs` runs in the `repository-hygiene` CI job. `scripts/check-doc-models.test.mjs` plants a specific model name in an agent-facing doc and fails if the check stops catching it. |
+| No `pull_request` or `pull_request_target` workflow names a self-hosted runner. | `node checks/no-self-hosted-pr.ts` runs in the `repository-hygiene` CI job and in `npm run check:before-push`. `checks/no-self-hosted-pr.test.ts` plants a pull-request workflow on the self-hosted runner and fails if the check stops catching it. |
+| Machine code and workflow steps kill no process, stop no unit and delete nothing outside a run's own `card-<run-id>-*` units and directory. | `node checks/no-sweeps.ts` runs in the `web` CI job, which has the compiler it reads structure with, and in `npm run check:before-push`. `checks/no-sweeps.test.ts` plants a kill, a unit stop and a deletion, and fails if the check stops catching them. |
 | Every code file a pull request adds or changes is TypeScript. | `npm run check:language` runs in the `web` CI job and in `npm run check:before-push`. |
 | The JSX the root type check compiles has React's types in the root install. | `node scripts/check-root-jsx-types.ts` runs in the `repository-hygiene` CI job and in `npm run check:before-push`; `scripts/check-root-jsx-types.test.ts` plants a JSX file in the root program without the types and fails if the check stops catching it. |
 | Every branch except `main` has an open pull request to `main`. | `node scripts/check-branch-pr.mjs` audits GitHub branches and open pull requests in CI. |
-| The machine program list names every program that begins a card or carries a stage, and stays current. | `node scripts/machine-programs.ts --check` fails when a listed program's file changed, when a listed program is gone, or when the machine folder holds a program the list never names. CI runs it in the hygiene job, and the failure names the program and the `--write` command. |
-| Every code file is reached from a live entry point: Start, mission control, a server service or timer, or CI. | `npm run guard:reach` runs dependency-cruiser over the whole repository and names any file no live entry point reaches. `machine/guards/guard.test.ts` plants an unreached file and fails if the rule stops catching it. |
+| Every code file is reached from a live entry point: Start, mission control, a server service or timer, or CI; nothing imports a module the old machine owned. | `npm run guard:reach` runs dependency-cruiser over the whole repository and names any file no live entry point reaches, and fails any import of a deleted stage-loop, sweep, update-report, brief, Linear CLI, key-wrapper, deploy or guard module. `machine/guards/guard.test.ts` plants an unreached file and fails if the rule stops catching it. |
 | Every workflow `uses:` reference is pinned to a full commit SHA, no workflow sets a literal `node-version`. | `scripts/renovate-config.test.ts` runs with the local package tests and plants one violation per rule to prove each check catches it. |
 
 <!-- BEGIN:nextjs-agent-rules -->

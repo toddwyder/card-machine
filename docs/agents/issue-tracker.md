@@ -5,9 +5,8 @@ requirements, acceptance criteria and status. GitHub owns code, commits, pull re
 Mastra Factory and its Intake route are retired and must not be recreated or used.
 
 Use the signed-in Linear connector for card creation, description updates, comments, labels and
-status changes. Read-only or comment-only command work may use
-`node scripts/julia-agents.ts -- node scripts/linear-cli.ts`; that script does not create cards,
-edit descriptions or change status. Never expose the Linear credential outside that subprocess.
+status changes. Read-only or comment-only command work uses the Linear SDK with a short-lived token
+kept inside that process. No server-side CLI wrapper exists. Never expose the Linear credential outside that subprocess.
 
 Before creating a new card, return the detailed triage brief to Todd and wait for approval. After
 approval, create the real card before adding any dependency relationship so links use identifiers

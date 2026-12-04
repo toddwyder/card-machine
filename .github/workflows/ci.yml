@@ -52,19 +52,17 @@ jobs:
       - name: Check skill names are unique
         run: node scripts/check-skill-names.mjs
       - name: Check agent-read files point at paths that exist
-        run: node scripts/check-agent-links.mjs
-      - name: Check the ADR folder stays retired
-        run: node scripts/check-no-adr-folder.mjs
+        run: node scripts/check-agent-links.ts
       - name: Check agent-facing docs name kinds of model only
         run: node scripts/check-doc-models.mjs
       - name: Check the JSX the root type check compiles has React types
         run: node scripts/check-root-jsx-types.ts
       - name: Check every role names the required model
         run: node scripts/check-role-models.ts
-      - name: Check the machine program list is up to date
-        run: node scripts/machine-programs.ts --check
       - name: Check no reach into Julia repository outside the project setting
         run: node scripts/check-no-julia-reach.ts
+      - name: Check no pull-request workflow runs on a self-hosted runner
+        run: node checks/no-self-hosted-pr.ts
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -130,6 +128,8 @@ jobs:
         run: npm run check:types
       - name: Guard that every code file is reached from a live entry point
         run: npm run guard:reach
+      - name: Check machine code and workflows sweep nothing
+        run: npm run check:no-sweeps
 
   checks:
     needs: [changes, repository-hygiene, package-tests, web]

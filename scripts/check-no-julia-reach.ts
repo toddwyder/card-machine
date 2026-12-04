@@ -14,9 +14,6 @@ const SKIP_FILES = new Set([
   'dashboard/package-lock.json',
   'scripts/check-no-julia-reach.ts',
   'scripts/check-no-julia-reach.test.ts',
-  'scripts/server-in-use.ts',
-  'scripts/check-server-in-use.ts',
-  'scripts/check-server-in-use.test.ts',
 ]);
 
 const SKIP_PREFIXES = [

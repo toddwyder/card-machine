@@ -39,7 +39,7 @@ A run that cannot finish stops and names the check it stopped on, on the Run vie
 ## Pre-plan retired (11:17)
 - Retired as a skill: its parts are covered by `wayfinder` / `grill-with-docs` / `triage` at the Idea step, by pstack at build (`how`, `architect`, prototype, prove-it-works, formal verification), and by learning tests in CI.
 - Kept: `triage` writes cards; Start's admission check refuses a card that doesn't qualify (structure, not prose); Todd's "settled" gate.
-- Two Todd rules lose their only text home and need a pyramid home: (1) no fake outside services in tests → CI check (built in the 24 Oct clean-up); (2) acceptance criteria describe what Todd needs → triage's "behavioral, not procedural" brief rule, enforced by `scripts/check-agent-brief.ts` in the 24 Oct clean-up, rest judged at settle.
+- Two Todd rules lose their only text home and need a pyramid home: (1) no fake outside services in tests → CI check (built in the 24 Oct clean-up); (2) acceptance criteria describe what Todd needs → triage's "behavioral, not procedural" brief rule, which `scripts/check-agent-brief.ts` enforced until PR 1 removed it with the old machine; the rest is judged at settle.
 - If problems appear that pre-plan used to catch, the fix goes higher in the pyramid, not back into a procedure.
 
 ## Staging and smoke test (11:19–11:38)
