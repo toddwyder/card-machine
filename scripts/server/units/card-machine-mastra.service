@@ -14,12 +14,14 @@ Environment=NODE_ENV=production
 Environment=MASTRA_SERVER_HOST=127.0.0.1
 Environment=MASTRA_SERVER_PORT=4477
 # The only place the machine's keys exist in plaintext, and only while this unit runs.
-LoadCredentialEncrypted=github-app-key:card-machine.github-app-key
-LoadCredentialEncrypted=github-verifier-key:card-machine.github-verifier-key
-LoadCredentialEncrypted=linear-token:card-machine.linear-token
-LoadCredentialEncrypted=command-code-key:card-machine.command-code-key
+# The .cred suffix is spelled out on purpose: systemd 255 does not add it to a plain
+# filename, and a credential it cannot find is simply absent, silently.
+LoadCredentialEncrypted=github-app-key:card-machine.github-app-key.cred
+LoadCredentialEncrypted=github-verifier-key:card-machine.github-verifier-key.cred
+LoadCredentialEncrypted=linear-token:card-machine.linear-token.cred
+LoadCredentialEncrypted=command-code-key:card-machine.command-code-key.cred
 # The operator's own sessions present this one, so their settings file holds a token, not the key.
-LoadCredentialEncrypted=hand-token:card-machine.hand-token
+LoadCredentialEncrypted=hand-token:card-machine.hand-token.cred
 ExecStart=/usr/local/bin/node machine/mastra-server.ts
 Restart=always
 RestartSec=5

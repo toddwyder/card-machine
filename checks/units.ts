@@ -91,6 +91,19 @@ function checkOne(root: string, path: string): Finding[] {
   if (!memoryMax) add(`[Service] MemoryMax is missing; ${UNIT_MESSAGE}`);
   else if (memoryMax === 'infinity') add(`[Service] MemoryMax is infinity, which caps nothing; ${UNIT_MESSAGE}`);
 
+  for (const entry of entries) {
+    if (entry.section !== 'Service' || entry.key !== 'LoadCredentialEncrypted') continue;
+    const colon = entry.value.indexOf(':');
+    if (colon === -1) continue;
+    const file = entry.value.slice(colon + 1);
+    if (file.startsWith('/')) continue;
+    // systemd 255 does not append .cred to a plain filename, and a credential it cannot find is
+    // absent rather than an error, so a missing suffix turns into a service that starts without it.
+    if (!file.endsWith('.cred')) {
+      add(`[Service] LoadCredentialEncrypted reads ${file} without the .cred suffix, which systemd loads as nothing`);
+    }
+  }
+
   if (!dropIn) {
     const execStart = valueOf(entries, 'Service', 'ExecStart');
     if (!execStart) add(`[Service] ExecStart is missing; ${UNIT_MESSAGE}`);

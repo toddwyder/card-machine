@@ -119,3 +119,31 @@ test('a deleted server unit fails, and the command exits 1', t => {
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes('card-machine-mastra.service'), result.stderr);
 });
+
+test('a credential named without its .cred suffix fails, because systemd would load nothing', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.write(
+    'card-machine-mastra.service',
+    GOOD_SERVICE.replace(
+      'ExecStart=',
+      'LoadCredentialEncrypted=linear-token:card-machine.linear-token\nExecStart=',
+    ),
+  );
+  const findings = checkUnits(f.root);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.message.includes('without the .cred suffix'), findings[0]!.message);
+
+  f.write(
+    'card-machine-mastra.service',
+    GOOD_SERVICE.replace(
+      'ExecStart=',
+      'LoadCredentialEncrypted=linear-token:card-machine.linear-token.cred\nLoadCredentialEncrypted=hand-token:/etc/credstore.encrypted/card-machine.hand-token\nExecStart=',
+    ),
+  );
+  assert.deepEqual(checkUnits(f.root), []);
+});
+
+test('the checked-in units give every credential a file systemd will find', () => {
+  assert.deepEqual(checkUnits(repoRoot), []);
+});
