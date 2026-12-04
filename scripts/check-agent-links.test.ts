@@ -36,8 +36,8 @@ test('missing learning directories and removed headings fail with the source lin
   f.write('CLAUDE.md', '[Build](AGENTS.md#building-and-reviewing)\n');
   let result = f.run();
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /AGENTS\.md:2: framework\/ does not exist; fix the reference/);
-  assert.match(result.stderr, /CLAUDE\.md:1: AGENTS\.md#building-and-reviewing has no matching heading/);
+  assert.ok(result.stderr.includes('AGENTS.md:2: framework/ does not exist; fix the reference'));
+  assert.ok(result.stderr.includes('CLAUDE.md:1: AGENTS.md#building-and-reviewing has no matching heading'))
   mkdirSync(join(f.root, 'framework'));
   f.write('CLAUDE.md', '[Build](AGENTS.md#work)\n');
   result = f.run();
@@ -55,7 +55,7 @@ test('relative links, duplicate headings and source paths are checked without tr
   f.write('CODING_STANDARDS.md', '[Missing](docs/missing.md)\n');
   assert.equal(f.run().status, 1);
   rmSync(join(f.root, 'CLAUDE.md'));
-  assert.match(f.run().stderr, /CLAUDE\.md:1: missing entry point/);
+  assert.ok(f.run().stderr.includes('CLAUDE.md:1: missing entry point'))
 });
 
 test('root file references and source files beyond JavaScript must exist', t => {
@@ -63,8 +63,8 @@ test('root file references and source files beyond JavaScript must exist', t => 
   f.write('AGENTS.md', 'Domain words: [GLOSSARY.md](GLOSSARY.md).\nRun scripts/windows.ps1.\n');
   let result = f.run();
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /AGENTS\.md:1: GLOSSARY\.md does not exist/);
-  assert.match(result.stderr, /AGENTS\.md:2: scripts\/windows\.ps1 does not exist/);
+  assert.ok(result.stderr.includes('AGENTS.md:1: GLOSSARY.md does not exist'))
+  assert.ok(result.stderr.includes('AGENTS.md:2: scripts/windows.ps1 does not exist'));
   f.write('AGENTS.md', 'A specific model lives in `~/.agents/pstack-models.md`.\n');
   assert.equal(f.run().status, 0, f.run().stderr);
   mkdirSync(join(f.root, 'scripts'));
@@ -81,9 +81,9 @@ test('skill instructions cannot point agents at missing files regardless of phra
   f.write('.claude/skills/review/SKILL.md', 'Use `.claude/skills/missing/SKILL.md` and [the local guide](./references/missing.md).\n');
   const result = f.run();
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /\.agents\/skills\/recovery\/SKILL\.md:1: \.agents\/skills\/code-review\/SKILL\.md does not exist/);
-  assert.match(result.stderr, /\.claude\/skills\/review\/SKILL\.md:1: \.claude\/skills\/missing\/SKILL\.md does not exist/);
-  assert.match(result.stderr, /\.claude\/skills\/review\/SKILL\.md:1: \.\/references\/missing\.md does not exist/);
+  assert.ok(result.stderr.includes('.agents/skills/recovery/SKILL.md:1: .agents/skills/code-review/SKILL.md does not exist'));
+  assert.ok(result.stderr.includes('.claude/skills/review/SKILL.md:1: .claude/skills/missing/SKILL.md does not exist'));
+  assert.ok(result.stderr.includes('.claude/skills/review/SKILL.md:1: ./references/missing.md does not exist'));
 });
 
 test('a skill may point at a repository-root script or its own script', t => {
@@ -95,5 +95,5 @@ test('a skill may point at a repository-root script or its own script', t => {
   f.write('.claude/skills/review/SKILL.md', 'Run `node scripts/check.mjs` or `node scripts/local.mjs`.\n');
   assert.equal(f.run().status, 0);
   f.write('.claude/skills/review/SKILL.md', 'Run `node scripts/missing.mjs`.\n');
-  assert.match(f.run().stderr, /does not exist; fix the reference or restore \.claude\/skills\/review\/scripts\/missing\.mjs or scripts\/missing\.mjs/);
+  assert.ok(f.run().stderr.includes('does not exist; fix the reference or restore .claude/skills/review/scripts/missing.mjs or scripts/missing.mjs'));
 });

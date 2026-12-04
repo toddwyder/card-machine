@@ -56,14 +56,15 @@ rmSync('/home/ubuntu/card-machine/.artifacts/run-view', { recursive: true, force
 execFileSync('systemctl', ['--user', 'stop', 'card-machine-mastra.service']);
 `);
   const failures = checkNoSweeps(f.root);
-  assert.equal(failures.length, 3, failures.join('\n'));
-  assert.match(failures.join('\n'), /machine\/planted-sweep\.ts:3: code kills a process/);
-  assert.match(failures.join('\n'), /machine\/planted-sweep\.ts:4: code deletes outside/);
-  assert.match(failures.join('\n'), /machine\/planted-sweep\.ts:5: code stops a unit outside/);
+  const text = failures.join('\n');
+  assert.equal(failures.length, 3, text);
+  assert.ok(text.includes('machine/planted-sweep.ts:3: code kills a process'), text);
+  assert.ok(text.includes('machine/planted-sweep.ts:4: code deletes outside'), text);
+  assert.ok(text.includes('machine/planted-sweep.ts:5: code stops a unit outside'), text);
 
   const result = spawnSync(process.execPath, [cli, f.root], { encoding: 'utf8' });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /planted-sweep\.ts:3:/);
+  assert.ok(result.stderr.includes('planted-sweep.ts:3:'), result.stderr);
 });
 
 test('a workflow that stops the runner or sweeps a server folder fails', t => {
@@ -72,9 +73,10 @@ test('a workflow that stops the runner or sweeps a server folder fails', t => {
       - run: rm -rf /home/ubuntu/julia-scratch/old-run
 `);
   const failures = checkNoSweeps(f.root);
-  assert.equal(failures.length, 2, failures.join('\n'));
-  assert.match(failures.join('\n'), /deploy\.yml:11: code stops a unit outside/);
-  assert.match(failures.join('\n'), /deploy\.yml:12: code deletes outside/);
+  const text = failures.join('\n');
+  assert.equal(failures.length, 2, text);
+  assert.ok(text.includes('deploy.yml:11: code stops a unit outside'), text);
+  assert.ok(text.includes('deploy.yml:12: code deletes outside'), text);
 });
 
 for (const source of [

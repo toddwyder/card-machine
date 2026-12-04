@@ -14,6 +14,14 @@ const pr744 = 'https://github.com/toddwyder/recipes/pull/744';
 const pr700 = 'https://github.com/toddwyder/recipes/pull/700';
 const prBlank = 'https://github.com/toddwyder/recipes/pull/1';
 
+// Readers fail closed with a sentence naming what they could not read; the tests match that sentence.
+async function rejectsWith(run: () => Promise<unknown>, fragment: string): Promise<void> {
+  await assert.rejects(run, (error: unknown) => {
+    const message = String((error as Error)?.message ?? error);
+    return message.includes(fragment);
+  });
+}
+
 test('one open pull request attached in Linear wins over the branch lookup', async () => {
   let branchLookups = 0;
   const url = await findCardsPullRequest({
@@ -133,9 +141,9 @@ test('cardOpenPullRequests reads the card through the Linear SDK-shaped client',
 });
 
 test('cardOpenPullRequests refuses a missing key, another card, a missing list, and a second page', async () => {
-  await assert.rejects(() => cardOpenPullRequests('JUL-438', { apiKey: '' }), /Linear API key is required/);
+  await rejectsWith(() => cardOpenPullRequests('JUL-438', { apiKey: '' }), 'Linear API key is required');
 
-  await assert.rejects(
+  await rejectsWith(
     () => cardOpenPullRequests('JUL-438', {
       apiKey: 'key',
       createClient: () => ({
@@ -145,18 +153,18 @@ test('cardOpenPullRequests refuses a missing key, another card, a missing list, 
         }),
       }),
     }),
-    /Linear returned card JUL-999 when asked for JUL-438/,
+    'Linear returned card JUL-999 when asked for JUL-438',
   );
-  await assert.rejects(
+  await rejectsWith(
     () => cardOpenPullRequests('JUL-438', {
       apiKey: 'key',
       createClient: () => ({
         issue: async () => ({ identifier: 'JUL-438', attachments: async () => ({}) }),
       }),
     }),
-    /carries no attachment list/,
+    'carries no attachment list',
   );
-  await assert.rejects(
+  await rejectsWith(
     () => cardOpenPullRequests('JUL-438', {
       apiKey: 'key',
       createClient: () => ({
@@ -166,7 +174,7 @@ test('cardOpenPullRequests refuses a missing key, another card, a missing list, 
         }),
       }),
     }),
-    /has more attachments than one Linear page holds/,
+    'has more attachments than one Linear page holds',
   );
 });
 
@@ -212,27 +220,27 @@ test('findPullRequestOnBranch has no pull request for main, HEAD, no worktree, a
     );
   }
   assert.equal(await findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => '[]' }), null);
-  await assert.rejects(
+  await rejectsWith(
     () => findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => '{}' }),
-    /returned no pull request list/,
+    'returned no pull request list',
   );
-  await assert.rejects(
+  await rejectsWith(
     () => findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => 'not json' }),
-    /GitHub pull request lookup returned invalid JSON:/,
+    'GitHub pull request lookup returned invalid JSON:',
   );
 });
 
 test('findPullRequestOnBranch names the git and gh failures it cannot read past', async () => {
-  await assert.rejects(
+  await rejectsWith(
     () => findPullRequestOnBranch({
       worktreePath: '/tmp/wt',
       runGit: async () => {
         throw Object.assign(new Error('git failed'), { stderr: 'fatal: not a git repository' });
       },
     }),
-    /Could not read checkout branch for pull request lookup: fatal: not a git repository/,
+    'Could not read checkout branch for pull request lookup: fatal: not a git repository',
   );
-  await assert.rejects(
+  await rejectsWith(
     () => findPullRequestOnBranch({
       worktreePath: '/tmp/wt',
       runGit: async () => 'jul-438',
@@ -240,30 +248,30 @@ test('findPullRequestOnBranch names the git and gh failures it cannot read past'
         throw Object.assign(new Error('gh failed'), { stderr: 'gh: not logged in' });
       },
     }),
-    /GitHub pull request lookup failed: gh: not logged in/,
+    'GitHub pull request lookup failed: gh: not logged in',
   );
 });
 
 test('cardOpenPullRequests refuses unknown pagination state and propagates SDK failures', async () => {
-  await assert.rejects(() => cardOpenPullRequests('JUL-438', {
+  await rejectsWith(() => cardOpenPullRequests('JUL-438', {
     apiKey: 'key',
     createClient: () => ({ issue: async () => ({
       identifier: 'JUL-438',
       attachments: async () => ({ nodes: [], pageInfo: {} }),
     }) }),
-  }), /pagination state/);
-  await assert.rejects(() => cardOpenPullRequests('JUL-438', {
+  }), 'pagination state');
+  await rejectsWith(() => cardOpenPullRequests('JUL-438', {
     apiKey: 'key',
     createClient: () => ({ issue: async () => { throw new Error('SDK unavailable'); } }),
-  }), /SDK unavailable/);
+  }), 'SDK unavailable');
 });
 
 test('findPullRequestOnBranch refuses ambiguous and truncated branch results', async () => {
   for (const [entries, message] of [
-    [[{ url: pr744, headRefName: 'jul-438' }, { url: pr700, headRefName: 'jul-438' }], /2 open pull requests/],
-    [Array.from({ length: 100 }, () => ({ url: pr744, headRefName: 'jul-438' })), /may be truncated/],
+    [[{ url: pr744, headRefName: 'jul-438' }, { url: pr700, headRefName: 'jul-438' }], '2 open pull requests'],
+    [Array.from({ length: 100 }, () => ({ url: pr744, headRefName: 'jul-438' })), 'may be truncated'],
   ] as const) {
-    await assert.rejects(() => findPullRequestOnBranch({
+    await rejectsWith(() => findPullRequestOnBranch({
       worktreePath: '/tmp/wt',
       runGit: async () => 'jul-438',
       runGh: async () => JSON.stringify(entries),
@@ -273,21 +281,21 @@ test('findPullRequestOnBranch refuses ambiguous and truncated branch results', a
 
 test('findPullRequestOnBranch refuses malformed entries instead of treating them as absent', async () => {
   for (const entries of [[null], [{ headRefName: 'jul-438' }], [{ url: 'https://example.com/pull/1', headRefName: 'jul-438' }]]) {
-    await assert.rejects(() => findPullRequestOnBranch({
+    await rejectsWith(() => findPullRequestOnBranch({
       worktreePath: '/tmp/wt',
       runGit: async () => 'jul-438',
       runGh: async () => JSON.stringify(entries),
-    }), /invalid pull request entry/);
+    }), 'invalid pull request entry');
   }
 });
 
 test('a failed Linear lookup never falls back to a different GitHub pull request', async () => {
   let fallbackCalls = 0;
-  await assert.rejects(() => findCardsPullRequest({
+  await rejectsWith(() => findCardsPullRequest({
     identifier: 'JUL-438',
     worktreePath: '/tmp/wt',
     openPullRequests: async () => { throw new Error('Linear unavailable'); },
     findOnBranch: async () => { fallbackCalls += 1; return pr744; },
-  }), /Linear unavailable/);
+  }), 'Linear unavailable');
   assert.equal(fallbackCalls, 0);
 });

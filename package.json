@@ -8,6 +8,8 @@
     "check:before-push": "node scripts/check-before-push.ts",
     "check:types": "tsc --noEmit",
     "check:language": "node scripts/check-language-rule.ts",
+    "check:no-regex": "node scripts/check-no-regex.ts",
+    "check:no-timer": "node scripts/check-no-timer.ts",
     "test:mutation": "stryker run stryker.config.mjs",
     "check:no-self-hosted-pr": "node checks/no-self-hosted-pr.ts",
     "check:no-sweeps": "node checks/no-sweeps.ts",

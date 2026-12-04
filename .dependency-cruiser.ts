@@ -39,6 +39,8 @@ const CI = [
   '^checks/no-sweeps\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
+  '^scripts/check-no-regex\\.ts$',
+  '^scripts/check-no-timer\\.ts$',
   '^dashboard/playwright\\.config\\.ts$',
   '^e2e\\.config\\.ts$',
   // The mutation audit workflow runs Stryker with this config.
@@ -103,8 +105,6 @@ const deletedModules = [
   'scripts/replay-run\\.ts',
   'scripts/machine-programs\\.ts',
   'scripts/anthropic-releases\\.mjs',
-  'scripts/check-no-timer\\.ts',
-  'scripts/check-no-regex\\.ts',
   'scripts/check-no-adr-folder\\.mjs',
 ];
 

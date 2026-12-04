@@ -6,9 +6,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const workflow = readFileSync(new URL('../.github/workflows/deploy-mission-control.yml', import.meta.url), 'utf8');
-const verificationBlock = workflow.match(/node --input-type=module <<'NODE'\n([\s\S]*?)\n          NODE/);
-assert.ok(verificationBlock, 'the workflow must verify the served build');
-const verification = verificationBlock[1].replace(/^          /gm, '');
+const opening = "node --input-type=module <<'NODE'\n";
+const closing = '\n          NODE';
+const openingAt = workflow.indexOf(opening);
+assert.ok(openingAt >= 0, 'the workflow must verify the served build');
+const closingAt = workflow.indexOf(closing, openingAt + opening.length);
+assert.ok(closingAt >= 0, 'the verification block must end');
+const verification = workflow.slice(openingAt + opening.length, closingAt)
+  .split('\n')
+  .map(line => (line.startsWith('          ') ? line.slice(10) : line))
+  .join('\n');
 
 function fixture(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'deploy-verification-'));
@@ -53,7 +60,7 @@ test('HTTP 200 from an older build never records a successful deployment', t => 
   const f = fixture(t);
   const result = f.run({ TEST_SERVED_BUILD: 'old-build' });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Expected build new-build; served old-build/);
+  assert.ok(result.stderr.includes('Expected build new-build; served old-build'), result.stderr);
   assert.equal(existsSync(join(f.root, '.artifacts/mission-control-build.json')), false);
 });
 
@@ -61,7 +68,7 @@ test('HTTP 200 without the RSC content type is not deployment evidence', t => {
   const f = fixture(t);
   const result = f.run({ TEST_CONTENT_TYPE: 'text/html' });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /without an RSC payload/);
+  assert.ok(result.stderr.includes('without an RSC payload'), result.stderr);
   assert.equal(existsSync(join(f.root, '.artifacts/mission-control-build.json')), false);
 });
 
@@ -69,13 +76,13 @@ test('a moved checkout cannot be recorded under the triggering commit', t => {
   const f = fixture(t);
   const result = f.run({ DEPLOY_HEAD: 'a'.repeat(40) });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Checkout moved/);
+  assert.ok(result.stderr.includes('Checkout moved'), result.stderr);
   assert.equal(existsSync(join(f.root, '.artifacts/mission-control-build.json')), false);
 });
 
 test('the self-hosted deploy runs only on main and selects the triggering SHA', () => {
-  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow, /git checkout --detach "\$GITHUB_SHA"/);
-  assert.match(workflow, /git -c credential\.helper= -c http\.extraHeader= fetch/);
-  assert.doesNotMatch(workflow, /pull_request(?:_target)?\s*:/);
+  assert.ok(workflow.includes("if: github.ref == 'refs/heads/main'"), 'the deploy runs on main');
+  assert.ok(workflow.includes('git checkout --detach "$GITHUB_SHA"'), 'the deploy checks out the triggering commit');
+  assert.ok(workflow.includes('git -c credential.helper= -c http.extraHeader= fetch'), 'the deploy fetches without credentials');
+  assert.ok(!workflow.includes('pull_request'), 'the deploy never runs for a pull request');
 });

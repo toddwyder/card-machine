@@ -57,11 +57,13 @@ test('an empty or missing models file refuses with the missing role and the file
   const source = readFileSync(new URL('./models.ts', import.meta.url), 'utf8');
   assert.equal(source.includes('roles.json'), false);
   assert.equal(source.includes('lead-model'), false);
-  assert.equal(
-    /export (?:function|const|type) (?:readCardStageModels|readStartModel|CardStageModels|REQUIRED_CARD_STAGES)/.test(source),
-    false,
-    'the old stage roles belong to the deleted machine',
-  );
+  for (const retired of ['readCardStageModels', 'readStartModel', 'CardStageModels', 'REQUIRED_CARD_STAGES']) {
+    assert.equal(
+      source.includes(retired),
+      false,
+      `the old stage roles belong to the deleted machine (${retired})`,
+    );
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'pstack-models-empty-'));
   try {
