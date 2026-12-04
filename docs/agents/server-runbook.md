@@ -22,13 +22,13 @@ There is no run record and no Run view in this build. PR 9 adds the workflow and
 
 There is no separate dashboard service anymore. `julia-dashboard.service`, its update, watchdog and sweep timers, and the folder under `/home/ubuntu/julia-dashboard` are gone. Mission control is served by `card-machine-run-view.service` from this checkout (see below).
 
-A merge to main is the whole deploy. `.github/workflows/deploy-mission-control.yml` runs on the self-hosted runner, fetches main anonymously (both repositories are public), installs both lockfiles, builds `dashboard/`, and restarts `card-machine-run-view.service`. It runs only on a push to main or by hand, so no pull-request code reaches the runner that holds the machine's checkout and services. There is no update timer, no update report, and nobody pulls, builds or restarts anything by hand.
+A merge to main is the whole deploy. `.github/workflows/deploy-mission-control.yml` runs on the self-hosted runner, fetches main anonymously (both repositories are public), installs both lockfiles, builds `dashboard/`, installs `scripts/server/card-machine-run-view.service` as the user unit, and restarts it. It runs only on a push to main or by hand, so no pull-request code reaches the runner that holds the machine's checkout and services. There is no update timer, no update report, and nobody pulls, builds or restarts anything by hand.
 
 ## Merging a mission control pull request
 
 Merging is the whole step: `gh pr merge <number> --squash --match-head-commit <head>`. GitHub deletes the branch itself when the pull request lands, because `delete_branch_on_merge` is on in this repository and in `julia-next`; that is what keeps `check-branch-pr` green on main.
 
-The merge starts `.github/workflows/deploy-mission-control.yml`. The workflow moves `/home/ubuntu/card-machine` onto the merged commit, installs each tree from its lockfile, builds `dashboard/`, restarts `card-machine-run-view.service`, and calls the deploy failed unless `http://127.0.0.1:4314/control` answers within 30 seconds. It never stops or restarts the GitHub Actions runner, and it touches no other service and deletes nothing. If the build fails, the last good page keeps serving until a later merge fixes main; the failed run names its own step in the Actions log.
+The merge starts `.github/workflows/deploy-mission-control.yml`. The workflow moves `/home/ubuntu/card-machine` onto the merged commit, installs each tree from its lockfile, builds `dashboard/`, installs the unit file, restarts `card-machine-run-view.service`, and calls the deploy failed unless `http://127.0.0.1:4314/control` answers within 30 seconds. It never stops or restarts the GitHub Actions runner, and it touches no other service and deletes nothing. If the build fails, the last good page keeps serving until a later merge fixes main; the failed run names its own step in the Actions log.
 
 Mission control is served from this checkout, `/home/ubuntu/card-machine`, and from nowhere else.
 
@@ -46,7 +46,7 @@ User lingering is enabled, so user timers continue without a login. Inspect them
 
 ### The Run view service
 
-`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/card-machine-run-view.service` holds the copy to install, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
+`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/card-machine-run-view.service` is the copy the deploy installs, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
 
 
 ### `/tmp/mc` belongs to Mastra Code and is never deleted

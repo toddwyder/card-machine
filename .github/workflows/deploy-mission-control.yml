@@ -51,6 +51,12 @@ jobs:
           cd /home/ubuntu/card-machine/dashboard
           npm run build
 
+      - name: Install the mission control unit
+        run: |
+          set -euo pipefail
+          install -m 0644 /home/ubuntu/card-machine/scripts/server/card-machine-run-view.service "$HOME/.config/systemd/user/card-machine-run-view.service"
+          systemctl --user daemon-reload
+
       - name: Restart mission control
         run: systemctl --user restart card-machine-run-view.service
 

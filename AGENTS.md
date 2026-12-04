@@ -16,7 +16,7 @@ This repository has two knowledge graphs built with [Graphify](https://docs.grap
 - Code rebuilds after each commit through the installed git hooks. Markdown changes and Mastra upgrades need the commands in [docs/agents/graphify.md](docs/agents/graphify.md).
 
 ## Server
-- Mission control is served by `card-machine-run-view.service`, from `/home/ubuntu/card-machine/dashboard` on port 4314. A merge to main deploys it through `.github/workflows/deploy-mission-control.yml`, which fetches main anonymously, installs, builds and restarts the unit; there is no update timer, and nobody pulls or builds by hand.
+- Mission control is served by `card-machine-run-view.service`, from `/home/ubuntu/card-machine/dashboard` on port 4314. A merge to main deploys it through `.github/workflows/deploy-mission-control.yml`, which fetches main anonymously, installs, builds, installs the unit file and restarts the unit; there is no update timer, and nobody pulls or builds by hand.
 - Nothing on the server sweeps, kills a process, stops a unit or deletes anything outside a run's own `card-<run-id>-*` units and directory. `checks/no-sweeps.ts` fails machine code or a workflow step that tries.
 - Credentials live in the owning service's systemd credentials, never in a shared wrapper or another user's environment.
 
