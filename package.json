@@ -13,6 +13,7 @@
     "test:mutation": "stryker run stryker.config.mjs",
     "check:no-self-hosted-pr": "node checks/no-self-hosted-pr.ts",
     "check:no-sweeps": "node checks/no-sweeps.ts",
+    "check:lockfiles": "node checks/lockfiles.ts",
     "check:julia-reach": "node scripts/check-no-julia-reach.ts",
     "test:e2e": "e2e run"
   },
@@ -44,16 +45,20 @@
     "e2e": "^0.26.0",
     "firebase-tools": "15.37.0",
     "oxlint": "1.95.0",
+    "playwright": "1.65.1",
     "typescript": "5.9.3"
   },
-  "overrides": {
-    "@fastify/busboy": "3.2.6",
-    "@grpc/grpc-js": "1.14.7",
-    "@opentelemetry/core": "2.12.1",
-    "basic-ftp": "6.2.6",
-    "glob": "14.0.6",
-    "minimatch": "11.0.10",
-    "undici": "6.29.1",
-    "uuid": "11.1.1"
+  "packageManager": "pnpm@10.34.9",
+  "pnpm": {
+    "overrides": {
+      "@fastify/busboy": "3.2.6",
+      "@grpc/grpc-js": "1.14.7",
+      "@opentelemetry/core": "2.12.1",
+      "basic-ftp": "6.2.6",
+      "glob": "14.0.6",
+      "minimatch": "11.0.10",
+      "undici": "6.29.1",
+      "uuid": "11.1.1"
+    }
   }
 }

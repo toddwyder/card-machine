@@ -19,10 +19,10 @@ const SKIP_DIRS = new Set([
 
 const SKIP_FILES = new Set([
   'package.json',
-  'package-lock.json',
+  'pnpm-lock.yaml',
   'tsconfig.json',
   'dashboard/package.json',
-  'dashboard/package-lock.json',
+  'dashboard/pnpm-lock.yaml',
   'dashboard/tsconfig.json',
   'dashboard/config/price-corrections.json',
   'scripts/check-role-models.ts',

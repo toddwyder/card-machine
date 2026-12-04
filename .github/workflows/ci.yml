@@ -63,6 +63,8 @@ jobs:
         run: node scripts/check-no-julia-reach.ts
       - name: Check no pull-request workflow runs on a self-hosted runner
         run: node checks/no-self-hosted-pr.ts
+      - name: Check every dependency owner records its resolution with pnpm
+        run: node checks/lockfiles.ts
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -74,13 +76,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          run_install: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: 'npm'
+          cache: 'pnpm'
           cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
+            pnpm-lock.yaml
+            dashboard/pnpm-lock.yaml
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -102,34 +107,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          run_install: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
       - name: Install the application's locked dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
       - name: Check every code file this pull request touches is TypeScript
         if: github.event_name == 'pull_request'
         env:
           LANGUAGE_RULE_BASE: ${{ github.event.pull_request.base.sha }}
-        run: npm run check:language
+        run: pnpm run check:language
       - name: Check this pull request adds no regular expressions
         if: github.event_name == 'pull_request'
         env:
           NO_REGEX_BASE: ${{ github.event.pull_request.base.sha }}
-        run: npm run check:no-regex
+        run: pnpm run check:no-regex
       - name: Check this pull request adds no timers
         if: github.event_name == 'pull_request'
         env:
           NO_TIMER_BASE: ${{ github.event.pull_request.base.sha }}
-        run: npm run check:no-timer
+        run: pnpm run check:no-timer
       - name: Type check the maintained TypeScript
-        run: npm run check:types
+        run: pnpm run check:types
       - name: Guard that every code file is reached from a live entry point
-        run: npm run guard:reach
+        run: pnpm run guard:reach
       - name: Check machine code and workflows sweep nothing
-        run: npm run check:no-sweeps
+        run: pnpm run check:no-sweeps
 
   checks:
     needs: [changes, repository-hygiene, package-tests, web]

@@ -18,12 +18,13 @@ const CHECKS: Check[] = [
   { name: 'No reach into a Julia repository outside this one', command: 'node', args: ['scripts/check-no-julia-reach.ts'] },
   { name: 'No pull-request workflow runs on a self-hosted runner', command: 'node', args: ['checks/no-self-hosted-pr.ts'] },
   { name: 'Machine code and workflows sweep nothing', command: 'node', args: ['checks/no-sweeps.ts'] },
-  { name: 'Every code file this branch touches is TypeScript', command: 'npm', args: ['run', 'check:language'] },
-  { name: 'This branch adds no regular expressions', command: 'npm', args: ['run', 'check:no-regex'] },
-  { name: 'This branch adds no timers', command: 'npm', args: ['run', 'check:no-timer'] },
-  { name: 'The maintained TypeScript type checks', command: 'npm', args: ['run', 'check:types'] },
+  { name: 'Every dependency owner records its resolution in pnpm-lock.yaml', command: 'node', args: ['checks/lockfiles.ts'] },
+  { name: 'Every code file this branch touches is TypeScript', command: 'pnpm', args: ['run', 'check:language'] },
+  { name: 'This branch adds no regular expressions', command: 'pnpm', args: ['run', 'check:no-regex'] },
+  { name: 'This branch adds no timers', command: 'pnpm', args: ['run', 'check:no-timer'] },
+  { name: 'The maintained TypeScript type checks', command: 'pnpm', args: ['run', 'check:types'] },
   { name: 'The JSX the root type check compiles has React types', command: 'node', args: ['scripts/check-root-jsx-types.ts'] },
-  { name: 'Every code file is reached from a live entry point', command: 'npm', args: ['run', 'guard:reach'] },
+  { name: 'Every code file is reached from a live entry point', command: 'pnpm', args: ['run', 'guard:reach'] },
 ];
 
 const CI_ONLY = ['Validate the Renovate configuration (needs the network).', 'Check every branch has an open pull request (needs a GitHub token).'];

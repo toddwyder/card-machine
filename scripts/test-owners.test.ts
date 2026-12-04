@@ -19,7 +19,7 @@ function fixture(t: TestContext) {
   }
   function owner(path: string) {
     write(`${path}/package.json`, '{"type":"module"}');
-    write(`${path}/package-lock.json`, '{"lockfileVersion":3,"packages":{}}');
+    write(`${path}/pnpm-lock.yaml`, "lockfileVersion: '9.0'\n");
   }
   owner('.');
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env });
@@ -35,8 +35,8 @@ test('new tests inherit the nearest locked dependency owner and server execution
   let result = f.run('--plan');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).owners, [
-    { directory: '.', lockfile: 'package-lock.json', runtime: 'node', tests: { local: ['.agents/skills/verify-card-machine/own.test.mjs'], server: [], browser: [] } },
-    { directory: 'ops/new-owner', lockfile: 'ops/new-owner/package-lock.json', runtime: 'node', tests: { local: ['ops/new-owner/test/unlisted.test.mjs'], server: ['ops/new-owner/test/server/live.test.mjs'], browser: [] } },
+    { directory: '.', lockfile: 'pnpm-lock.yaml', runtime: 'node', tests: { local: ['.agents/skills/verify-card-machine/own.test.mjs'], server: [], browser: [] } },
+    { directory: 'ops/new-owner', lockfile: 'ops/new-owner/pnpm-lock.yaml', runtime: 'node', tests: { local: ['ops/new-owner/test/unlisted.test.mjs'], server: ['ops/new-owner/test/server/live.test.mjs'], browser: [] } },
   ]);
   rmSync(join(f.root, '.agents/skills/verify-card-machine'), { recursive: true });
   result = f.run('--plan');
@@ -119,12 +119,13 @@ test('browser installation installs locked browser owners and leaves other owner
   f.owner('packages/new-browser');
   f.write('.gitignore', 'node_modules/\n');
   f.write('node_modules/untouched.marker', 'root dependencies');
-  f.write('packages/new-browser/node_modules/stale.marker', 'replace on clean install');
   f.write('packages/new-browser/test/new.spec.mjs', '');
   const result = f.run('--install', 'browser');
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(readFileSync(join(f.root, 'node_modules/untouched.marker'), 'utf8'), 'root dependencies');
-  assert.equal(existsSync(join(f.root, 'packages/new-browser/node_modules/stale.marker')), false);
+  // pnpm installs into the owner's own node_modules and records the modules state there,
+  // so the lockfile decides which package resolves; nothing is hoisted over it.
+  assert.equal(existsSync(join(f.root, 'packages/new-browser/node_modules/.pnpm-workspace-state-v1.json')), true);
 });
 
 test('a Node test owner declaring Playwright gets its browser runtime without a test-name entry', t => {
