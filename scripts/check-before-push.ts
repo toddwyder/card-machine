@@ -19,6 +19,7 @@ const CHECKS: Check[] = [
   { name: 'No pull-request workflow runs on a self-hosted runner', command: 'node', args: ['checks/no-self-hosted-pr.ts'] },
   { name: 'Machine code and workflows sweep nothing', command: 'node', args: ['checks/no-sweeps.ts'] },
   { name: 'Every dependency owner records its resolution in pnpm-lock.yaml', command: 'node', args: ['checks/lockfiles.ts'] },
+  { name: 'No Command Code key is checked in', command: 'node', args: ['checks/no-secrets.ts'] },
   { name: 'Every server unit comes back by itself', command: 'node', args: ['checks/units.ts'] },
   { name: 'Every code file this branch touches is TypeScript', command: 'pnpm', args: ['run', 'check:language'] },
   { name: 'This branch adds no regular expressions', command: 'pnpm', args: ['run', 'check:no-regex'] },

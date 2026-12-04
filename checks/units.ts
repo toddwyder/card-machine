@@ -57,11 +57,11 @@ export function valueOf(entries: UnitEntry[], section: string, key: string): str
   return undefined;
 }
 
-function filesUnder(root: string, directory: string): string[] {
+function filesUnder(directory: string): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) found.push(...filesUnder(root, path));
+    if (entry.isDirectory()) found.push(...filesUnder(path));
     else if (entry.isFile()) found.push(path);
   }
   return found.sort();
@@ -110,7 +110,7 @@ export function checkUnits(root = process.cwd()): Finding[] {
   }
   if (!existsSync(directory) || !statSync(directory).isDirectory()) return findings;
 
-  for (const path of filesUnder(root, directory)) {
+  for (const path of filesUnder(directory)) {
     const name = normalise(root, path);
     if (name.endsWith('.service') || name.endsWith('.conf')) findings.push(...checkOne(root, path));
   }

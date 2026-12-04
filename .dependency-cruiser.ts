@@ -39,6 +39,7 @@ const CI = [
   '^checks/no-sweeps\\.ts$',
   '^checks/lockfiles\\.ts$',
   '^checks/units\\.ts$',
+  '^checks/no-secrets\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
   '^scripts/check-no-regex\\.ts$',
@@ -49,12 +50,21 @@ const CI = [
   '^stryker\\.config\\.mjs$',
 ];
 
+// The server's own services, run by path from the units under scripts/server/units.
+// card-machine-mastra.service starts the proxy, which mints the tokens a run unit uses.
+const SERVER_SERVICES = [
+  '^machine/mastra-server\\.ts$',
+  '^machine/unit-runner\\.ts$',
+];
+
 const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   // Named by path rather than imported: the test runner is handed this reporter file.
   '^scripts/test-owners-playwright\\.ts$',
   // The checks an operator runs on this machine, named in package.json.
   '^scripts/check-before-push\\.ts$',
   '^scripts/server/doctor\\.ts$',
+  '^scripts/server/provision-host\\.ts$',
+  '^scripts/server/install-units\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
@@ -70,6 +80,7 @@ export const liveEntries = [
   ...START_AND_MISSION_CONTROL,
   ...MIGRATION_FILES,
   ...CI,
+  ...SERVER_SERVICES,
   ...WORK_THAT_RUNS_ON_A_CHECKOUT,
   ...TEST_FILES,
 ];

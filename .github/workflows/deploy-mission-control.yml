@@ -64,6 +64,22 @@ jobs:
       - name: Restart mission control
         run: systemctl --user restart card-machine-run-view.service
 
+      # The proxy is a system unit because it holds the Command Code key as a credential; it is
+      # installed from this checkout and started only once the file it runs is in it.
+      - name: Start the Command Code proxy
+        run: |
+          set -euo pipefail
+          cd /home/ubuntu/card-machine
+          if [ ! -f machine/mastra-server.ts ]; then
+            echo "machine/mastra-server.ts is not in this checkout; leaving the proxy unit alone"
+            exit 0
+          fi
+          sudo install -m 0644 scripts/server/units/card-machine-mastra.service /etc/systemd/system/card-machine-mastra.service
+          sudo systemctl daemon-reload
+          sudo systemctl enable card-machine-mastra.service
+          sudo systemctl restart card-machine-mastra.service
+          sudo systemctl is-active --quiet card-machine-mastra.service
+
       - name: Verify the served build and record its commit
         env:
           DEPLOY_HEAD: ${{ steps.source.outputs.head }}

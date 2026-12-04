@@ -52,7 +52,7 @@ User lingering is enabled, so user timers continue without a login. Inspect them
 
 The repository holds every unit this machine runs under `scripts/server/units/`: mission control's unit, `card-machine-mastra.service`, and the GitHub runner's drop-in `actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf`. Each one sets `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0` and a `MemoryMax`, so a killed service is back within five seconds and repeated failures never leave it disabled. `checks/units.ts` reads those files and fails a service that drops any of the four, so the promise is checked in CI rather than remembered.
 
-Install them with one run from a checkout, `sh scripts/server/install-units.sh`. It writes the runner override with sudo (removing the older `restart.conf` and `user-bus.conf` drop-ins it replaces), writes and restarts the user unit for mission control, and installs `card-machine-mastra.service`, starting it only once `machine/mastra-server.ts` is in that checkout.
+Install them with one run from a checkout, `pnpm run server:units`. It writes the runner override with sudo (removing the older `restart.conf` and `user-bus.conf` drop-ins it replaces), writes and restarts the user unit for mission control, and installs `card-machine-mastra.service`, starting it only once `machine/mastra-server.ts` is in that checkout.
 
 `card-builder.slice` caps what the machine's own builds may use; the units above carry their own caps because they run outside it.
 
