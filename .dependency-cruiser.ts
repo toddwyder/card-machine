@@ -38,6 +38,7 @@ const CI = [
   '^checks/no-self-hosted-pr\\.ts$',
   '^checks/no-sweeps\\.ts$',
   '^checks/lockfiles\\.ts$',
+  '^checks/units\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
   '^scripts/check-no-regex\\.ts$',

@@ -22,7 +22,7 @@ There is no run record and no Run view in this build. PR 9 adds the workflow and
 
 There is no separate dashboard service anymore. `julia-dashboard.service`, its update, watchdog and sweep timers, and the folder under `/home/ubuntu/julia-dashboard` are gone. Mission control is served by `card-machine-run-view.service` from this checkout (see below).
 
-A merge to main is the whole deploy. `.github/workflows/deploy-mission-control.yml` runs on the self-hosted runner, fetches main anonymously (both repositories are public), installs both lockfiles, builds `dashboard/`, installs `scripts/server/card-machine-run-view.service` as the user unit, and restarts it. It runs only on a push to main or by hand, so no pull-request code reaches the runner that holds the machine's checkout and services. There is no update timer, no update report, and nobody pulls, builds or restarts anything by hand.
+A merge to main is the whole deploy. `.github/workflows/deploy-mission-control.yml` runs on the self-hosted runner, fetches main anonymously (both repositories are public), installs both lockfiles, builds `dashboard/`, installs `scripts/server/units/card-machine-run-view.service` as the user unit, and restarts it. It runs only on a push to main or by hand, so no pull-request code reaches the runner that holds the machine's checkout and services. There is no update timer, no update report, and nobody pulls, builds or restarts anything by hand.
 
 ## Merging a mission control pull request
 
@@ -46,7 +46,15 @@ User lingering is enabled, so user timers continue without a login. Inspect them
 
 ### The Run view service
 
-`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/card-machine-run-view.service` is the copy the deploy installs, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
+`card-machine-run-view.service` serves the Run view Todd opens at `https://ovh.tail91f394.ts.net/control`, from `dashboard/` on port 4314. It is a user unit, enabled, and restarts itself every five seconds if it stops. `scripts/server/units/card-machine-run-view.service` is the copy the deploy installs, and `tailscale serve` maps the path to `http://127.0.0.1:4314/control` (the address needs the `/control` suffix, because the app serves its own base path).
+
+### Every service comes back by itself
+
+The repository holds every unit this machine runs under `scripts/server/units/`: mission control's unit, `card-machine-mastra.service`, and the GitHub runner's drop-in `actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf`. Each one sets `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0` and a `MemoryMax`, so a killed service is back within five seconds and repeated failures never leave it disabled. `checks/units.ts` reads those files and fails a service that drops any of the four, so the promise is checked in CI rather than remembered.
+
+Install them with one run from a checkout, `sh scripts/server/install-units.sh`. It writes the runner override with sudo (removing the older `restart.conf` and `user-bus.conf` drop-ins it replaces), writes and restarts the user unit for mission control, and installs `card-machine-mastra.service`, starting it only once `machine/mastra-server.ts` is in that checkout.
+
+`card-builder.slice` caps what the machine's own builds may use; the units above carry their own caps because they run outside it.
 
 
 ### `/tmp/mc` belongs to Mastra Code and is never deleted

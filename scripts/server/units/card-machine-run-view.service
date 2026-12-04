@@ -1,5 +1,6 @@
 [Unit]
 Description=Julia Run view (mission control) for the current machine run
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,6 +13,7 @@ Environment=DASHBOARD_PORT=4314
 ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 4314
 Restart=always
 RestartSec=5
+MemoryMax=1G
 TimeoutStopSec=30
 
 [Install]
