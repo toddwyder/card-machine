@@ -54,6 +54,7 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/test-owners-playwright\\.ts$',
   // The checks an operator runs on this machine, named in package.json.
   '^scripts/check-before-push\\.ts$',
+  '^scripts/server/doctor\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
   '^\\.dependency-cruiser\\.ts$',

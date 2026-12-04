@@ -16,6 +16,7 @@
     "check:lockfiles": "node checks/lockfiles.ts",
     "check:units": "node checks/units.ts",
     "check:julia-reach": "node scripts/check-no-julia-reach.ts",
+    "server:doctor": "node scripts/server/doctor.ts",
     "test:e2e": "e2e run"
   },
   "dependencies": {
