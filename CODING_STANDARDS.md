@@ -36,7 +36,7 @@ Build test-first with the tdd skill in `/home/ubuntu/home`.
 - Read the applicable official docs matched to the installed version before coding and post a framework map (need → tool or framework feature → exact documentation page) on the card. This check covers every tool used by the change, not only application frameworks.
 - Fail the change when any framework-map job lacks a cited applicable documentation page. A top-level site, search result, `llms.txt`, or `llms-full.txt` is not the cited job page; `llms.txt` is only the index used to find that page.
 - Start from the tool or framework's own example and change as little as possible.
-- Run `npm run guard:reach`. Every code file must be reached from a live entry point: Start, mission control, a server service or timer, or CI. `machine/guards/guard.test.ts` holds one planted violation per rule so a weakened rule fails its own test.
+- Run `pnpm run guard:reach`. Every code file must be reached from a live entry point: Start, mission control, a server service or timer, or CI. `machine/guards/guard.test.ts` holds one planted violation per rule so a weakened rule fails its own test.
 - Use the built-in feature of the applicable tool before building a workaround; if one is missing, state the gap, the exact docs page checked, and the consequence.
 
 ## Integrity (reviewer checks that protect approval and merge)

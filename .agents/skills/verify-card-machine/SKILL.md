@@ -21,15 +21,15 @@ Run from the worktree, not the serving checkout:
 ```sh
 node scripts/test-owners.ts --plan
 node scripts/check-agent-links.ts
-npm run check:types
-npm run guard:reach
+pnpm run check:types
+pnpm run guard:reach
 ```
 
 Use each feature's targeted tests as well. Keep transcripts under `.e2e/proof/<verification>/<agent>/cli/` or the rebuild's designated evidence directory. Keep credentials out of transcripts and use no personal GitHub login. Tests must not mutate real Linear cards.
 
 ## Mission control
 
-Read `/home/ubuntu/home/.agents/skills/e2e/SKILL.md` before driving the app. Build with `npm --prefix dashboard run build`. The model-less `e2e.config.ts` launches `node dashboard/tests/start-server.ts` on `E2E_PORT` (default 4315). Leave the serving `card-machine-run-view.service` on port 4314 untouched.
+Read `/home/ubuntu/home/.agents/skills/e2e/SKILL.md` before driving the app. Build with `pnpm --dir dashboard run build`. The model-less `e2e.config.ts` launches `node dashboard/tests/start-server.ts` on `E2E_PORT` (default 4315). Leave the serving `card-machine-run-view.service` on port 4314 untouched.
 
 Check the heading, stopped message, and disabled Start button. Confirm repeated POST requests to `/control/api/start` return 503 with `cache-control: no-store` and create no process or card run. Capture the screen and response bodies. Never start a card as a verification shortcut.
 

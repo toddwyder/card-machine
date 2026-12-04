@@ -37,6 +37,7 @@ const CI = [
   '^scripts/check-branch-pr\\.mjs$',
   '^checks/no-self-hosted-pr\\.ts$',
   '^checks/no-sweeps\\.ts$',
+  '^checks/lockfiles\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
   '^scripts/check-no-regex\\.ts$',

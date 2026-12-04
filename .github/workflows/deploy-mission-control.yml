@@ -37,19 +37,23 @@ jobs:
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
 
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          run_install: false
+
       - name: Install the locked dependencies
         run: |
           set -euo pipefail
           cd /home/ubuntu/card-machine
-          npm ci --include=dev
+          pnpm install --frozen-lockfile --prod=false
           cd dashboard
-          npm ci --include=dev
+          pnpm install --frozen-lockfile --prod=false
 
       - name: Build mission control
         run: |
           set -euo pipefail
           cd /home/ubuntu/card-machine/dashboard
-          npm run build
+          pnpm run build
 
       - name: Install the mission control unit
         run: |
