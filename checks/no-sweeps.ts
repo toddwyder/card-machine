@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -18,7 +18,7 @@ function ownDirectory(argument: string): boolean {
 function ownUnits(command: string): boolean {
   const literals = /(['"`])([^'"`]*?)\1/g;
   const tokens = [...command.matchAll(literals)].map(match => match[2]);
-  if (!/^[\s,\[\]]*$/.test(command.replace(literals, ''))) return false;
+  if (!/^[\s,[\]]*$/.test(command.replace(literals, ''))) return false;
   const operation = tokens.findIndex(token => token === 'stop' || token === 'kill');
   return tokens[0] === 'systemctl' && operation > 0 && tokens.length > operation + 1
     && tokens.slice(operation + 1).every(token => /^card-\$\{runId\}-[\w-]+$/.test(token));
