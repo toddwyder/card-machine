@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The language rule: every code file a pull request adds or changes is TypeScript, and that
 // TypeScript passes a strict type check and oxlint. Markdown, data, image and style files sit
-// outside the rule. Run locally with `npm run check:language`; CI sets LANGUAGE_RULE_BASE to the
+// outside the rule. Run locally with `pnpm run check:language`; CI sets LANGUAGE_RULE_BASE to the
 // pull request's base commit.
 
 import { execFileSync } from 'node:child_process';
