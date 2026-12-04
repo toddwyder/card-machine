@@ -63,8 +63,6 @@ jobs:
         run: node scripts/check-no-julia-reach.ts
       - name: Check no pull-request workflow runs on a self-hosted runner
         run: node checks/no-self-hosted-pr.ts
-      - name: Check machine code and workflows sweep nothing
-        run: node checks/no-sweeps.ts
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -130,6 +128,8 @@ jobs:
         run: npm run check:types
       - name: Guard that every code file is reached from a live entry point
         run: npm run guard:reach
+      - name: Check machine code and workflows sweep nothing
+        run: npm run check:no-sweeps
 
   checks:
     needs: [changes, repository-hygiene, package-tests, web]
