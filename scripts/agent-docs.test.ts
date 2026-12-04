@@ -9,7 +9,7 @@ test('coding standards retain framework rules and the trial retains learning tes
   assert.match(standards, /official (framework )?docs/i);
   assert.match(standards, /framework map/i);
   assert.match(standards, /framework.*example/i);
-  assert.match(standards, /pnpm run guard:reach/);
+  assert.ok(standards.includes('pnpm run guard:reach'));
   assert.match(standards, /reached from a live entry point/);
   assert.match(standards, /built-in feature/i);
   assert.match(standards, /the tdd skill in `\/home\/ubuntu\/home`/);
