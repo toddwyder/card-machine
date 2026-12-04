@@ -17,7 +17,6 @@ import { fileURLToPath } from 'node:url';
 
 const REPOSITORY = resolve(import.meta.dirname, '..', '..');
 const KEYS = process.env.KEYS ?? '/home/ubuntu/.config/julia-agents/keys.json';
-const LINEAR_KEY_FILE = process.env.LINEAR_KEY_FILE ?? '/home/ubuntu/.config/julia-agents/linear-api-key';
 const HAND_TOKEN_FILE = process.env.HAND_TOKEN_FILE ?? '/home/ubuntu/.config/julia-agents/hand-token';
 const MASTRACODE_SETTINGS =
   process.env.MASTRACODE_SETTINGS ?? '/home/ubuntu/.local/share/mastracode/settings.json';
@@ -26,7 +25,6 @@ const CREDSTORE = '/etc/credstore.encrypted';
 const GITCRAWL_VERSION = 'v0.20.0';
 const GITCRAWL_SHA256 = 'f9d0b3fe60e2a5eafb3e43ef8b365b5566208449fed1f3b6e01660f6b36f85c1';
 const AGENT_USERS = ['card-root', 'card-owner', 'card-verifier', 'card-janitor'];
-const ROLES = ['root', 'owner', 'verifier', 'janitor'];
 const SERVICE_USER = 'card-machine';
 const AGENT_GROUP = 'card-agents';
 const RUN_DIRECTORIES = ['/srv/card-runs', '/srv/card-evidence'];
@@ -81,17 +79,82 @@ const createUsers = (): void => {
 
 // One rule. card-machine may start transient units as any role and stop units whose names begin
 // card-, and nothing else as anyone. No role may use sudo at all.
+// sudo matches a wildcard against the whole argument string, not one argument, so a rule written
+// as `systemctl stop card-*` also allows `systemctl stop card-x sshd.service` — proven on this box
+// on 4 Dec. The rule therefore names one wrapper, and the wrapper decides what a unit name may be.
+const RUN_WRAPPER = '/usr/local/sbin/card-machine-run';
+
+const WRAPPER = `#!/bin/sh
+# Start or stop one card run unit. Runs as root, and takes only the shapes below; card-machine may
+# run this file and nothing else as root. Written by scripts/server/provision-host.ts.
+set -eu
+PROGRAM=card-machine-run
+usage() {
+  echo "usage: $PROGRAM start <root|owner|verifier|janitor> <card-unit> -- <command...>" >&2
+  echo "       $PROGRAM stop <card-unit>" >&2
+  exit 64
+}
+refuse() {
+  echo "$PROGRAM: $1" >&2
+  exit 64
+}
+# A unit this machine may start: card-, then lower-case letters, digits and dashes only.
+valid_unit() {
+  if [ \${#1} -lt 6 ] || [ \${#1} -gt 60 ]; then return 1; fi
+  case "$1" in
+    card-*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;;
+  esac
+  return 0
+}
+[ $# -ge 2 ] || usage
+action=$1
+shift
+case "$action" in
+  start)
+    [ $# -ge 4 ] || usage
+    role=$1
+    shift
+    case "$role" in
+      root|owner|verifier|janitor) ;;
+      *) refuse "no such role: $role" ;;
+    esac
+    unit=$1
+    shift
+    valid_unit "$unit" || refuse "not a card run unit: $unit"
+    [ "$1" = "--" ] || refuse "the command has to come after --"
+    shift
+    [ $# -ge 1 ] || refuse "no command"
+    exec /usr/bin/systemd-run --quiet --collect --uid="card-$role" --unit="$unit" -- "$@"
+    ;;
+  stop)
+    [ $# -eq 1 ] || refuse "stop takes one unit and nothing else"
+    unit=$1
+    valid_unit "$unit" || refuse "not a card run unit: $unit"
+    exec /usr/bin/systemctl stop -- "$unit"
+    ;;
+esac
+usage
+`;
+
+const installRunWrapper = (temporary: string): void => {
+  const file = join(temporary, 'card-machine-run');
+  writeFileSync(file, WRAPPER, { mode: 0o755 });
+  run('sudo', ['install', '-m', '0755', '-o', 'root', '-g', 'root', file, RUN_WRAPPER]);
+  say(`${RUN_WRAPPER}: one wrapper checks the role and the unit name before anything starts or stops`);
+};
+
 const installSudoers = (temporary: string): void => {
   const lines = ['# The card machine starts and stops run units. Written by scripts/server/provision-host.ts.'];
-  for (const role of ROLES) {
-    lines.push(`card-machine ALL=(root) NOPASSWD: /usr/bin/systemd-run --uid=card-${role} --unit=card-* *`);
-  }
-  lines.push('card-machine ALL=(root) NOPASSWD: /usr/bin/systemctl stop card-*');
+  lines.push(`card-machine ALL=(root) NOPASSWD: ${RUN_WRAPPER} start *, ${RUN_WRAPPER} stop *`);
   const file = join(temporary, 'card-machine');
   writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o600 });
   run('sudo', ['visudo', '-cf', file], true);
   run('sudo', ['install', '-m', '0440', '-o', 'root', '-g', 'root', file, '/etc/sudoers.d/card-machine']);
-  say('/etc/sudoers.d/card-machine lets card-machine start card-* units as each role and stop card-* units');
+  say(`/etc/sudoers.d/card-machine lets ${SERVICE_USER} run ${RUN_WRAPPER} as root, and nothing else`);
 };
 
 // Run output and evidence live in two places with one owner. card-janitor may create and delete
@@ -247,14 +310,40 @@ const pointHandSessionsAtTheProxy = (): void => {
 
 // A Linear API key is not derived from another secret, so it is a file the operator writes once and
 // this script encrypts. Without it the machine cannot move a card, so this is loud.
-const writeLinearKey = (): void => {
-  if (!existsSync(LINEAR_KEY_FILE)) {
-    say(`credential: ${SERVICE_USER}.linear-token NOT written: no key at ${LINEAR_KEY_FILE}.`);
-    say('  Create a Linear API key (Linear > Settings > Security & access) and save it there alone,');
-    say('  then run this script again. chmod 600 the file.');
-    return;
+// Linear hands out a bearer token to this app on request: the client id and secret in keys.json are
+// enough, so nobody mints a key by hand. The grant lasts 30 days, and running this script again
+// mints a fresh one, which is why provisioning is the renewal (PLAN 5 server-provisioning keys).
+const LINEAR_TOKEN_ENDPOINT = 'https://api.linear.app/oauth/token';
+const LINEAR_SCOPE = 'read write issues:create comments:create';
+
+const accessTokenFrom = (text: string): string => {
+  const body = JSON.parse(text) as { access_token?: unknown };
+  if (typeof body.access_token !== 'string' || body.access_token.length === 0) {
+    throw new Error('Linear answered without an access_token');
   }
-  writeCredential('linear-token', LINEAR_KEY_FILE);
+  return body.access_token;
+};
+
+const mintLinearToken = async (temporary: string): Promise<void> => {
+  const keys = keyMaterial();
+  const file = join(temporary, 'linear-token');
+  const response = await fetch(LINEAR_TOKEN_ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: requiredKey(keys, 'LINEAR_CLIENT_ID'),
+      client_secret: requiredKey(keys, 'LINEAR_CLIENT_SECRET'),
+      scope: LINEAR_SCOPE,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Linear refused to mint a token: ${String(response.status)} ${text}`);
+  writeFileSync(file, `${accessTokenFrom(text)}\n`, { mode: 0o600 });
+  writeCredential('linear-token', file);
+  rmSync(file, { force: true });
+  say('linear token: minted from the app in keys.json, good for 30 days; this script renews it');
 };
 
 // The duplicate that used to shadow the shared skill folder. Removing it is safe because the shared
@@ -272,11 +361,12 @@ const checkNoLogin = (): void => {
   say('no server user holds a GitHub login or token');
 };
 
-const main = (): void => {
+const main = async (): Promise<void> => {
   const temporary = mkdtempSync(join(tmpdir(), 'card-provision-'));
   chmodSync(temporary, 0o700);
   try {
     createUsers();
+    installRunWrapper(temporary);
     installSudoers(temporary);
     createRunDirectories();
     grantCheckoutTraverse();
@@ -287,7 +377,7 @@ const main = (): void => {
     writeAppKeys(temporary);
     writeCommandCodeKey(temporary);
     writeHandToken();
-    writeLinearKey();
+    await mintLinearToken(temporary);
     pointHandSessionsAtTheProxy();
     removeDuplicateSkills();
     checkNoLogin();
@@ -297,4 +387,4 @@ const main = (): void => {
   say('provisioned. Run the units, then pnpm run server:doctor to check the box again.');
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

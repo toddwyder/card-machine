@@ -80,6 +80,41 @@ test('one finding per home file, not one per token', t => {
   assert.equal(checkNoHumanLogin([h]).length, 1);
 });
 
+test('a token handed to every command is the finding', t => {
+  const root = fixture(t);
+  const h = home(root, 'ubuntu');
+  writeFileSync(join(h, '.profile'), 'export GITHUB_TOKEN=placeholder-value\n');
+  const findings = checkNoHumanLogin([h]);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.message.includes('GITHUB_TOKEN'));
+});
+
+test('an empty token variable is not a login', t => {
+  const root = fixture(t);
+  const h = home(root, 'ubuntu');
+  writeFileSync(join(h, '.profile'), 'GH_TOKEN=\n: ${GH_TOKEN:=}\n');
+  assert.deepEqual(checkNoHumanLogin([h]), []);
+});
+
+test('a git credential helper that writes a login down is the finding', t => {
+  const root = fixture(t);
+  const h = home(root, 'ubuntu');
+  writeFileSync(join(h, '.gitconfig'), '[credential]\n\thelper = store\n');
+  const findings = checkNoHumanLogin([h]);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.message.includes('store'));
+});
+
+test('a session environment file is read too', t => {
+  const root = fixture(t);
+  const h = home(root, 'ubuntu');
+  mkdirSync(join(h, '.config/environment.d'), { recursive: true });
+  writeFileSync(join(h, '.config/environment.d/10-github.conf'), 'GH_TOKEN=placeholder-value\n');
+  const findings = checkNoHumanLogin([h]);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.path.endsWith('10-github.conf'));
+});
+
 test('the box itself holds no login', () => {
   assert.deepEqual(checkNoHumanLogin(), []);
 });
