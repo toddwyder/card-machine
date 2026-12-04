@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findCardsPullRequest } from './pull-request-lookup.ts';
+import {
+  cardOpenPullRequests,
+  findCardsPullRequest,
+  findPullRequestOnBranch,
+  openPullRequestUrls,
+} from './pull-request-lookup.ts';
 
 // JUL-439. Linear's attachments are the source of truth for which pull request a card runs on;
 // GitHub on the worktree branch is only the fallback for a pull request opened seconds ago.
@@ -84,4 +89,205 @@ test('the card identifier reaches Linear and the worktree reaches GitHub', async
     findOnBranch: async () => null,
   });
   assert.deepEqual(identifiers, ['JUL-438']);
+});
+
+test('openPullRequestUrls keeps only open GitHub pull requests, in order and without duplicates', () => {
+  assert.deepEqual(openPullRequestUrls([
+    { sourceType: 'github', url: pr744, metadata: { status: 'open' } },
+    { sourceType: 'github', url: pr700, metadata: '{"status":"open"}' },
+    { sourceType: 'github', url: pr744, metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/701', metadata: { status: 'merged' } },
+    { sourceType: 'github', url: 'https://example.com/toddwyder/recipes/pull/702', metadata: { status: 'open' } },
+    { sourceType: 'github', url: 'https://github.com/toddwyder/recipes/pull/703/', metadata: { status: 'open' } },
+    { sourceType: 'slack', url: prBlank, metadata: { status: 'open' } },
+    { sourceType: 'github', url: prBlank, metadata: '{not json' },
+    'not an attachment',
+  ]), [pr744, pr700]);
+});
+
+test('cardOpenPullRequests reads the card through the Linear SDK-shaped client', async () => {
+  const asked: Array<{ identifier: string; first?: number }> = [];
+  const urls = await cardOpenPullRequests('JUL-438', {
+    apiKey: 'key',
+    createClient: async key => {
+      assert.equal(key, 'key');
+      return {
+        issue: async identifier => {
+          asked.push({ identifier });
+          return {
+            identifier,
+            attachments: async variables => {
+              asked.push({ identifier: `first:${variables?.first}` });
+              return {
+                nodes: [{ sourceType: 'github', url: pr744, metadata: { status: 'open' } }],
+                pageInfo: { hasNextPage: false },
+              };
+            },
+          };
+        },
+      };
+    },
+  });
+  assert.deepEqual(urls, [pr744]);
+  assert.deepEqual(asked, [{ identifier: 'JUL-438' }, { identifier: 'first:100' }]);
+});
+
+test('cardOpenPullRequests refuses a missing key, another card, a missing list, and a second page', async () => {
+  await assert.rejects(() => cardOpenPullRequests('JUL-438', { apiKey: '' }), /Linear API key is required/);
+
+  await assert.rejects(
+    () => cardOpenPullRequests('JUL-438', {
+      apiKey: 'key',
+      createClient: () => ({
+        issue: async () => ({
+          identifier: 'JUL-999',
+          attachments: async () => ({ nodes: [], pageInfo: { hasNextPage: false } }),
+        }),
+      }),
+    }),
+    /Linear returned card JUL-999 when asked for JUL-438/,
+  );
+  await assert.rejects(
+    () => cardOpenPullRequests('JUL-438', {
+      apiKey: 'key',
+      createClient: () => ({
+        issue: async () => ({ identifier: 'JUL-438', attachments: async () => ({}) }),
+      }),
+    }),
+    /carries no attachment list/,
+  );
+  await assert.rejects(
+    () => cardOpenPullRequests('JUL-438', {
+      apiKey: 'key',
+      createClient: () => ({
+        issue: async () => ({
+          identifier: 'JUL-438',
+          attachments: async () => ({ nodes: [], pageInfo: { hasNextPage: true } }),
+        }),
+      }),
+    }),
+    /has more attachments than one Linear page holds/,
+  );
+});
+
+test('findPullRequestOnBranch asks gh for the exact checkout branch and matches it exactly', async () => {
+  const gitCalls: Array<{ args: string[]; cwd?: string }> = [];
+  const ghCalls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }> = [];
+  const url = await findPullRequestOnBranch({
+    worktreePath: '/tmp/wt',
+    env: { GH_TOKEN: 'machine' },
+    runGit: async (args, options) => {
+      gitCalls.push({ args, cwd: options.cwd });
+      return 'jul-438-photo-grid\n';
+    },
+    runGh: async (args, options) => {
+      ghCalls.push({ args, cwd: options.cwd, env: options.env });
+      return JSON.stringify([
+        { url: prBlank, headRefName: 'jul-438-photo-grid-extra' },
+        { url: pr744, headRefName: 'jul-438-photo-grid' },
+      ]);
+    },
+  });
+  assert.equal(url, pr744);
+  assert.deepEqual(gitCalls, [{ args: ['branch', '--show-current'], cwd: '/tmp/wt' }]);
+  assert.deepEqual(ghCalls, [{
+    args: ['pr', 'list', '--head', 'jul-438-photo-grid', '--state', 'open', '--limit', '100', '--json', 'url,headRefName'],
+    cwd: '/tmp/wt',
+    env: { GH_TOKEN: 'machine' },
+  }]);
+});
+
+test('findPullRequestOnBranch has no pull request for main, HEAD, no worktree, an empty list or unreadable replies', async () => {
+  assert.equal(await findPullRequestOnBranch({ worktreePath: undefined }), null);
+  for (const branch of ['main', 'HEAD', '']) {
+    assert.equal(
+      await findPullRequestOnBranch({
+        worktreePath: '/tmp/wt',
+        runGit: async () => branch,
+        runGh: async () => {
+          throw new Error('gh should not be asked on a branch with no pull request');
+        },
+      }),
+      null,
+    );
+  }
+  assert.equal(await findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => '[]' }), null);
+  await assert.rejects(
+    () => findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => '{}' }),
+    /returned no pull request list/,
+  );
+  await assert.rejects(
+    () => findPullRequestOnBranch({ worktreePath: '/tmp/wt', runGit: async () => 'jul-438', runGh: async () => 'not json' }),
+    /GitHub pull request lookup returned invalid JSON:/,
+  );
+});
+
+test('findPullRequestOnBranch names the git and gh failures it cannot read past', async () => {
+  await assert.rejects(
+    () => findPullRequestOnBranch({
+      worktreePath: '/tmp/wt',
+      runGit: async () => {
+        throw Object.assign(new Error('git failed'), { stderr: 'fatal: not a git repository' });
+      },
+    }),
+    /Could not read checkout branch for pull request lookup: fatal: not a git repository/,
+  );
+  await assert.rejects(
+    () => findPullRequestOnBranch({
+      worktreePath: '/tmp/wt',
+      runGit: async () => 'jul-438',
+      runGh: async () => {
+        throw Object.assign(new Error('gh failed'), { stderr: 'gh: not logged in' });
+      },
+    }),
+    /GitHub pull request lookup failed: gh: not logged in/,
+  );
+});
+
+test('cardOpenPullRequests refuses unknown pagination state and propagates SDK failures', async () => {
+  await assert.rejects(() => cardOpenPullRequests('JUL-438', {
+    apiKey: 'key',
+    createClient: () => ({ issue: async () => ({
+      identifier: 'JUL-438',
+      attachments: async () => ({ nodes: [], pageInfo: {} }),
+    }) }),
+  }), /pagination state/);
+  await assert.rejects(() => cardOpenPullRequests('JUL-438', {
+    apiKey: 'key',
+    createClient: () => ({ issue: async () => { throw new Error('SDK unavailable'); } }),
+  }), /SDK unavailable/);
+});
+
+test('findPullRequestOnBranch refuses ambiguous and truncated branch results', async () => {
+  for (const [entries, message] of [
+    [[{ url: pr744, headRefName: 'jul-438' }, { url: pr700, headRefName: 'jul-438' }], /2 open pull requests/],
+    [Array.from({ length: 100 }, () => ({ url: pr744, headRefName: 'jul-438' })), /may be truncated/],
+  ] as const) {
+    await assert.rejects(() => findPullRequestOnBranch({
+      worktreePath: '/tmp/wt',
+      runGit: async () => 'jul-438',
+      runGh: async () => JSON.stringify(entries),
+    }), message);
+  }
+});
+
+test('findPullRequestOnBranch refuses malformed entries instead of treating them as absent', async () => {
+  for (const entries of [[null], [{ headRefName: 'jul-438' }], [{ url: 'https://example.com/pull/1', headRefName: 'jul-438' }]]) {
+    await assert.rejects(() => findPullRequestOnBranch({
+      worktreePath: '/tmp/wt',
+      runGit: async () => 'jul-438',
+      runGh: async () => JSON.stringify(entries),
+    }), /invalid pull request entry/);
+  }
+});
+
+test('a failed Linear lookup never falls back to a different GitHub pull request', async () => {
+  let fallbackCalls = 0;
+  await assert.rejects(() => findCardsPullRequest({
+    identifier: 'JUL-438',
+    worktreePath: '/tmp/wt',
+    openPullRequests: async () => { throw new Error('Linear unavailable'); },
+    findOnBranch: async () => { fallbackCalls += 1; return pr744; },
+  }), /Linear unavailable/);
+  assert.equal(fallbackCalls, 0);
 });

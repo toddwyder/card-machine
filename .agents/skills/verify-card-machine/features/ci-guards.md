@@ -1,31 +1,14 @@
-# CI guards (no-regex & no-timer)
+# CI and reachability guards
 
-## Sub-features
+## Current behavior
 
-- `scripts/check-no-regex.ts` (`npm run check:no-regex`): AST check via the TypeScript compiler API rejecting any PR diff that adds or swaps a regex literal or `RegExp` call (`No regex. Find another way.`), holding zero regexes itself
-- `scripts/check-no-timer.ts` (`npm run check:no-timer`): AST/structure check rejecting any PR diff that adds or swaps a `setTimeout`/`setInterval` call, systemd `.timer`/`[Timer]`, or GitHub Actions `schedule:` (`Use an event. A timer needs Todd's OK.`), holding zero regexes itself
-- Both checks run on every non-docs pull request in `.github/workflows/ci.yml` (`web` job)
-
-## How to get to it (user POV)
-
-Runs automatically in GitHub Actions on every pull request, or locally with `NO_REGEX_BASE=origin/main npm run check:no-regex` and `NO_TIMER_BASE=origin/main npm run check:no-timer`.
-
-## Driving it with e2e
-
-Headless CI feature (no browser screen). Exercise it on real git history and real GitHub Actions:
-
-1. Run `NO_REGEX_BASE=409e658~1 NO_REGEX_HEAD=409e658 node scripts/check-no-regex.ts` and confirm exit 1 rejecting the regex lines added in `409e658`.
-2. Run `NO_TIMER_BASE=c0e129d~1 NO_TIMER_HEAD=c0e129d node scripts/check-no-timer.ts` and confirm exit 1 rejecting `card-machine-update.timer` and `setTimeout` added in `c0e129d`.
-3. Push a temporary test branch that swaps one existing regex for a different regex, open a PR, capture GitHub Actions' failing `web` job output naming the swapped line, then close the PR and delete the branch.
+- `checks/no-self-hosted-pr.ts` rejects pull-request workflows using a self-hosted runner.
+- `checks/no-sweeps.ts` rejects whole-server sweeps and operations outside a run's own units and directory.
+- `.dependency-cruiser.ts` requires code to be reached from a live entry point and forbids importing deleted modules.
+- `.github/workflows/ci.yml` and `scripts/check-before-push.ts` run the repository checks.
 
 ## Proof
 
-- **Command output + GitHub Actions state:** verbatim outputs and exit codes on `409e658` and `c0e129d` against their parents, plus the real GitHub Actions CI run URL and failing log naming the swapped regex line on the temporary branch (and confirmation that the test PR is closed and branch deleted).
+Run `node --test checks/*.test.ts machine/guards/guard.test.ts`, `npm run guard:reach`, and `npm run check:before-push`. Keep the planted regressions' output: a prohibited operation must fail and the clean control must pass. Run `node scripts/test-owners.ts --plan` to check test discovery after deletions.
 
-## Charters
-
-N/A — headless CI feature.
-
-## Gotchas
-
-- Always close temporary test PRs and delete their remote branches right after capturing CI output so `check-branch-pr.mjs` stays green.
+On the PR, capture the GitHub Actions jobs and their runner identities. No pull-request workflow may run on the server. Configuration inspection alone does not prove the actual CI job used a hosted runner.

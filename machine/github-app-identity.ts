@@ -5,8 +5,6 @@
 // scrubbed from process.env before any agent session or sandbox starts.
 
 import { mkdirSync } from 'node:fs';
-import { createTool } from '@mastra/core/tools';
-import { jsonSchema } from 'ai';
 import { githubApi as rawGithubApi, signAppJwt } from '../scripts/julia-runner-app.mjs';
 
 const githubApi = rawGithubApi as (
@@ -16,7 +14,6 @@ const githubApi = rawGithubApi as (
 
 export const MACHINE_APP_ID = 6003075;
 export const VERIFIER_APP_ID = 6003704;
-export const VERDICT_CHECK_NAME = 'card-verifier/verdict';
 export const MACHINE_BOT_NAME = 'todd-card-machine[bot]';
 export const MACHINE_BOT_EMAIL = '363372105+todd-card-machine[bot]@users.noreply.github.com';
 
@@ -30,13 +27,6 @@ export const MACHINE_TOKEN_PERMISSIONS = Object.freeze({
   metadata: 'read',
 });
 
-export const VERIFIER_TOKEN_PERMISSIONS = Object.freeze({
-  checks: 'write',
-  pull_requests: 'write',
-  contents: 'read',
-  metadata: 'read',
-});
-
 export type AppCredentials = {
   appId: number;
   privateKeyPem: string;
@@ -45,34 +35,6 @@ export type AppCredentials = {
 export type CardGitHubCredentials = {
   machine: AppCredentials;
   verifier: AppCredentials;
-};
-
-export type VerdictValue = 'PASS' | 'PASS+NOTES' | 'FAIL';
-export type VerdictConclusion = 'success' | 'failure';
-
-export type VerdictArtifact = {
-  feature: string;
-  artifact: string;
-};
-
-export type PostVerdictInput = {
-  repo: string;
-  card: string;
-  headSha: string;
-  verdict: VerdictValue;
-  summary: string;
-  artifacts: VerdictArtifact[];
-  details?: string;
-};
-
-export type PostVerdictResult = {
-  checkRunId: number;
-  htmlUrl: string;
-  appId: number;
-  appSlug: string;
-  name: string;
-  headSha: string;
-  conclusion: VerdictConclusion;
 };
 
 const SECRET_ENV_KEYS = new Set([
@@ -159,66 +121,6 @@ export function buildSandboxGitHubEnv({
   return cleaned;
 }
 
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const SHA_RE = /^[0-9a-f]{40}$/i;
-
-export function buildVerdictCheckPayload(input: PostVerdictInput): {
-  repo: string;
-  body: {
-    name: string;
-    head_sha: string;
-    status: 'completed';
-    conclusion: VerdictConclusion;
-    output: { title: string; summary: string; text?: string };
-  };
-} {
-  const repo = input.repo.trim();
-  if (!REPO_RE.test(repo)) throw new Error(`Invalid repository slug: ${input.repo}`);
-  const headSha = input.headSha.trim().toLowerCase();
-  if (!SHA_RE.test(headSha)) throw new Error(`Invalid 40-character headSha: ${input.headSha}`);
-  if (input.verdict !== 'PASS' && input.verdict !== 'PASS+NOTES' && input.verdict !== 'FAIL') {
-    throw new Error(`Invalid verdict: ${String(input.verdict)}`);
-  }
-  const card = input.card?.trim();
-  if (!card) throw new Error('Verdict card must name the card the verifier judged against.');
-  const summary = input.summary.trim();
-  if (!summary) throw new Error('Verdict summary must not be empty.');
-  if (!Array.isArray(input.artifacts) || input.artifacts.length === 0) {
-    throw new Error('Verdict artifacts must include at least one exercised feature and its observed artifact.');
-  }
-  const normalizedArtifacts: VerdictArtifact[] = [];
-  for (const entry of input.artifacts) {
-    const feature = typeof entry?.feature === 'string' ? entry.feature.trim() : '';
-    const artifact = typeof entry?.artifact === 'string' ? entry.artifact.trim() : '';
-    if (!feature || !artifact) {
-      throw new Error('Every verdict artifact must include a non-empty feature name and observed artifact.');
-    }
-    normalizedArtifacts.push({ feature, artifact });
-  }
-  const conclusion: VerdictConclusion = input.verdict === 'FAIL' ? 'failure' : 'success';
-  const cardLine = `Card: ${card}`;
-  const artifactSection = [
-    '## Artifacts',
-    ...normalizedArtifacts.map(a => `- **${a.feature}**: ${a.artifact}`),
-  ].join('\n');
-  const details = input.details?.trim();
-  const text = details ? `${cardLine}\n\n${artifactSection}\n\n${details}` : `${cardLine}\n\n${artifactSection}`;
-  return {
-    repo,
-    body: {
-      name: VERDICT_CHECK_NAME,
-      head_sha: headSha,
-      status: 'completed',
-      conclusion,
-      output: {
-        title: input.verdict,
-        summary,
-        text,
-      },
-    },
-  };
-}
-
 export async function mintInstallationToken({
   credentials,
   permissions,
@@ -252,82 +154,4 @@ export async function mintInstallationToken({
     fetchImpl,
   })) as { token: string; expires_at: string };
   return { token: result.token, expiresAt: result.expires_at, installationId: installation.id };
-}
-
-export async function postVerdictCheckRun({
-  credentials,
-  input,
-  fetchImpl = fetch,
-}: {
-  credentials: AppCredentials;
-  input: PostVerdictInput;
-  fetchImpl?: typeof fetch;
-}): Promise<PostVerdictResult> {
-  const { repo, body } = buildVerdictCheckPayload(input);
-  const [owner, repoName] = repo.split('/');
-  const { token } = await mintInstallationToken({
-    credentials,
-    permissions: VERIFIER_TOKEN_PERMISSIONS,
-    repositories: [repoName],
-    owner,
-    fetchImpl,
-  });
-  const data = (await githubApi(`/repos/${repo}/check-runs`, {
-    token,
-    method: 'POST',
-    body,
-    fetchImpl,
-  })) as {
-    id: number;
-    html_url: string;
-    name: string;
-    head_sha: string;
-    conclusion: VerdictConclusion;
-    app?: { id?: number; slug?: string };
-  };
-  return {
-    checkRunId: data.id,
-    htmlUrl: data.html_url,
-    appId: data.app?.id ?? credentials.appId,
-    appSlug: data.app?.slug ?? 'todd-card-verifier',
-    name: data.name,
-    headSha: data.head_sha,
-    conclusion: data.conclusion,
-  };
-}
-
-// Attached exclusively to the Shipping stage's verifier subagent. Build, Babysit, and the
-// Shipping parent session never receive this tool or the verifier private key.
-export function createVerifierVerdictTool(credentials: AppCredentials) {
-  return createTool({
-    id: 'post_verdict_check',
-    description:
-      'Post the Shipping verdict check run (card-verifier/verdict) as todd-card-verifier on a pull request head SHA. Only the independent Shipping verifier has this tool.',
-    inputSchema: jsonSchema<PostVerdictInput>({
-      type: 'object',
-      properties: {
-        repo: { type: 'string', description: 'Repository in owner/name form, e.g. toddwyder/card-machine' },
-        card: { type: 'string', description: 'The Linear card identifier the verifier judged against, e.g. JUL-441' },
-        headSha: { type: 'string', description: '40-character commit SHA of the pull request head being verified' },
-        verdict: { type: 'string', enum: ['PASS', 'PASS+NOTES', 'FAIL'] },
-        summary: { type: 'string', description: 'Concise verdict summary with the key proof results' },
-        artifacts: {
-          type: 'array',
-          minItems: 1,
-          description: 'Verifier-observed artifact for every touched feature from the repository verify skill feature map (record, GitHub state, screen, or server state — never tests alone).',
-          items: {
-            type: 'object',
-            properties: {
-              feature: { type: 'string', description: 'Feature name from the project verify skill feature map' },
-              artifact: { type: 'string', description: 'Concrete observed artifact proving the feature (record, GitHub state/URL, screen, or server state)' },
-            },
-            required: ['feature', 'artifact'],
-          },
-        },
-        details: { type: 'string', description: 'Optional detailed verification notes or failure findings' },
-      },
-      required: ['repo', 'card', 'headSha', 'verdict', 'summary', 'artifacts'],
-    }),
-    execute: async (input) => postVerdictCheckRun({ credentials, input }),
-  });
 }

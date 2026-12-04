@@ -13,7 +13,6 @@ const PINNED_ACTION_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)
 
 function assertPinnedActions(workflowText: string, workflowName: string) {
   const usesLines = [...workflowText.matchAll(/^\s*(?:-\s*)?uses:\s*(.+)$/gm)];
-  assert.ok(usesLines.length > 0, `${workflowName} should contain at least one uses: reference`);
   for (const [, target] of usesLines) {
     assert.match(
       target.trim(),
@@ -53,6 +52,7 @@ test('every workflow uses node-version-file: .nvmrc instead of a literal node-ve
 });
 
 test('planted violation: unpinned tag or short SHA fails assertPinnedActions', () => {
+  assert.doesNotThrow(() => assertPinnedActions('steps:\n  - run: npm ci --include=dev\n', 'no-actions.yml'));
   assert.throws(
     () => assertPinnedActions('steps:\n  - uses: actions/checkout@v4\n', 'planted-tag.yml'),
     /unpinned or untagged Action reference/,

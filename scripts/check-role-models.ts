@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MODEL_SETTINGS_FILE = 'dashboard/lib/model-settings.ts';
+const MODEL_SETTINGS_FILE = 'machine/models.ts';
 const RETIRED_CONFIGS = ['dashboard/config/roles.json', 'dashboard/config/defaults.json'];
 
 const SKIP_DIRS = new Set([
@@ -27,7 +27,6 @@ const SKIP_FILES = new Set([
   'dashboard/config/price-corrections.json',
   'scripts/check-role-models.ts',
   'scripts/check-doc-models.mjs',
-  'scripts/check-agent-brief.ts',
 ]);
 
 const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -225,7 +224,7 @@ function checkJsonValue(relPath: string, value: unknown, failures: string[]): vo
 
 /**
  * Fails when retired model config files exist, when any non-test file other than
- * dashboard/lib/model-settings.ts reads pstack-models.md, or when any non-test
+ * machine/models.ts reads pstack-models.md, or when any non-test
  * code or config file hardcodes a model pick.
  */
 export function checkRoleModels(root = process.cwd()): string[] {

@@ -34,7 +34,10 @@ test('agent instructions use the trial rulebook and the runbook marks Factory re
   assert.doesNotMatch(trial, /scripts\/scorecard\.mjs|stop-ping/);
   assert.doesNotMatch(trial, /15 minutes with no activity|pauses on a runaway/);
   assert.doesNotMatch(trial, /one \$10 total model budget|Spending is \$0|cost readback above \$0 stops/);
-  assert.ok(trial.includes('node scripts/julia-agents.ts'));
+  assert.match(trial, /Cards are stopped for the rebuild/);
+  assert.doesNotMatch(trial, /julia-agents|machine-programs|check-agent-brief/);
+  assert.match(trial, /checks\/no-self-hosted-pr\.ts/);
+  assert.match(trial, /checks\/no-sweeps\.ts/);
   assert.match(read('docs/agents/work-execution.md'), /historical evidence only/);
   const tracker = read('docs/agents/issue-tracker.md');
   assert.match(tracker, /New Julia and machine cards live.*Linear/i);
