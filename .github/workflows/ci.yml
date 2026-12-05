@@ -166,9 +166,9 @@ jobs:
       - name: Install the application's locked dependencies
         run: pnpm install --frozen-lockfile
       - name: Install mission control's locked dependencies
-        run: pnpm install --frozen-lockfile --dir dashboard
+        run: pnpm --dir dashboard install --frozen-lockfile
       - name: Build mission control
-        run: pnpm run build --dir dashboard
+        run: pnpm --dir dashboard run build
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run the e2e suite against the last recorded model answers
