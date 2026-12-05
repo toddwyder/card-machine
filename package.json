@@ -23,7 +23,9 @@
     "test:e2e": "e2e run"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "0.21.1",
     "@linear/sdk": "^104.1.0",
+    "@mastra/acp": "0.4.5",
     "@sentry/node": "^11.0.0",
     "firebase": "13.4.0",
     "firebase-admin": "14.5.1",

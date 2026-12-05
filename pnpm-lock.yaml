@@ -18,9 +18,15 @@ importers:
 
   .:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 0.21.1
+        version: 0.21.1(zod@4.6.7)
       '@linear/sdk':
         specifier: ^104.1.0
         version: 104.1.0(graphql@17.1.0)
+      '@mastra/acp':
+        specifier: 0.4.5
+        version: 0.4.5(@mastra/core@1.86.0(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.186(zod@4.6.7))(bufferutil@4.2.0)(express@5.3.0)(rxjs@7.8.2)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7))(zod@4.6.7)
       '@sentry/node':
         specifier: ^11.0.0
         version: 11.12.0
@@ -1767,6 +1773,12 @@ packages:
   '@lukeed/uuid@2.0.1':
     resolution: {integrity: sha512-qC72D4+CDdjGqJvkFMMEAtancHUQ7/d/tAiHf64z8MopFDmcrtbcJuerDtFceuAfQJ2pDSfCKCtbqoGBNnwg0w==}
     engines: {node: '>=8'}
+
+  '@mastra/acp@0.4.5':
+    resolution: {integrity: sha512-sPJloIcyEP1AkTtFEmwX4+uh2gjhRIUrlkKYQrqEbGWadv3tO+ggdoC8AX/K3TRlsb8iMevZGDl5xPqKLt5SwQ==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      '@mastra/core': '>=1.34.0-0 <2.0.0-0'
 
   '@mastra/agent-browser@0.7.0':
     resolution: {integrity: sha512-ScIJENkVlliA0ujQuwPDAD2vDXgao3F1NWtSYX5hb+rBt+tOcDxw0G5UTiZ6f4Nr4vKvpv96CNbL35MUuzQKgw==}
@@ -8085,6 +8097,13 @@ snapshots:
   '@lukeed/uuid@2.0.1':
     dependencies:
       '@lukeed/csprng': 1.1.0
+
+  '@mastra/acp@0.4.5(@mastra/core@1.86.0(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.186(zod@4.6.7))(bufferutil@4.2.0)(express@5.3.0)(rxjs@7.8.2)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7))(zod@4.6.7)':
+    dependencies:
+      '@agentclientprotocol/sdk': 0.21.1(zod@4.6.7)
+      '@mastra/core': 1.86.0(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.186(zod@4.6.7))(bufferutil@4.2.0)(express@5.3.0)(rxjs@7.8.2)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)
+    transitivePeerDependencies:
+      - zod
 
   '@mastra/agent-browser@0.7.0(@mastra/core@1.86.0(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@7.0.186(zod@4.6.7))(bufferutil@4.2.0)(express@5.3.0)(rxjs@7.8.2)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7))(zod@4.6.7)':
     dependencies:

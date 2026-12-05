@@ -7,7 +7,7 @@
 // that tells the run whether it is alive, moving and on the expected head.
 
 import { createHash } from 'node:crypto';
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { proxyTokens, type ProxyTokens, type UnitToken } from './proxy-tokens.ts';
@@ -20,7 +20,7 @@ export const UNIT_WRAPPER = '/usr/local/sbin/card-machine-run';
 // break the hash taken when the run generated it, so write the SDK's own default here.
 export const SDK_PREVIEW_LINES = 2;
 
-export type UnitRole = 'root' | 'owner' | 'verifier' | 'janitor';
+export type UnitRole = 'root' | 'owner' | 'verifier' | 'janitor' | 'seat';
 
 export interface ProviderEntry {
   name: string;
@@ -177,6 +177,69 @@ export function startUnit(input: StartUnitInput): void {
 export function stopUnit(unit: string, wrapper = UNIT_WRAPPER): void {
   if (!isUnitName(unit)) throw new Error(`"${unit}" is not a card unit name.`);
   runWrapper(['stop', unit], wrapper);
+}
+
+export interface RunUnitInput {
+  role: UnitRole;
+  unit: string;
+  command: string[];
+  /** Text handed to the unit on stdin. */
+  input?: string;
+  /** Hard cap, enforced by systemd on the unit itself. */
+  maxSeconds?: number;
+  wrapper?: string;
+}
+
+export interface RunUnitResult {
+  unit: string;
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+/**
+ * Run one unit to completion and hand back what it printed.
+ *
+ * The wrapper's `run` action blocks on `systemd-run --wait --pipe`, so the caller gets the unit's
+ * whole stdin/stdout exchange with no polling and no timer of our own. It is asynchronous on
+ * purpose: a seat turn takes minutes, and blocking this process would stop every other tool call
+ * in the run. The cap is the unit's own `RuntimeMaxSec`; the child's `timeout` is only a backstop
+ * for a wrapper that is itself stuck.
+ */
+export function runUnit(input: RunUnitInput): Promise<RunUnitResult> {
+  if (!isUnitName(input.unit)) throw new Error(`"${input.unit}" is not a card unit name.`);
+  if (input.command.length === 0) throw new Error('A unit needs a command.');
+  const wrapper = input.wrapper ?? UNIT_WRAPPER;
+  const maxSeconds = input.maxSeconds && input.maxSeconds > 0 ? Math.floor(input.maxSeconds) : 600;
+  const args = ['run', input.role, input.unit, '--max-seconds', String(maxSeconds), '--', ...input.command];
+  return new Promise<RunUnitResult>((resolve, reject) => {
+    const child = spawn(wrapper, args, {
+      env: process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Over the unit's own cap, so the unit stops itself first and this only covers a stuck wrapper.
+      timeout: (maxSeconds + 30) * 1000,
+      killSignal: 'SIGKILL',
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let timedOut = false;
+    child.stdout.on('data', chunk => out.push(Buffer.from(chunk)));
+    child.stderr.on('data', chunk => err.push(Buffer.from(chunk)));
+    child.on('error', reject);
+    child.on('close', status => {
+      if (child.killed) timedOut = true;
+      resolve({
+        unit: input.unit,
+        status,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        timedOut,
+      });
+    });
+    // The wrapper relays this stdin to the unit; a command that reads nothing just ignores it.
+    child.stdin.end(input.input ?? '');
+  });
 }
 
 /** The first whitespace-separated word of a `systemctl` column line. */

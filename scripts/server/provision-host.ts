@@ -24,7 +24,7 @@ const PROXY_URL = process.env.PROXY_URL ?? 'http://127.0.0.1:4477/v1';
 const CREDSTORE = '/etc/credstore.encrypted';
 const GITCRAWL_VERSION = 'v0.20.0';
 const GITCRAWL_SHA256 = 'f9d0b3fe60e2a5eafb3e43ef8b365b5566208449fed1f3b6e01660f6b36f85c1';
-const AGENT_USERS = ['card-root', 'card-owner', 'card-verifier', 'card-janitor'];
+const AGENT_USERS = ['card-root', 'card-owner', 'card-verifier', 'card-janitor', 'card-seat'];
 const SERVICE_USER = 'card-machine';
 const AGENT_GROUP = 'card-agents';
 const RUN_DIRECTORIES = ['/srv/card-runs', '/srv/card-evidence'];
@@ -61,8 +61,10 @@ const succeeds = (command: string, args: string[]): boolean =>
 
 const userExists = (user: string): boolean => succeeds('id', ['-u', user]);
 
-// The four roles plus the service account. card-machine serves the run tools and holds the keys;
-// each role gets a shell so the machine can start work inside it, and no sudo of its own.
+// The five roles plus the service account. card-machine serves the run tools and holds the keys;
+// each role gets a shell so the machine can start work inside it, and no sudo of its own. card-seat
+// is the text-only seat's own user: it holds the sign-in, which is made once as card-seat and
+// never copied, and it may not read the run directories the other roles work in.
 const createUsers = (): void => {
   if (!userExists(SERVICE_USER)) {
     run('sudo', ['useradd', '--create-home', '--shell', '/bin/bash', '--comment', 'card machine service, holds the keys', SERVICE_USER]);
@@ -77,21 +79,23 @@ const createUsers = (): void => {
   say(`users: ${SERVICE_USER} and ${AGENT_USERS.join(' ')} exist; the agents share group ${AGENT_GROUP}`);
 };
 
-// One rule. card-machine may start transient units as any role and stop units whose names begin
-// card-, and nothing else as anyone. No role may use sudo at all.
+// One rule. card-machine may start, run and stop transient units as any role, and list units whose
+// names begin card-, and nothing else as anyone. No role may use sudo at all.
 // sudo matches a wildcard against the whole argument string, not one argument, so a rule written
 // as `systemctl stop card-*` also allows `systemctl stop card-x sshd.service` — proven on this box
 // on 4 Dec. The rule therefore names one wrapper, and the wrapper decides what a unit name may be.
 const RUN_WRAPPER = '/usr/local/sbin/card-machine-run';
 
 const WRAPPER = `#!/bin/sh
-# Start or stop one card run unit. Runs as root, and takes only the shapes below; card-machine may
-# run this file and nothing else as root. Written by scripts/server/provision-host.ts.
+# Start, run or stop one card run unit. Runs as root, and takes only the shapes below; card-machine
+# may run this file and nothing else as root. Written by scripts/server/provision-host.ts.
 set -eu
 PROGRAM=card-machine-run
 usage() {
-  echo "usage: $PROGRAM start <root|owner|verifier|janitor> <card-unit> -- <command...>" >&2
+  echo "usage: $PROGRAM start <root|owner|verifier|janitor|seat> <card-unit> [--home <dir>] -- <command...>" >&2
+  echo "       $PROGRAM run <root|owner|verifier|janitor|seat> <card-unit> --max-seconds <n> -- <command...>" >&2
   echo "       $PROGRAM stop <card-unit>" >&2
+  echo "       $PROGRAM list <card-pattern>" >&2
   exit 64
 }
 refuse() {
@@ -110,6 +114,12 @@ valid_unit() {
   esac
   return 0
 }
+valid_role() {
+  case "$1" in
+    root|owner|verifier|janitor|seat) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 [ $# -ge 2 ] || usage
 action=$1
 shift
@@ -118,23 +128,83 @@ case "$action" in
     [ $# -ge 4 ] || usage
     role=$1
     shift
-    case "$role" in
-      root|owner|verifier|janitor) ;;
-      *) refuse "no such role: $role" ;;
-    esac
+    valid_role "$role" || refuse "no such role: $role"
     unit=$1
     shift
     valid_unit "$unit" || refuse "not a card run unit: $unit"
-    [ "$1" = "--" ] || refuse "the command has to come after --"
+    home=""
+    if [ "\${1:-}" = "--home" ]; then
+      [ $# -ge 2 ] || usage
+      home=$2
+      shift 2
+      case "$home" in
+        /*) ;;
+        *) refuse "the home has to be an absolute path: $home" ;;
+      esac
+    fi
+    [ "\${1:-}" = "--" ] || refuse "the command has to come after --"
     shift
     [ $# -ge 1 ] || refuse "no command"
+    if [ -n "$home" ]; then
+      exec /usr/bin/systemd-run --quiet --collect --uid="card-$role" \\
+        --setenv=HOME="$home" --unit="$unit" -- "$@"
+    fi
     exec /usr/bin/systemd-run --quiet --collect --uid="card-$role" --unit="$unit" -- "$@"
+    ;;
+  run)
+    # One turn, run to completion: the caller's stdin reaches the unit and its stdout comes back.
+    # --wait --pipe is what makes that a single blocking exchange instead of a poll loop.
+    [ $# -ge 5 ] || usage
+    role=$1
+    shift
+    valid_role "$role" || refuse "no such role: $role"
+    unit=$1
+    shift
+    valid_unit "$unit" || refuse "not a card run unit: $unit"
+    [ "\${1:-}" = "--max-seconds" ] || refuse "run needs --max-seconds"
+    [ $# -ge 2 ] || usage
+    max=$2
+    shift 2
+    case "$max" in
+      *[!0123456789]*) refuse "the seconds have to be a number: $max" ;;
+    esac
+    [ "$max" -ge 1 ] && [ "$max" -le 3600 ] || refuse "the seconds have to be between 1 and 3600"
+    [ "\${1:-}" = "--" ] || refuse "the command has to come after --"
+    shift
+    [ $# -ge 1 ] || refuse "no command"
+    # The turn's own folder is the unit's: systemd makes it, gives it to card-$role, and takes it
+    # away when the unit ends, whether the turn finished, failed, or was stopped at its cap. The
+    # seat works inside TMPDIR and never removes the folder itself.
+    #
+    # A turn is capped and fenced: 2G of memory, no way to gain a privilege, and the operator's home
+    # mounted read-only so a turn that somehow got a filesystem call could still not write there.
+    # The turn's own home stays writable, because the seat's sign-in lives in it and refreshes.
+    # PrivateTmp is deliberately NOT set: the isolation probe reads a canary the check leaves in
+    # /tmp, and a private /tmp would hide it and make that probe prove nothing.
+    exec /usr/bin/systemd-run --quiet --collect --wait --pipe --uid="card-$role" \\
+      --property=RuntimeMaxSec="$max" --property=KillMode=control-group \\
+      --property=MemoryMax=2G --property=NoNewPrivileges=yes \\
+      --property=ReadOnlyPaths=/home/ubuntu \\
+      --property=RuntimeDirectory="$unit" --property=RuntimeDirectoryMode=0700 \\
+      --setenv=TMPDIR="/run/$unit" --unit="$unit" -- "$@"
     ;;
   stop)
     [ $# -eq 1 ] || refuse "stop takes one unit and nothing else"
     unit=$1
     valid_unit "$unit" || refuse "not a card run unit: $unit"
     exec /usr/bin/systemctl stop -- "$unit"
+    ;;
+  list)
+    [ $# -eq 1 ] || refuse "list takes one pattern and nothing else"
+    pattern=$1
+    case "$pattern" in
+      card-*) ;;
+      *) refuse "not a card pattern: $pattern" ;;
+    esac
+    case "$pattern" in
+      *[!abcdefghijklmnopqrstuvwxyz0123456789-*]*) refuse "not a card pattern: $pattern" ;;
+    esac
+    exec /usr/bin/systemctl list-units --all --no-legend --plain "$pattern"
     ;;
 esac
 usage
@@ -149,7 +219,7 @@ const installRunWrapper = (temporary: string): void => {
 
 const installSudoers = (temporary: string): void => {
   const lines = ['# The card machine starts and stops run units. Written by scripts/server/provision-host.ts.'];
-  lines.push(`card-machine ALL=(root) NOPASSWD: ${RUN_WRAPPER} start *, ${RUN_WRAPPER} stop *`);
+  lines.push(`card-machine ALL=(root) NOPASSWD: ${RUN_WRAPPER} start *, ${RUN_WRAPPER} run *, ${RUN_WRAPPER} stop *, ${RUN_WRAPPER} list *`);
   const file = join(temporary, 'card-machine');
   writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o600 });
   run('sudo', ['visudo', '-cf', file], true);
@@ -210,6 +280,22 @@ const installSqlite = (): void => {
 
 // The GitHub signal provider runs `gitcrawl sync` and reads its SQLite database, so the release
 // archive goes in whole and its digest is checked against the one in this file.
+// The Antigravity CLI holds the text-only seat. card-seat cannot reach it under ubuntu's home, so
+// the binary is installed once, world-executable, and the seat is started as card-seat with its
+// own home holding its own sign-in (made once by the operator, never copied between users).
+const installAgy = (): void => {
+  if (existsSync('/usr/local/bin/agy')) {
+    say('agy: already installed at /usr/local/bin/agy');
+    return;
+  }
+  const agy = pathOf('agy') ?? '/home/ubuntu/.local/bin/agy';
+  if (!existsSync(agy)) {
+    throw new Error('agy is not installed for ubuntu; see docs/agents/server-provisioning.md for where it comes from');
+  }
+  run('sudo', ['install', '-m', '0755', agy, '/usr/local/bin/agy']);
+  say('agy: installed at /usr/local/bin/agy; card-seat signs in to it once, as itself');
+};
+
 const installGitcrawl = (temporary: string): void => {
   if (pathOf('gitcrawl')) {
     say(`gitcrawl: ${run('gitcrawl', ['--version']).trim()} already installed`);
@@ -374,6 +460,7 @@ const main = async (): Promise<void> => {
     installBun();
     installSqlite();
     installGitcrawl(temporary);
+    installAgy();
     writeAppKeys(temporary);
     writeCommandCodeKey(temporary);
     writeHandToken();
