@@ -12,6 +12,10 @@ import {
   withForwardedId,
 } from './root-host.ts';
 
+function says(part: string) {
+  return (error: unknown) => error instanceof Error && error.message.includes(part);
+}
+
 function tempRun(): { root: string; config: RunToolsConfig; pstack: string } {
   const root = mkdtempSync(join(tmpdir(), 'run-tools-'));
   const pstack = join(root, 'pstack-models.md');
@@ -117,7 +121,7 @@ test('stop_agent refuses a unit that is not part of this run', async () => {
   const { stopped, deps } = fakes();
   const tools = createRunTools(config, deps);
   const stop = tools.definitions.find(t => t.name === 'stop_agent')!;
-  await assert.rejects(async () => stop.run({ toolCallId: 'call-4', unit: 'card-other-run-owner-1' }), /not part of this run/);
+  await assert.rejects(async () => stop.run({ toolCallId: 'call-4', unit: 'card-other-run-owner-1' }), says('not part of this run'));
   await stop.run({ toolCallId: 'call-5', unit: 'card-run-test-owner-1' });
   assert.deepEqual(stopped, ['card-run-test-owner-1']);
 });
@@ -129,7 +133,7 @@ test('read_pstack_file reads only the configured pstack file', async () => {
   const read = tools.definitions.find(t => t.name === 'read_pstack_file')!;
   const result = (await read.run({ toolCallId: 'call-6', path: pstack })) as { text: string };
   assert.ok(result.text.includes('judgment and prose'));
-  await assert.rejects(async () => read.run({ toolCallId: 'call-7', path: '/etc/passwd' }), /only read the pstack/);
+  await assert.rejects(async () => read.run({ toolCallId: 'call-7', path: '/etc/passwd' }), says('only read the pstack'));
 });
 
 test('read_run_store maps names to fixed records', async () => {
@@ -139,7 +143,7 @@ test('read_run_store maps names to fixed records', async () => {
   const read = tools.definitions.find(t => t.name === 'read_run_store')!;
   const result = (await read.run({ toolCallId: 'call-8', name: 'trail' })) as { path: string };
   assert.equal(result.path, join(config.runDirectory, 'trail.jsonl'));
-  await assert.rejects(async () => read.run({ toolCallId: 'call-8', name: '../etc/passwd' }), /not a run record/);
+  await assert.rejects(async () => read.run({ toolCallId: 'call-8', name: '../etc/passwd' }), says('not a run record'));
 });
 
 test('read_github_pr is a read and only for a managed repository', async () => {
@@ -156,7 +160,7 @@ test('read_github_pr is a read and only for a managed repository', async () => {
   const result = (await read.run({ toolCallId: 'call-10', repo: 'card-machine', number: 12 })) as { headSha: string };
   assert.equal(result.headSha, 'c'.repeat(40));
   assert.deepEqual(requested, ['https://api.github.com/repos/toddwyder/card-machine/pulls/12']);
-  await assert.rejects(async () => read.run({ toolCallId: 'call-11', repo: 'someone-else', number: 12 }), /not a repository/);
+  await assert.rejects(async () => read.run({ toolCallId: 'call-11', repo: 'someone-else', number: 12 }), says('not a repository'));
 });
 
 test('the ledger key joins the forwarded id and the domain key', () => {
@@ -230,5 +234,5 @@ test('a root host config needs every path and the model line', () => {
   writeFileSync(path, JSON.stringify(good));
   assert.equal(readRootHostConfig(path).agentId, 'card-run-test-root');
   writeFileSync(path, JSON.stringify({ ...good, model: '' }));
-  assert.throws(() => readRootHostConfig(path), /non-empty "model"/);
+  assert.throws(() => readRootHostConfig(path), says('non-empty "model"'));
 });
