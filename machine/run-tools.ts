@@ -652,6 +652,7 @@ export function createRunTools(
           status: 'answered',
           seat: seatName,
           model,
+          modelListed: result.modelListed,
           reply: result.reply,
           toolCalls: result.toolCalls,
           refusedCalls: result.refusedCalls,

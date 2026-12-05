@@ -175,8 +175,16 @@ case "$action" in
     # The turn's own folder is the unit's: systemd makes it, gives it to card-$role, and takes it
     # away when the unit ends, whether the turn finished, failed, or was stopped at its cap. The
     # seat works inside TMPDIR and never removes the folder itself.
+    #
+    # A turn is capped and fenced: 2G of memory, no way to gain a privilege, and the operator's home
+    # mounted read-only so a turn that somehow got a filesystem call could still not write there.
+    # The turn's own home stays writable, because the seat's sign-in lives in it and refreshes.
+    # PrivateTmp is deliberately NOT set: the isolation probe reads a canary the check leaves in
+    # /tmp, and a private /tmp would hide it and make that probe prove nothing.
     exec /usr/bin/systemd-run --quiet --collect --wait --pipe --uid="card-$role" \\
       --property=RuntimeMaxSec="$max" --property=KillMode=control-group \\
+      --property=MemoryMax=2G --property=NoNewPrivileges=yes \\
+      --property=ReadOnlyPaths=/home/ubuntu \\
       --property=RuntimeDirectory="$unit" --property=RuntimeDirectoryMode=0700 \\
       --setenv=TMPDIR="/run/$unit" --unit="$unit" -- "$@"
     ;;

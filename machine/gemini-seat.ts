@@ -91,6 +91,24 @@ export function rejection(options: Array<{ optionId: string; kind?: string }>): 
 }
 
 /**
+ * The one answer both permission routes give. The agent reaches the machine down one of two
+ * paths — the client the package builds, and the package's own `onPermissionRequest` hook — and
+ * neither may fall through to the package's default, which takes the first option the agent
+ * offers (normally "allow once"). Both paths call this, and it counts what it answered, so the
+ * report and the card trail count each request once whichever path carried it.
+ */
+export function answerPermission(
+  counts: RefusalCounts,
+  options: Array<{ optionId: string; kind?: string }>,
+): { outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' } } {
+  counts.permissionRequests += 1;
+  counts.refusedPermissionRequests += 1;
+  const answer = rejection(options);
+  if (answer.outcome === 'selected') return { outcome: answer };
+  return { outcome: { outcome: 'cancelled' } };
+}
+
+/**
  * Wrap the package's client so that every request but the streaming of text is
  * refused, and nothing depends on the package's default permission answer.
  */
@@ -106,11 +124,9 @@ export function refusingClient(counts: RefusalCounts) {
       return defaultClient.sessionUpdate(notification);
     },
     async requestPermission(request) {
-      counts.permissionRequests += 1;
-      counts.refusedPermissionRequests += 1;
-      const answer = rejection(request.options);
-      if (answer.outcome === 'selected') return { outcome: answer };
-      return { outcome: { outcome: 'cancelled' } };
+      // This is the live path: the package wraps whatever `createClient` returns in its own
+      // `ClientSideConnection`, so this method answers every permission request the agent makes.
+      return answerPermission(counts, request.options);
     },
     async readTextFile() {
       return refuse('read a file');
@@ -182,13 +198,11 @@ export async function runSeatTurn(config: SeatConfig): Promise<SeatResult> {
       persistSession: false,
       initialize: { clientCapabilities: SEAT_CAPABILITIES },
       createClient: refusingClient(counts),
-      onPermissionRequest: async (request) => {
-        counts.permissionRequests += 1;
-        counts.refusedPermissionRequests += 1;
-        const answer = rejection(request.options);
-        if (answer.outcome === 'selected') return { outcome: answer };
-        return { outcome: { outcome: 'cancelled' } };
-      },
+      // A second lock on the same rule. With `createClient` set, the package never calls this hook
+      // (its own client's `requestPermission` is the one that runs), so it is dead code today; it
+      // stays so that a future change to how the package builds its client cannot quietly leave
+      // the default answer — the first option, usually "allow once" — in place.
+      onPermissionRequest: async (request) => answerPermission(counts, request.options),
     });
 
     availableModels = (await agent.getAvailableModels()).map((model) => String(model.modelId));

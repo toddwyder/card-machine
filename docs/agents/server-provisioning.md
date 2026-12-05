@@ -51,6 +51,13 @@ systemd `RuntimeDirectory` named after the unit, owned by `card-<role>` and hand
 `TMPDIR`, which systemd removes when the unit ends. The seat works inside it and never deletes, so no
 machine code deletes anything at all — the unit manager does. No agent user has sudo.
 
+A `run` turn is also fenced by systemd, not by the code inside it: `MemoryMax=2G`, `NoNewPrivileges=yes`
+so nothing can gain a privilege it did not start with, and `/home/ubuntu` mounted read-only, so even a
+turn that found a way to a filesystem call could not write into the operator's home. The turn's own
+home stays writable, because the seat's sign-in lives there and refreshes. `PrivateTmp` is deliberately
+not set: the route check leaves a canary in `/tmp` for the isolation probe and a private `/tmp` would
+hide it, so the probe would prove nothing.
+
 The wrapper exists because sudo matches a wildcard against the whole argument string, not one
 argument: `systemctl stop card-*` also allowed `systemctl stop card-x sshd.service`, which was proven
 on this box on 4 Dec and would have let the machine stop any unit by name. `evidence/server-setup/live-proof.sh`

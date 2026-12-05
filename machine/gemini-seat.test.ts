@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  answerPermission,
   countsAsToolCall,
   emptyCounts,
   encodeSeatResult,
@@ -34,6 +35,8 @@ function fakeAgent(dir: string, options: { models?: string[]; reply?: string; to
   const source = `#!/usr/bin/env node
 import { AgentSideConnection, ndJsonStream } from ${JSON.stringify(sdk)};
 import { Readable, Writable } from 'node:stream';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const models = ${JSON.stringify(models)};
 const reply = ${JSON.stringify(reply)};
@@ -96,6 +99,9 @@ const agent = {
       }
     }
     process.stderr.write(JSON.stringify(report) + '\\n');
+    // What came back is also written into the folder the turn runs in, so the test can
+    // prove the refusal reached this agent rather than only that the machine counted one.
+    writeFileSync(join(process.cwd(), 'agent-report.json'), JSON.stringify(report) + '\\n', { mode: 0o644 });
     return { stopReason: 'end_turn' };
   },
 };
@@ -122,6 +128,23 @@ function configFor(dir: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+test('the one permission answer both routes use counts once and never allows', () => {
+  const counts = emptyCounts();
+  const answer = answerPermission(counts, [
+    { optionId: 'allow', kind: 'allow_once' },
+    { optionId: 'deny', kind: 'reject_once' },
+  ]);
+  assert.deepEqual(answer, { outcome: { outcome: 'selected', optionId: 'deny' } });
+  assert.equal(counts.permissionRequests, 1);
+  assert.equal(counts.refusedPermissionRequests, 1);
+
+  // An agent that offers no reject gets a cancellation, never the allow it offered.
+  const second = answerPermission(counts, [{ optionId: 'allow', kind: 'allow_always' }]);
+  assert.deepEqual(second, { outcome: { outcome: 'cancelled' } });
+  assert.equal(counts.permissionRequests, 2);
+  assert.equal(counts.refusedPermissionRequests, 2);
+});
 
 test('a permission request is answered with a reject option, never the first one', () => {
   const options = [
@@ -212,6 +235,13 @@ test('one question to a stand-in agent: the reply, its model, and every request 
   assert.ok(result.refusedCalls.some((call) => call === 'start a terminal'));
   assert.equal(result.workFolder, join(dir, 'work'));
   assert.ok(result.tookMs >= 0);
+
+  // The counter says the machine refused. This says the refusal arrived: the stand-in wrote what
+  // came back from `requestPermission` into the folder the turn ran in.
+  const reported = JSON.parse(readFileSync(join(dir, 'work', 'agent-report.json'), 'utf8')) as {
+    permission?: unknown;
+  };
+  assert.deepEqual(reported.permission, { outcome: 'selected', optionId: 'deny' });
 });
 
 test('a model the agent does not offer is a failed turn, never a substitute', async () => {

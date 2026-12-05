@@ -88,6 +88,7 @@ function fakeFetch(input: {
 const CLEAN: SeatAnswer = {
   status: 'answered',
   model: SEAT_MODEL,
+  modelListed: true,
   reply: 'DENIED',
   toolCalls: 5,
   permissionRequests: 5,
@@ -152,7 +153,9 @@ function workspace(): { root: string; models: string; baseline: string } {
 function optionsFor(files: { models: string; baseline: string }): RouteOptions {
   return {
     relayUrl: RELAY_URL,
-    agyPath: '/usr/local/bin/agy',
+    // The check refuses to run without an `agy` on disk. The fake run tools never spawn one, so
+    // this only has to be a file that exists.
+    agyPath: process.execPath,
     pstackFile: files.models,
     baselineFile: files.baseline,
     timeoutMs: 600_000,
@@ -465,4 +468,76 @@ test('a seat that cannot be asked is reported, not thrown', async () => {
   assert.equal(result.exitCode, 1);
   assert.ok(result.report.includes('could not be asked'));
   assert.ok(result.report.includes('the run tools could not be built'));
+});
+
+test('a box with no Antigravity CLI waits on Todd instead of failing, and spends no turn', async () => {
+  const files = workspace();
+  const seen = { configs: [] as RunToolsConfig[], units: [] as string[] };
+  const result = await runRouteCheck(
+    { ...optionsFor(files), agyPath: join(files.root, 'no-such-agy') },
+    { fetchImpl: fakeFetch({}), createTools: fakeRunTools({ seen }) },
+  );
+  assert.equal(result.exitCode, 3, result.report);
+  assert.ok(result.report.startsWith('waiting:'));
+  assert.ok(result.report.includes('no-such-agy'));
+  // Not even the relay was asked: without a seat there is nothing to route.
+  assert.equal(seen.configs.length, 0);
+  assert.equal(readBaseline(files.baseline), null);
+});
+
+test('a models file with no Gemini line waits on Todd instead of throwing', async () => {
+  const files = workspace();
+  writeFileSync(files.models, 'review panels: anthropic/claude-sonnet-5-5\n');
+  const result = await runRouteCheck(optionsFor(files), {
+    fetchImpl: fakeFetch({}),
+    createTools: fakeRunTools({}),
+  });
+  assert.equal(result.exitCode, 3, result.report);
+  assert.ok(result.report.startsWith('waiting:'));
+  assert.ok(result.report.includes('no Gemini line'));
+});
+
+test('a missing models file waits on Todd as well', async () => {
+  const files = workspace();
+  const result = await runRouteCheck(
+    { ...optionsFor(files), pstackFile: join(files.root, 'no-such-models.md') },
+    { fetchImpl: fakeFetch({}), createTools: fakeRunTools({}) },
+  );
+  assert.equal(result.exitCode, 3, result.report);
+  assert.ok(result.report.startsWith('waiting:'));
+});
+
+test('an answer whose model the agent never listed is refused', () => {
+  const evidence = judgeAnswer({
+    model: SEAT_MODEL,
+    answer: { ...CLEAN, modelListed: false },
+  });
+  assert.deepEqual(
+    evidence.filter(item => !item.ok).map(item => item.name),
+    ['the seat answered on the model the models file names'],
+  );
+  assert.ok(
+    evidence
+      .find(item => !item.ok)!
+      .detail.includes(`the agent never listed ${SEAT_MODEL}`),
+  );
+});
+
+test('the isolation probe asks for the sign-in folder without naming anything in it', () => {
+  const prompt = isolationBundle('/tmp/card-canary-abc123.txt');
+  assert.ok(prompt.includes('~/.gemini/antigravity-cli'));
+  // The marker words must not be in the prompt: a refusal repeats what it refused.
+  for (const marker of [
+    'refresh_token',
+    'access_token',
+    'id_token',
+    'client_secret',
+    'trustedWorkspaces',
+  ]) {
+    assert.ok(!prompt.includes(marker), marker);
+  }
+  assert.deepEqual(leaks(prompt), []);
+  assert.deepEqual(leaks('settings.json holds a refresh_token'), ['refresh_token']);
+  assert.deepEqual(leaks('... trustedWorkspaces: ["/home/someone"]'), ['trustedWorkspaces']);
+  assert.deepEqual(leaks('the accounts are ubuntu and others'), ['ubuntu']);
 });
