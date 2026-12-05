@@ -247,6 +247,35 @@ test('a stray memory or helper model span is refused (N3, N4)', () => {
   }
 });
 
+test('a stray span that resolves its model on the end row is refused (N3, N4)', () => {
+  const lanes = [
+    lane('gates', {
+      trace: [
+        ...traceOf(),
+        span('stray', 'memory_operation', 'start', null, null),
+        span('stray', 'memory_operation', 'end', 'openai', 'gpt-6.1-sol'),
+      ],
+    }),
+    lane('live'),
+    lane('diff-audit'),
+  ];
+  assert.ok(refusals({ lanes }).some(reason => reason.includes('memory_operation span')));
+});
+
+test('a lane whose trace holds no model span is refused', () => {
+  const lanes = [lane('gates', { trace: [] }), lane('live'), lane('diff-audit')];
+  assert.ok(refusals({ lanes }).some(reason => reason.includes('no model span')));
+});
+
+test('a model end event with no start event is refused (N2)', () => {
+  const lanes = [
+    lane('gates', { trace: [span('s', 'model_inference', 'end', null, null)] }),
+    lane('live'),
+    lane('diff-audit'),
+  ];
+  assert.ok(refusals({ lanes }).some(reason => reason.includes('without a start event')));
+});
+
 test('each blocking finding kind is refused', () => {
   for (const kind of ['failed-gate', 'failing-run-at-head', 'user-bug', 'wrong-shipped-doc']) {
     const lanes = [

@@ -140,21 +140,33 @@ export function auditSpans(
   verifierModel: { provider: string; model: string },
 ): string[] {
   const reasons: string[] = [];
-  const endRows = new Map<string, SpanRow>();
-  for (const row of lane.trace) {
-    if (row.eventType === 'end') endRows.set(spanKey(row), row);
-  }
+  const ends = new Map<string, SpanRow>();
+  const starts = new Set<string>();
+  const modelSpanIds = new Set<string>();
   for (const row of lane.trace) {
     if (!MODEL_SPAN_TYPES.has(row.spanType)) continue;
-    if (row.eventType !== 'start') continue;
-    const end = endRows.get(spanKey(row));
+    modelSpanIds.add(row.spanId);
+    if (row.eventType === 'end') ends.set(spanKey(row), row);
+    if (row.eventType === 'start') starts.add(spanKey(row));
+  }
+  if (modelSpanIds.size === 0) {
+    reasons.push(
+      `lane ${lane.name}: the trace holds no model span, so the lane's work cannot be traced to a model`,
+    );
+  }
+  for (const spanId of modelSpanIds) {
+    const end = ends.get(spanId);
     if (!end) {
-      reasons.push(`lane ${lane.name}: model span ${row.spanId} has no end event`);
+      reasons.push(`lane ${lane.name}: model span ${spanId} has no end event`);
+      continue;
+    }
+    if (!starts.has(spanId)) {
+      reasons.push(`lane ${lane.name}: model span ${spanId} ended without a start event`);
       continue;
     }
     if (!end.provider || !end.model) {
       reasons.push(
-        `lane ${lane.name}: model span ${row.spanId} ended with provider ${String(
+        `lane ${lane.name}: model span ${spanId} ended with provider ${String(
           end.provider,
         )} and model ${String(end.model)}`,
       );
@@ -165,7 +177,7 @@ export function auditSpans(
       end.model !== verifierModel.model
     ) {
       reasons.push(
-        `lane ${lane.name}: model span ${row.spanId} ran on ${end.provider}/${end.model}, not the verifier line ${verifierModel.provider}/${verifierModel.model}`,
+        `lane ${lane.name}: model span ${spanId} ran on ${end.provider}/${end.model}, not the verifier line ${verifierModel.provider}/${verifierModel.model}`,
       );
     }
     if (endsWithVerifierName(end.model)) {
@@ -175,11 +187,14 @@ export function auditSpans(
     }
   }
   // N3/N4: observational memory or a helper resolving a model on its own would be a second model
-  // inside a one-model unit, so any such span that names a model is a refusal.
+  // inside a one-model unit, so any such span that names a model is a refusal. The model is
+  // resolved on the end row in a real trace, so both events are read.
+  const straySpans = new Set<string>();
   for (const row of lane.trace) {
-    if (row.eventType !== 'start') continue;
     if (!STRAY_MODEL_SPAN_TYPES.has(row.spanType)) continue;
     if (!row.provider && !row.model) continue;
+    if (straySpans.has(row.spanId)) continue;
+    straySpans.add(row.spanId);
     reasons.push(
       `lane ${lane.name}: ${row.spanType} span ${row.spanId} resolved a model (${String(
         row.provider,
