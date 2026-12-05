@@ -254,7 +254,9 @@ export function geminiWaitNotice(
   nextRetryMs: number,
 ): string {
   const minutes = Math.max(1, Math.round(nextRetryMs / 60_000));
-  return `The ${seat} seat is waiting for bertha since ${since}: ${reason}. Root asks again in ${minutes} minute${minutes === 1 ? '' : 's'}; no other model answers in its place.`;
+  // Nothing here runs on a timer: the audit cycle Root already has is what comes back to this seat.
+  // So the notice says when the seat will answer again if asked, never that a retry is scheduled.
+  return `The ${seat} seat is waiting for bertha since ${since}: ${reason}. It will not answer before ${minutes} minute${minutes === 1 ? '' : 's'} have passed, and Root should ask again then; no other model answers in its place.`;
 }
 
 export function loadRunToolsConfig(path: string): RunToolsConfig {

@@ -237,6 +237,12 @@ export function createRunner(config: RunnerConfig, deps: RunnerDeps): {
       try {
         const job = await deps.runJob({ model: body.model, bundle: body.bundle });
         const tookMs = deps.now().getTime() - started;
+        // A folder left behind is a route problem, not an answer problem: it is said out loud here
+        // and judged by the laptop check, and the seat still gets the reply. The runner does not
+        // sweep leftovers at startup, because it cannot tell its own from another job's.
+        if (!job.jobFolderRemoved) {
+          console.warn(`the job folder was left behind after a turn on ${job.reportedModel ?? 'no model'}`);
+        }
         if (job.failed) {
           return {
             status: 502,
@@ -278,15 +284,22 @@ export async function runAgyJob(
   job: { model: string; bundle: string },
 ): Promise<AgyJobResult> {
   const folder = join(config.jobRoot, `job-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
   const settingsPath = join(folder, 'settings.json');
   const denySettings = denyEveryToolSettings();
-  writeFileSync(settingsPath, JSON.stringify(denySettings), { mode: 0o600 });
-  // Windows ignores the mode above; reading the file back is what proves the turn got the deny file.
-  const settingsDenyAll = readFileSync(settingsPath, 'utf8') === JSON.stringify(denySettings);
   let jobFolderRemoved = false;
   let outcome: Omit<AgyJobResult, 'jobFolderRemoved'> | undefined;
   try {
+    // The folder is made inside the try so a failed write still reaches the cleanup below.
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    writeFileSync(settingsPath, JSON.stringify(denySettings), { mode: 0o600 });
+    // Windows ignores the mode above; reading the file back is what proves the turn got the deny file.
+    // A read that throws is the same answer as a read that differs: the file is not there as written.
+    let settingsDenyAll = false;
+    try {
+      settingsDenyAll = readFileSync(settingsPath, 'utf8') === JSON.stringify(denySettings);
+    } catch {
+      settingsDenyAll = false;
+    }
     const run = await new Promise<{ output: string; exitStatus: number; spawnError: string }>(resolvePromise => {
       // A turn whose deny file did not survive the write would run every tool, so it never starts.
       if (!settingsDenyAll) {
@@ -299,12 +312,33 @@ export async function runAgyJob(
       }
       const child = spawn(config.agyPath, agyArguments(job.model, settingsPath), {
         cwd: folder,
+        // Node's own timeout ends the direct child. The group signal below reaches whatever the
+        // turn started, so a grandchild holding the pipes cannot keep this job busy forever.
         timeout: config.timeoutMs,
+        killSignal: 'SIGKILL',
         stdio: ['pipe', 'pipe', 'pipe'],
+        // A detached child is its own process group, which is what lets the group signal reach
+        // every process the turn started. On Windows there is no group signal, so only the child dies.
+        detached: process.platform !== 'win32',
       });
       let stdout = '';
       let stderr = '';
       let spawnError = '';
+      const finish = (code: number | null): void => {
+        resolvePromise({
+          output: stdout.length > 0 ? `${stdout}\n${stderr}` : stderr,
+          exitStatus: typeof code === 'number' ? code : 1,
+          spawnError,
+        });
+      };
+      const endTurn = (): void => {
+        try {
+          if (process.platform === 'win32' || child.pid === undefined) child.kill('SIGKILL');
+          else process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // Already gone: `close` carries the exit status.
+        }
+      };
       child.stdout?.on('data', (chunk: Buffer) => {
         stdout += chunk.toString('utf8');
       });
@@ -314,16 +348,15 @@ export async function runAgyJob(
       child.on('error', (error: Error) => {
         spawnError = String(error.message);
       });
-      child.on('close', (code: number | null) => {
-        resolvePromise({
-          output: stdout.length > 0 ? `${stdout}\n${stderr}` : stderr,
-          exitStatus: typeof code === 'number' ? code : 1,
-          spawnError,
-        });
+      // Node raises this signal itself when its timeout starts the kill, so the deadline needs no
+      // timer of its own: this is the one place that ends the turn's whole process group.
+      child.on('exit', (_code: number | null, signal: string | null) => {
+        if (signal === 'SIGKILL') {
+          spawnError = spawnError || `agy ran past ${Math.round(config.timeoutMs / 1000)} seconds and was stopped`;
+          endTurn();
+        }
       });
-      child.stdin?.on('error', (error: Error) => {
-        spawnError = spawnError || `agy's input closed: ${error.message}`;
-      });
+      child.on('close', finish);
       child.stdin?.write(bundleLine(job.bundle));
       child.stdin?.end();
     });

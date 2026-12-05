@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -420,4 +420,39 @@ test('the socket refuses a stranger before it reads a byte, and caps what a frie
   } finally {
     await serverRunner.close();
   }
+});
+
+test('a turn that leaves a process behind is ended, so the runner is free for the next seat', async () => {
+  if (process.platform === 'win32') {
+    return;
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'gemini-runner-'));
+  const jobRoot = join(scratch, 'jobs');
+  const slow = join(scratch, 'slow-agy.sh');
+  // The stand-in forks a child that holds the pipes open and then sleeps, which is the shape that
+  // keeps Node's own timeout from ever reaching `close`.
+  writeFileSync(
+    slow,
+    [
+      '#!/bin/sh',
+      'cat > /dev/null',
+      'sleep 30 &',
+      'sleep 30',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  chmodSync(slow, 0o755);
+  const started = Date.now();
+  mkdirSync(jobRoot, { recursive: true });
+  const result = await runAgyJob({ ...config({ jobRoot, agyPath: slow, timeoutMs: 700 }) }, {
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'Say pong.',
+  });
+  const took = Date.now() - started;
+  assert.equal(result.failed, true);
+  assert.ok(String(result.error).includes('was stopped'), String(result.error));
+  assert.ok(took < 10_000, `the turn took ${took} ms`);
+  assert.deepEqual(readdirSync(jobRoot), [], 'the job folder is gone');
+  assert.equal(result.jobFolderRemoved, true);
 });
