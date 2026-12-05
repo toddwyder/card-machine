@@ -232,8 +232,37 @@ export function probeUnit(input: { unit: string; runDirectory: string; checkoutP
   };
 }
 
-/** A card-owner's scoped GitHub token lives in the unit's own directory, mode 0600. */
-export function ownerTokenPath(runDirectory: string, unit: string): string {
+export interface UnitAttachment {
+  unit: string;
+  probe: UnitProbe;
+}
+
+/**
+ * Find the unit a role already has running in this run, after the host that started it restarted.
+ * Starts nothing: no unit, or a unit that is no longer active, means there is nothing to attach to,
+ * and two units for one role is a state the run must resolve before it does anything else.
+ */
+export function reattachUnit(input: {
+  runId: string;
+  role: UnitRole;
+  runDirectory: string;
+  checkoutPath?: string;
+  list?: (runId: string) => string[];
+  probe?: (input: { unit: string; runDirectory: string; checkoutPath?: string }) => UnitProbe;
+}): UnitAttachment | null {
+  const list = input.list ?? listRunUnits;
+  const probe = input.probe ?? probeUnit;
+  const prefix = `card-${input.runId}-${input.role}`;
+  const matches = list(input.runId).filter((unit) => unit === prefix || unit.startsWith(`${prefix}-`));
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new Error(`Run ${input.runId} has ${matches.length} ${input.role} units: ${matches.join(', ')}.`);
+  }
+  const found = probe({ unit: matches[0], runDirectory: input.runDirectory, checkoutPath: input.checkoutPath });
+  return found.active ? { unit: found.unit, probe: found } : null;
+}
+
+/** A card-owner's scoped GitHub token lives in the unit's own directory, mode 0600. */export function ownerTokenPath(runDirectory: string, unit: string): string {
   return join(runDirectory, 'agents', unit, 'github-token');
 }
 

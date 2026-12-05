@@ -363,11 +363,13 @@ export async function applyHold(session: {
   await session.mode?.switch?.({ modeId: 'hold' });
 }
 
-function modesFor(config: HostConfig) {
+export function modesFor(config: HostConfig) {
   const hold = {
     id: 'hold',
     name: 'Held',
     instructions: 'A human asked this run to hold. Read and answer; change nothing.',
+    // The mode's instructions ask for no change; this makes it true, by taking every tool away.
+    availableTools: [] as string[],
     defaultModelId: config.model,
   };
   if (config.role === 'verifier') {
@@ -414,11 +416,22 @@ function instructionsFor(config: HostConfig): string {
 export interface HostSession {
   thread: { getId(): string };
   mode: { setDefault(input: { modeId: string }): void; switch(input: { modeId: string }): Promise<void> };
+  om: {
+    observer: { switchModel(input: { modelId: string }): Promise<void> };
+    reflector: { switchModel(input: { modelId: string }): Promise<void> };
+  };
   sendMessage(input: { content: string; untilIdle: boolean }): Promise<unknown>;
   abort(options?: { keepParked?: boolean }): void;
 }
 
-export async function runHost(config: HostConfig): Promise<void> {
+/** The seams a test replaces; a real run builds both from the config. */
+export interface HostDeps {
+  boot?: typeof bootLocalAgentController;
+  sandbox?: LocalSandbox;
+  workspace?: Workspace;
+}
+
+export async function runHost(config: HostConfig, deps: HostDeps = {}): Promise<void> {
   assertSettingsUnchanged(config.settingsPath, config.settingsSha256);
   // The SDK resolves models from its own app-data settings, not from `settingsPath`, so point that
   // at the unit's generated file; otherwise a unit would fall back to whatever its Unix user has.
@@ -432,8 +445,8 @@ export async function runHost(config: HostConfig): Promise<void> {
   mkdirSync(config.hostCwd, { recursive: true, mode: 0o700 });
   mkdirSync(config.sandboxHome, { recursive: true, mode: 0o700 });
   const policy = sandboxPolicy(config);
-  const sandbox = buildSandbox(config, policy);
-  const workspace = buildWorkspace(config, sandbox);
+  const sandbox = deps.sandbox ?? buildSandbox(config, policy);
+  const workspace = deps.workspace ?? buildWorkspace(config, sandbox);
   const pendingHelpers: Promise<unknown>[] = [];
   let session: HostSession | null = null;
 
@@ -510,7 +523,7 @@ export async function runHost(config: HostConfig): Promise<void> {
     mcpServers[server.name] = { command: wrapped.command, args: wrapped.args, env: wrapped.env };
   }
 
-  const boot = await bootLocalAgentController({
+  const boot = await (deps.boot ?? bootLocalAgentController)({
     cwd: config.hostCwd,
     homeDir: dirname(config.settingsPath),
     settingsPath: config.settingsPath,
@@ -528,18 +541,6 @@ export async function runHost(config: HostConfig): Promise<void> {
   });
 
   const controller = boot.controller;
-  const internals = controller as unknown as {
-    config: { omConfig: Record<string, unknown>; includeDefaultGateways?: boolean; modelFallbacks?: boolean };
-  };
-  Object.assign(internals.config.omConfig, {
-    observerModel: config.model,
-    defaultObserverModelId: config.model,
-    reflectorModel: config.model,
-    defaultReflectorModelId: config.model,
-    resolveAutoModelId: () => config.model,
-  });
-  internals.config.includeDefaultGateways = false;
-  internals.config.modelFallbacks = false;
   const mastra = controller.getMastra();
   for (const helper of Object.values(helpers)) mastra?.addAgent(helper);
 
@@ -552,6 +553,10 @@ export async function runHost(config: HostConfig): Promise<void> {
     createInitialThread: true,
   })) as unknown as HostSession;
   const live: HostSession = session;
+  // Observational memory would otherwise let a span through on another model, so pin both of its
+  // roles to the unit's one model through the public session API.
+  await live.om.observer.switchModel({ modelId: config.model });
+  await live.om.reflector.switchModel({ modelId: config.model });
   signals.watch({ threadId: live.thread.getId(), resourceId: config.agentId });
   signals.startPolling();
   live.mode.setDefault({ modeId: config.role === 'verifier' ? 'verify' : 'build' });
@@ -568,11 +573,24 @@ export async function runHost(config: HostConfig): Promise<void> {
     } catch (error) {
       console.error('Thread title failed:', (error as Error).message);
     }
-    const messages = await controller.queryThreadMessages({ threadId: live.thread.getId(), perPage: 200, page: 0 });
-    mkdirSync(dirname(config.transcriptPath), { recursive: true, mode: 0o700 });
-    writeFileSync(config.transcriptPath, `${JSON.stringify(messages, null, 2)}\n`, { mode: 0o600 });
-    await boot.observability?.flush();
   } finally {
+    // The trace and the transcript are the run's evidence; write them even when the turn threw.
+    try {
+      const messages = await controller.queryThreadMessages({
+        threadId: session?.thread.getId() ?? '',
+        perPage: 200,
+        page: 0,
+      });
+      mkdirSync(dirname(config.transcriptPath), { recursive: true, mode: 0o700 });
+      writeFileSync(config.transcriptPath, `${JSON.stringify(messages, null, 2)}\n`, { mode: 0o600 });
+    } catch (error) {
+      console.error('Transcript failed:', (error as Error).message);
+    }
+    try {
+      await boot.observability?.flush();
+    } catch (error) {
+      console.error('Trace flush failed:', (error as Error).message);
+    }
     signals.stopPolling();
     boot.stopNotificationDispatch?.();
     await boot.releaseThreadClaims?.();

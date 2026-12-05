@@ -11,9 +11,11 @@ import {
   assertSettingsUnchanged,
   fileHash,
   mcpServersInsideSandbox,
+  modesFor,
   pinnedHelperIds,
   pinnedSubagentInputSchema,
   readHostConfig,
+  runHost,
   sandboxPolicy,
   subagentOverrideError,
   writeLaneResult,
@@ -211,4 +213,118 @@ test('hold aborts the turn, switches to read-only, and is delivered once', async
   assert.equal(mode, 'hold');
   assert.equal(existsSync(config.holdPath), true);
   void session;
+});
+
+test('the hold mode takes every tool away, so a held unit cannot write', () => {
+  const modes = modesFor(configFor('/tmp/hold-modes')) as { id: string; availableTools?: string[] }[];
+  const hold = modes.find((mode) => mode.id === 'hold');
+  const verify = modes.find((mode) => mode.id === 'verify');
+  assert.deepEqual(hold?.availableTools, []);
+  assert.equal(verify?.availableTools, undefined);
+});
+
+test('runHost pins observational memory, sends the prompt, names the thread, and keeps its evidence', async (t) => {
+  const root = tempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const settingsPath = join(root, 'settings.json');
+  writeFileSync(settingsPath, '{"customProviders":[]}\n');
+  const config = configFor(root, {
+    role: 'verifier',
+    settingsPath,
+    settingsSha256: fileHash(settingsPath),
+    promptPath: join(root, 'prompt.md'),
+    transcriptPath: join(root, 'store', 'transcript.json'),
+  });
+  writeFileSync(config.promptPath, 'Judge the pushed head.\n');
+
+  const calls: string[] = [];
+  const session = {
+    thread: { getId: () => 'thread-1' },
+    mode: {
+      setDefault: (input: { modeId: string }) => {
+        calls.push(`mode:${input.modeId}`);
+      },
+      switch: async (input: { modeId: string }) => {
+        calls.push(`switch:${input.modeId}`);
+      },
+    },
+    om: {
+      observer: {
+        switchModel: async (input: { modelId: string }) => {
+          calls.push(`observer:${input.modelId}`);
+        },
+      },
+      reflector: {
+        switchModel: async (input: { modelId: string }) => {
+          calls.push(`reflector:${input.modelId}`);
+        },
+      },
+    },
+    sendMessage: async (input: { content: string }) => {
+      calls.push(`send:${input.content.trim()}`);
+    },
+    abort: () => {
+      calls.push('abort');
+    },
+  };
+  const controller = {
+    getMastra: () => ({
+      addAgent: () => undefined,
+      shutdown: async () => {
+        calls.push('shutdown');
+      },
+    }),
+    createSession: async () => {
+      calls.push('session');
+      return session;
+    },
+    queryThreadById: async () => ({ id: 'thread-1', title: '' }),
+    generateThreadTitle: async () => {
+      calls.push('title');
+    },
+    queryThreadMessages: async () => {
+      calls.push('messages');
+      return { messages: [{ role: 'assistant' }], total: 1, page: 0, perPage: 200, hasMore: false };
+    },
+  };
+  const sandbox = {
+    executeCommand: async () => ({ success: true, exitCode: 0, stdout: '', stderr: '' }),
+    wrapCommandForIsolation: (command: string) => ({ command: 'bwrap', args: [command] }),
+  };
+  const boot = async () => {
+    calls.push('boot');
+    return {
+      controller,
+      codeAgent: { sendNotificationSignal: async () => undefined },
+      observability: {
+        flush: async () => {
+          calls.push('flush');
+        },
+      },
+      stopNotificationDispatch: () => {
+        calls.push('stop-dispatch');
+      },
+      releaseThreadClaims: async () => {
+        calls.push('release-claims');
+      },
+      threadScheduler: { stop: () => calls.push('scheduler-stop') },
+      mcpManager: undefined,
+    } as never;
+  };
+
+  await runHost(config, { boot: boot as never, sandbox: sandbox as never, workspace: {} as never });
+
+  assert.equal(calls[0], 'boot');
+  assert.equal(calls.includes('session'), true);
+  assert.equal(calls.indexOf('session') < calls.indexOf(`observer:${config.model}`), true);
+  assert.equal(calls.includes(`observer:${config.model}`), true);
+  assert.equal(calls.includes(`reflector:${config.model}`), true);
+  assert.equal(calls.includes('mode:verify'), true);
+  assert.equal(calls.includes('send:Judge the pushed head.'), true);
+  assert.equal(calls.includes('title'), true);
+  assert.equal(calls.includes('messages'), true);
+  assert.equal(calls.indexOf('flush') < calls.indexOf('shutdown'), true);
+  assert.equal(calls.indexOf('stop-dispatch') < calls.indexOf('shutdown'), true);
+  const transcript = JSON.parse(readFileSync(config.transcriptPath, 'utf8'));
+  assert.equal(transcript.total, 1);
 });

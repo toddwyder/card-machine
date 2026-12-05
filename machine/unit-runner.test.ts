@@ -11,6 +11,7 @@ import {
   ownerTokenPath,
   probeUnit,
   refreshOwnerToken,
+  reattachUnit,
   revokeOwnerToken,
   revokeUnitToken,
   settingsForUnit,
@@ -175,3 +176,64 @@ test('an owner token is written under the unit and gone after revoke', (t) => {
   assert.equal(existsSync(path), true);
   assert.equal(readFileSync(path, 'utf8'), '');
 });
+
+test('reattach finds the one live unit of a role and starts nothing', () => {
+  const probes: string[] = [];
+  const attachment = reattachUnit({
+    runId: 'run-1',
+    role: 'owner',
+    runDirectory: '/srv/card-runs/run-1',
+    list: () => ['card-run-1-owner-2', 'card-run-1-root'],
+    probe: (input) => {
+      probes.push(input.unit);
+      return {
+        unit: input.unit,
+        active: true,
+        stateDbMtimeMs: 1,
+        decisionsMtimeMs: 2,
+        headSha: 'a'.repeat(40),
+      };
+    },
+  });
+
+  assert.equal(attachment?.unit, 'card-run-1-owner-2');
+  assert.equal(attachment?.probe.headSha, 'a'.repeat(40));
+  assert.deepEqual(probes, ['card-run-1-owner-2']);
+});
+
+test('reattach has nothing to attach to when no unit or no live unit exists', () => {
+  const base = { runId: 'run-1', role: 'owner' as const, runDirectory: '/srv/card-runs/run-1' };
+  assert.equal(reattachUnit({ ...base, list: () => ['card-run-1-root'], probe: probeStub(true) }), null);
+
+  const stopped = reattachUnit({
+    ...base,
+    list: () => ['card-run-1-owner-1'],
+    probe: probeStub(false),
+  });
+  assert.equal(stopped, null);
+});
+
+test('reattach refuses two units for one role rather than picking one', () => {
+  assert.throws(
+    () =>
+      reattachUnit({
+        runId: 'run-1',
+        role: 'owner',
+        runDirectory: '/srv/card-runs/run-1',
+        list: () => ['card-run-1-owner-1', 'card-run-1-owner-2'],
+        probe: probeStub(true),
+      }),
+    (error: Error) =>
+      error.message.includes('has 2 owner units') && error.message.includes('card-run-1-owner-2'),
+  );
+});
+
+function probeStub(active: boolean) {
+  return (input: { unit: string }) => ({
+    unit: input.unit,
+    active,
+    stateDbMtimeMs: null,
+    decisionsMtimeMs: null,
+    headSha: null,
+  });
+}
