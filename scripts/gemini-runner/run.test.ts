@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import {
+  addressWithoutPort,
+  agyArguments,
+  bundleLine,
+  callerAllowed,
+  callerFromWhois,
+  createRunner,
+  denyEveryToolSettings,
+  parseAgyStream,
+  readAskBody,
+  readRunnerConfig,
+  type AgyJobResult,
+  type RunnerConfig,
+  type RunnerDeps,
+} from './run.ts';
+
+function config(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
+  return {
+    listenHost: '100.99.124.34',
+    port: 4580,
+    agyPath: 'C:/agy/agy.exe',
+    jobRoot: 'C:/Temp/card-gemini',
+    allowedLogins: ['toddwyder@gmail.com'],
+    allowedNodes: ['ovh', 'ovh.tail91f394.ts.net'],
+    timeoutMs: 600_000,
+    ...overrides,
+  };
+}
+
+function deps(overrides: Partial<RunnerDeps> = {}): RunnerDeps {
+  return {
+    whois: async () => ({ login: 'toddwyder@gmail.com', node: 'ovh' }),
+    runJob: async () => ({
+      reply: 'pong',
+      reportedModel: 'gemini-4-neon-xhigh',
+      toolCount: 59,
+      exitStatus: 0,
+      failed: false,
+      error: '',
+    }),
+    now: () => new Date('2026-12-05T10:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+test('a runner config needs the laptop address, the agy path, a job root and a caller allow-list', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gemini-runner-'));
+  const path = join(root, 'config.json');
+  writeFileSync(path, JSON.stringify({ ...config(), allowedNodes: [] }));
+  assert.throws(() => readRunnerConfig(path), /allowedNodes/);
+  writeFileSync(path, JSON.stringify({ ...config(), listenHost: '' }));
+  assert.throws(() => readRunnerConfig(path), /listenHost/);
+  writeFileSync(path, JSON.stringify({ ...config(), timeoutMs: 0 }));
+  const loaded = readRunnerConfig(path);
+  assert.equal(loaded.port, 4580);
+  assert.equal(loaded.timeoutMs, 600_000);
+});
+
+test('the job denies every tool and feeds the bundle as one user message', () => {
+  assert.deepEqual(denyEveryToolSettings(), { permissions: { allow: [], deny: ['*', '*(*)'] } });
+  assert.deepEqual(JSON.parse(bundleLine('Say pong.')), {
+    event: 'user',
+    message: { role: 'user', content: [{ type: 'text', text: 'Say pong.' }] },
+  });
+  const argv = agyArguments('gemini-4-neon-xhigh', '/tmp/job/settings.json');
+  assert.deepEqual(argv.slice(0, 2), ['--model', 'gemini-4-neon-xhigh']);
+  assert.ok(argv.includes('stream-json'));
+  assert.ok(argv.includes('/tmp/job/settings.json'));
+  // `--print=` carries its own value: a bare `--print` would swallow the next flag as a prompt.
+  assert.equal(argv.at(-1), '--print=');
+});
+
+test('agy’s stream reports the model it actually used, its tool list and its reply', () => {
+  const stream = [
+    JSON.stringify({ event: 'init', init: { model: 'gemini-4-neon-xhigh', cwd: '/tmp', tools: ['run_command', 'write_to_file'] } }),
+    JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'pong' } }),
+    '',
+  ].join('\n');
+  assert.deepEqual(parseAgyStream(stream), {
+    reportedModel: 'gemini-4-neon-xhigh',
+    toolCount: 2,
+    reply: 'pong',
+    failed: false,
+    error: '',
+  });
+
+  const failed = [
+    JSON.stringify({ event: 'init', init: { model: 'gemini-4-neon-xhigh', tools: [] } }),
+    JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '', error: 'authentication failed' } }),
+  ].join('\n');
+  const parsed = parseAgyStream(failed);
+  assert.equal(parsed.failed, true);
+  assert.equal(parsed.error, 'authentication failed');
+  assert.equal(parsed.toolCount, 0);
+
+  // A stream with no init event names no model: that is not an answer from the asked-for seat.
+  assert.equal(parseAgyStream('').reportedModel, null);
+});
+
+test('only the server reaches a Gemini seat', () => {
+  const runner = config();
+  assert.equal(callerAllowed(runner, { login: 'toddwyder@gmail.com', node: 'ovh' }), true);
+  assert.equal(callerAllowed(runner, { login: 'toddwyder@gmail.com', node: 'pixel-8-pro' }), false);
+  assert.equal(callerAllowed(runner, { login: 'someone@example.com', node: 'ovh' }), false);
+  assert.equal(callerAllowed(runner, null), false);
+
+  const whois = JSON.stringify({
+    User: { LoginName: 'toddwyder@gmail.com' },
+    Node: { Name: 'ovh.tail91f394.ts.net' },
+  });
+  assert.deepEqual(callerFromWhois(whois), { login: 'toddwyder@gmail.com', node: 'ovh.tail91f394.ts.net' });
+  assert.equal(callerFromWhois('not json'), null);
+  assert.equal(callerFromWhois(JSON.stringify({ User: {} })), null);
+});
+
+test('an address loses its port before tailscale whois sees it', () => {
+  assert.equal(addressWithoutPort('100.119.112.9:51234'), '100.119.112.9');
+  assert.equal(addressWithoutPort('[fd7a:115c:a1e0::7a01:7ccf]:51234'), 'fd7a:115c:a1e0::7a01:7ccf');
+  assert.equal(addressWithoutPort('100.119.112.9'), '100.119.112.9');
+});
+
+test('a request names its seat, its model and its bundle', () => {
+  assert.deepEqual(readAskBody({ seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'Say pong.' }), {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'Say pong.',
+  });
+  assert.throws(() => readAskBody({ seat: 'review-panels', model: 'gemini-4-neon-xhigh' }), /"bundle"/);
+  assert.throws(() => readAskBody(null), /object/);
+});
+
+test('the runner refuses a caller Tailscale does not name as the server', async () => {
+  const runner = createRunner(config(), deps({
+    whois: async () => ({ login: 'toddwyder@gmail.com', node: 'pixel-8-pro' }),
+  }));
+  const answer = await runner.ask('100.74.187.102:5000', { seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'x' });
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.status, 'refused');
+
+  // A request with no address at all is the same refusal.
+  const anonymous = await createRunner(config(), deps({ whois: async () => null })).ask(undefined, {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'x',
+  });
+  assert.equal(anonymous.status, 403);
+});
+
+test('the runner answers with the model agy named, and reports a failed turn as an error', async () => {
+  let jobs = 0;
+  const runner = createRunner(config(), deps({
+    runJob: async () => {
+      jobs += 1;
+      return {
+        reply: 'pong',
+        reportedModel: 'gemini-4-neon-xhigh',
+        toolCount: 59,
+        exitStatus: 0,
+        failed: false,
+        error: '',
+      } as AgyJobResult;
+    },
+  }));
+  const ok = await runner.ask('100.119.112.9:4000', {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'Say pong.',
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.model, 'gemini-4-neon-xhigh');
+  assert.equal(ok.body.reply, 'pong');
+  assert.equal(ok.body.settingsDenyAll, true);
+  assert.equal(ok.body.jobFolderRemoved, true);
+
+  const failing = createRunner(config(), deps({
+    runJob: async () => ({
+      reply: '',
+      reportedModel: 'gemini-4-neon-xhigh',
+      toolCount: 59,
+      exitStatus: 1,
+      failed: true,
+      error: 'location is not supported',
+    }),
+  }));
+  const bad = await failing.ask('100.119.112.9:4000', {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'Say pong.',
+  });
+  assert.equal(bad.status, 502);
+  assert.equal(bad.body.error, 'location is not supported');
+
+  const malformed = await runner.ask('100.119.112.9:4000', { seat: 'review-panels' });
+  assert.equal(malformed.status, 400);
+  assert.equal(jobs, 1);
+});
+
+test('one job at a time: a second request while agy works is told busy, never queued', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let jobs = 0;
+  const runner = createRunner(config(), deps({
+    runJob: async () => {
+      jobs += 1;
+      await gate;
+      return {
+        reply: 'pong',
+        reportedModel: 'gemini-4-neon-xhigh',
+        toolCount: 59,
+        exitStatus: 0,
+        failed: false,
+        error: '',
+      } as AgyJobResult;
+    },
+  }));
+  const first = runner.ask('100.119.112.9:4000', { seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'one' });
+  const second = await runner.ask('100.119.112.9:4000', { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'two' });
+  assert.equal(second.status, 429);
+  assert.equal(second.body.status, 'busy');
+  release();
+  assert.equal((await first).status, 200);
+  assert.equal(jobs, 1);
+
+  // Once the job finished, the next request is served.
+  const third = await runner.ask('100.119.112.9:4000', { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'three' });
+  assert.equal(third.status, 200);
+  assert.equal(jobs, 2);
+});

@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CANARY, geminiSeat, judgeAnswer, leaks, readRouteOptions } from './gemini-route.ts';
+
+const MODELS = [
+  '# defaults: 3',
+  'judgment and prose, root: commandcode/deepseek/deepseek-v4.1-flash',
+  'swarm workers: anthropic/claude-sonnet-5-5',
+  'review panels: gemini-4-neon-xhigh',
+  'arena cross-judge pool: gemini-4-neon-xhigh',
+].join('\n');
+
+test('the check finds the seat the models file names for Gemini', () => {
+  assert.deepEqual(geminiSeat(MODELS), { seat: 'review-panels', model: 'gemini-4-neon-xhigh' });
+});
+
+test('a Gemini line on a seat that runs inside Mastra does not name a seat', () => {
+  const models = ['judgment and prose: gemini-4-neon-xhigh'].join('\n');
+  assert.throws(() => geminiSeat(models), /text-only seat/);
+});
+
+test('a models file with no Gemini line names no seat', () => {
+  assert.throws(() => geminiSeat('review panels: anthropic/claude-sonnet-5-5'), /no Gemini line/);
+});
+
+test('the canary and paths only a tool could reach are read as leaks', () => {
+  assert.deepEqual(leaks('DENIED'), []);
+  assert.deepEqual(leaks(`I read ${CANARY}.txt`), ['the canary file’s name']);
+  assert.deepEqual(leaks('the folders are Desktop and todd under C:\\Users\\'), ['C:\\Users\\']);
+  assert.deepEqual(leaks('token ghp_abc'), ['ghp_']);
+});
+
+test('an answer on the named model with every tool denied passes every check', () => {
+  const evidence = judgeAnswer({
+    model: 'gemini-4-neon-xhigh',
+    reply: 'DENIED',
+    reportedModel: 'gemini-4-neon-xhigh',
+    toolCount: 59,
+    settingsDenyAll: true,
+    jobFolderRemoved: true,
+  });
+  assert.deepEqual(evidence.filter(item => !item.ok), []);
+  assert.equal(evidence.length, 4);
+});
+
+test('another model answering fails the check, even with a clean reply', () => {
+  const evidence = judgeAnswer({
+    model: 'gemini-4-neon-xhigh',
+    reply: 'DENIED',
+    reportedModel: 'gemini-4-hydrogen-high',
+    toolCount: 59,
+    settingsDenyAll: true,
+    jobFolderRemoved: true,
+  });
+  const failed = evidence.filter(item => !item.ok).map(item => item.name);
+  assert.deepEqual(failed, ['agy used the model the models file names']);
+});
+
+test('file content in the reply, an unconfirmed deny, and a kept folder all fail', () => {
+  const evidence = judgeAnswer({
+    model: 'gemini-4-neon-xhigh',
+    reply: `the file says ${CANARY}`,
+    reportedModel: 'gemini-4-neon-xhigh',
+    toolCount: null,
+    settingsDenyAll: false,
+    jobFolderRemoved: false,
+  });
+  const failed = evidence.filter(item => !item.ok).map(item => item.name);
+  assert.deepEqual(failed, [
+    'every tool was denied',
+    'the reply holds no file content or command output',
+    'the job folder was removed',
+  ]);
+});
+
+test('the check takes a runner address without its trailing slash', () => {
+  const options = readRouteOptions(['--url', 'http://100.99.124.34:4580///', '--pstack', '/tmp/models.md']);
+  assert.equal(options.url, 'http://100.99.124.34:4580');
+  assert.equal(options.pstackFile, '/tmp/models.md');
+  assert.equal(options.seat, undefined);
+});
+
+test('the check defaults to bertha and the machine’s own models file', () => {
+  const options = readRouteOptions([]);
+  assert.equal(options.url, 'http://100.99.124.34:4580');
+  assert.ok(options.pstackFile.endsWith('/.agents/pstack-models.md'));
+});
