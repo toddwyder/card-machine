@@ -9,8 +9,6 @@ import {
   appendTrail,
   applyHold,
   assertSettingsUnchanged,
-  buildSandbox,
-  buildWorkspace,
   fileHash,
   mcpServersInsideSandbox,
   pinnedHelperIds,
@@ -117,17 +115,22 @@ test('the sandbox sees the clone, its own scratch and shared skills, and only an
   assert.equal(verifierPolicy.nativeSandbox.readWritePaths.length, 2);
 });
 
-test('the workspace bounds file access to the clone, and an MCP server spawns through bwrap', (t) => {
+test('a checkout MCP server is wrapped by the same sandbox as the shell', (t) => {
   const root = tempDir();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const config = configFor(root);
-  const sandbox = buildSandbox(config);
-  const workspace = buildWorkspace(config, sandbox);
-  assert.ok(workspace.filesystem);
-
+  const seen: string[] = [];
+  const sandbox = {
+    wrapCommandForIsolation(command: string) {
+      seen.push(command);
+      return { command: 'bwrap', args: ['--dev-bind', '/', '/', 'sh', '-c', command] };
+    },
+  };
   const server = mcpServersInsideSandbox(sandbox, 'npx e2e mcp --config config.mjs', sandboxPolicy(config));
-  assert.equal(server.command.includes('bwrap'), true);
-  assert.equal(server.args.join(' ').includes('npx e2e mcp'), true);
+  assert.deepEqual(seen, ['npx e2e mcp --config config.mjs']);
+  assert.equal(server.command, 'bwrap');
+  assert.equal(server.args.includes('npx e2e mcp --config config.mjs'), true);
+  assert.equal(server.env.HOME, config.sandboxHome);
 });
 
 test('the trail appends one line per note, and a lane result is written where the verdict reads it', (t) => {

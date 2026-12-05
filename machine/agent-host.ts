@@ -176,7 +176,12 @@ export function buildWorkspace(config: HostConfig, sandbox = buildSandbox(config
 }
 
 /** The checkout's MCP servers must spawn inside the same bwrap the shell uses. */
-export function mcpServersInsideSandbox(sandbox: LocalSandbox, command: string, policy: SandboxPolicy) {
+/** The one method an MCP wrap needs, so a test can stand in for a real sandbox. */
+export interface IsolationWrapper {
+  wrapCommandForIsolation(command: string): { command: string; args: string[] };
+}
+
+export function mcpServersInsideSandbox(sandbox: IsolationWrapper, command: string, policy: SandboxPolicy) {
   const words = command.split(' ').filter((word) => word !== '');
   const executable = words[0];
   if (!executable) throw new Error('An MCP server needs a command.');
