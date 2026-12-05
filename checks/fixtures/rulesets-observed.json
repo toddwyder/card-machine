@@ -1,0 +1,60 @@
+{
+  "recordedAt": "2026-12-05T08:30:00Z",
+  "note": "GET /repos/{owner}/{repo}, /repos/{owner}/{repo}/rulesets and /repos/{owner}/{repo}/rulesets/{id}. The owner and repository names were replaced with recorded-one and recorded-two so no repository slug is copied outside machine/repos.json; every other field is what GitHub returned.",
+  "observations": [
+    {
+      "slug": "recorded-one",
+      "repository": {
+        "allow_auto_merge": true,
+        "default_branch": "main"
+      },
+      "rulesets": []
+    },
+    {
+      "slug": "recorded-two",
+      "repository": {
+        "allow_auto_merge": true,
+        "default_branch": "main"
+      },
+      "rulesets": [
+        {
+          "id": 24291277,
+          "name": "main requires checks",
+          "target": "branch",
+          "source_type": "Repository",
+          "source": "{owner}/{repo}",
+          "enforcement": "active"
+        }
+      ],
+      "ruleset": {
+        "id": 24291277,
+        "name": "main requires checks",
+        "target": "branch",
+        "source_type": "Repository",
+        "source": "{owner}/{repo}",
+        "enforcement": "active",
+        "conditions": {
+          "ref_name": {
+            "exclude": [],
+            "include": ["refs/heads/main"]
+          }
+        },
+        "rules": [
+          {
+            "type": "required_status_checks",
+            "parameters": {
+              "strict_required_status_checks_policy": false,
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                {
+                  "context": "checks"
+                }
+              ]
+            }
+          }
+        ],
+        "current_user_can_bypass": "never"
+      }
+    }
+  ]
+}

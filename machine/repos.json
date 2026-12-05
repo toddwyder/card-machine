@@ -1,0 +1,14 @@
+{
+  "repos": [
+    {
+      "slug": "card-machine",
+      "linearTeamKey": "JUL",
+      "liveAddress": "https://ovh.tail91f394.ts.net/control"
+    },
+    {
+      "slug": "julia-next",
+      "linearTeamKey": "JUL",
+      "liveAddress": "https://julia-next.vercel.app"
+    }
+  ]
+}

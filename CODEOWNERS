@@ -1,0 +1,16 @@
+# The trust root. A change here can loosen a check the machine relies on, so it
+# needs the code owner's approval. Todd's account is the code owner; the advisor
+# gives that approval on his behalf, per the trust-root rule in DESIGN.md.
+/machine/verdict.ts @toddwyder
+/machine/agent-host.ts @toddwyder
+/machine/unit-runner.ts @toddwyder
+/machine/models.ts @toddwyder
+/machine/github-app-identity.ts @toddwyder
+/machine/proxy-tokens.ts @toddwyder
+/machine/mastra-server.ts @toddwyder
+/rulesets/ @toddwyder
+/CODEOWNERS @toddwyder
+/checks/ @toddwyder
+/scripts/server/units/ @toddwyder
+/scripts/server/sudoers* @toddwyder
+/scripts/check-no-regex.ts @toddwyder

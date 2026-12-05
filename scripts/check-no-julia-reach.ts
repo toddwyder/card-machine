@@ -12,6 +12,7 @@ const CODE_EXTENSIONS = new Set([
 const SKIP_FILES = new Set([
   'pnpm-lock.yaml',
   'dashboard/pnpm-lock.yaml',
+  'machine/repos.json',
   'scripts/check-no-julia-reach.ts',
   'scripts/check-no-julia-reach.test.ts',
 ]);
