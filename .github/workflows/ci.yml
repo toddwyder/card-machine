@@ -69,6 +69,8 @@ jobs:
         run: node checks/units.ts
       - name: Check no Command Code key is checked in
         run: node checks/no-secrets.ts
+      - name: Check no test stands in for an outside service
+        run: node scripts/check-no-fakes.ts --all
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -143,8 +145,41 @@ jobs:
       - name: Check machine code and workflows sweep nothing
         run: pnpm run check:no-sweeps
 
+  # The suites that come with a pull request call no model: they hold no key and
+  # hold no login, so a stale recording fails the run instead of reaching a
+  # provider. Mission control is built here because the suite drives the page it
+  # serves, not the Next dev server.
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          run_install: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            dashboard/pnpm-lock.yaml
+      - name: Install the application's locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install mission control's locked dependencies
+        run: pnpm --dir dashboard install --frozen-lockfile
+      - name: Build mission control
+        run: pnpm --dir dashboard run build
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run the e2e suite against the last recorded model answers
+        run: npx e2e run --strict-cache
+        env:
+          CI: '1'
+
   checks:
-    needs: [changes, repository-hygiene, package-tests, web]
+    needs: [changes, repository-hygiene, package-tests, web, e2e]
     if: always()
     runs-on: ubuntu-22.04
     env:
@@ -153,6 +188,7 @@ jobs:
       REPOSITORY_HYGIENE: ${{ needs.repository-hygiene.result }}
       PACKAGE_TESTS: ${{ needs.package-tests.result }}
       WEB: ${{ needs.web.result }}
+      E2E: ${{ needs.e2e.result }}
     steps:
       - name: Require every job to pass
         run: |
@@ -162,7 +198,9 @@ jobs:
           if [[ "$DOCS_ONLY" == true ]]; then
             [[ "$PACKAGE_TESTS" == skipped ]]
             [[ "$WEB" == skipped ]]
+            [[ "$E2E" == skipped ]]
           else
             [[ "$PACKAGE_TESTS" == success ]]
             [[ "$WEB" == success ]]
+            [[ "$E2E" == success ]]
           fi

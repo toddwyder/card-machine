@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProxyTokens } from './proxy-tokens.ts';
-import { generatedSettings, mintUnitToken, revokeUnitToken, settingsForUnit, unitSettingsPath } from './unit-runner.ts';
+import {
+  generatedSettings,
+  isUnitName,
+  mintUnitToken,
+  ownerTokenPath,
+  probeUnit,
+  refreshOwnerToken,
+  reattachUnit,
+  revokeOwnerToken,
+  revokeUnitToken,
+  settingsForUnit,
+  settingsHash,
+  settingsHashMatches,
+  startUnit,
+  stopUnit,
+  unitName,
+  unitSettingsPath,
+} from './unit-runner.ts';
 
 test('generated settings point the Command Code line at the proxy with a unit token', () => {
   const tokens = new ProxyTokens();
@@ -43,3 +60,212 @@ test('revoking a unit takes its token with it', () => {
   assert.equal(revokeUnitToken('card-run-1-janitor', tokens), 1);
   assert.equal(tokens.check(minted.token), null);
 });
+
+test('a role model becomes every mode default, the observer and the reflector', () => {
+  const settings = generatedSettings({ token: 'unit-token', roleModel: 'deepseek/deepseek-v4.1-flash' });
+
+  assert.equal(settings.customProviders[0]?.apiKey, 'unit-token');
+  assert.deepEqual(settings.models?.modeDefaults, {
+    build: 'deepseek/deepseek-v4.1-flash',
+    plan: 'deepseek/deepseek-v4.1-flash',
+  });
+  assert.equal(settings.models?.observerModelOverride, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(settings.models?.reflectorModelOverride, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(settings.preferences?.subagentsEnabled, true);
+  assert.equal(settings.observability?.localTracing, true);
+});
+
+test('a settings file hashes to the bytes the host generated, and only those', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-hash-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'settings.json');
+  writeFileSync(path, '{"customProviders":[]}\n', { mode: 0o600 });
+
+  const hash = settingsHash(path);
+  assert.equal(hash.length, 64);
+  assert.equal(settingsHashMatches(path, hash), true);
+
+  writeFileSync(path, '{"customProviders":[{"customProviders":[]}]}\n');
+  assert.equal(settingsHashMatches(path, hash), false);
+  assert.equal(settingsHashMatches(join(root, 'gone.json'), hash), false);
+});
+
+test('loading the generated settings leaves them byte for byte the same', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-settings-load-'));
+  const appData = mkdtempSync(join(tmpdir(), 'card-settings-app-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(appData, { recursive: true, force: true });
+  });
+  process.env.MASTRA_APP_DATA_DIR = appData;
+  const { loadSettings } = await import('@mastra/code-sdk/onboarding/settings');
+
+  const { path } = settingsForUnit(root, 'card-run-1-owner-1', ['deepseek/deepseek-v4.1-flash'], new ProxyTokens());
+  const hash = settingsHash(path);
+
+  const settings = loadSettings(path);
+  assert.equal(settings.customProviders[0]?.name, 'CommandCode');
+  assert.equal(settingsHashMatches(path, hash), true);
+});
+
+test('unit names carry only what the sudoers wrapper accepts', () => {
+  assert.equal(unitName('run-1', 'owner', '2'), 'card-run-1-owner-2');
+  assert.equal(isUnitName('card-run-1-owner-2'), true);
+  assert.equal(isUnitName('card-run-1-verifier-lane-a'), true);
+  assert.equal(isUnitName('card-'), false);
+  assert.equal(isUnitName('card-Run-1-owner'), false);
+  assert.equal(isUnitName('machine-1'), false);
+  assert.equal(isUnitName('card-run-1-owner;rm'), false);
+  assert.equal(isUnitName(`card-${'a'.repeat(60)}`), false);
+  assert.throws(
+    () => unitName('Run 1', 'owner'),
+    (error: Error) => error.message.includes('not a card unit name'),
+  );
+});
+
+test('starting a unit gives the wrapper the role, a -- separator and its own home', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-wrapper-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const calls = join(root, 'calls.jsonl');
+  const wrapper = join(root, 'card-machine-run');
+  writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${calls}\n`, { mode: 0o755 });
+  chmodSync(wrapper, 0o755);
+
+  startUnit({
+    role: 'owner',
+    unit: 'card-run-1-owner-1',
+    command: ['node', 'machine/agent-host.ts', '--role', 'owner'],
+    home: '/srv/card-runs/run-1/agents/card-run-1-owner-1/home',
+    wrapper,
+  });
+  stopUnit('card-run-1-owner-1', wrapper);
+
+  const lines = readFileSync(calls, 'utf8').trim().split('\n');
+  assert.deepEqual(lines, [
+    'start owner card-run-1-owner-1 --home /srv/card-runs/run-1/agents/card-run-1-owner-1/home -- node machine/agent-host.ts --role owner',
+    'stop card-run-1-owner-1',
+  ]);
+  assert.throws(
+    () => stopUnit('run-1', wrapper),
+    (error: Error) => error.message.includes('not a card unit name'),
+  );
+});
+
+test('a probe reports a unit with no systemd and no run files as inactive and unknown', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-probe-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const probe = probeUnit({ unit: 'card-run-1-owner-1', runDirectory: root });
+  assert.equal(probe.unit, 'card-run-1-owner-1');
+  assert.equal(probe.active, false);
+  assert.equal(probe.stateDbMtimeMs, null);
+  assert.equal(probe.decisionsMtimeMs, null);
+  assert.equal(probe.headSha, null);
+});
+
+test('an owner token is written under the unit and gone after revoke', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-token-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const path = refreshOwnerToken(root, 'card-run-1-owner-1', 'ghs_scoped');
+  assert.equal(path, ownerTokenPath(root, 'card-run-1-owner-1'));
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(readFileSync(path, 'utf8'), 'ghs_scoped\n');
+
+  const requests: { url: string; method?: string; authorization?: string }[] = [];
+  const revoked = await revokeOwnerToken(root, 'card-run-1-owner-1', {
+    fetchImpl: (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      requests.push({ url, method: init.method, authorization: headers.Authorization });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch,
+  });
+  assert.equal(revoked, true);
+  assert.equal(existsSync(path), true);
+  assert.equal(readFileSync(path, 'utf8'), '');
+  assert.deepEqual(requests, [
+    {
+      url: 'https://api.github.com/installation/token',
+      method: 'DELETE',
+      authorization: 'Bearer ghs_scoped',
+    },
+  ]);
+});
+
+test('an owner with no token asks GitHub for nothing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'card-token-'));
+  try {
+    let called = false;
+    const revoked = await revokeOwnerToken(root, 'card-run-1-owner-1', {
+      fetchImpl: (async () => {
+        called = true;
+        return new Response(null, { status: 204 });
+      }) as unknown as typeof fetch,
+    });
+    assert.equal(revoked, false);
+    assert.equal(called, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reattach finds the one live unit of a role and starts nothing', () => {
+  const probes: string[] = [];
+  const attachment = reattachUnit({
+    runId: 'run-1',
+    role: 'owner',
+    runDirectory: '/srv/card-runs/run-1',
+    list: () => ['card-run-1-owner-2', 'card-run-1-root'],
+    probe: (input) => {
+      probes.push(input.unit);
+      return {
+        unit: input.unit,
+        active: true,
+        stateDbMtimeMs: 1,
+        decisionsMtimeMs: 2,
+        headSha: 'a'.repeat(40),
+      };
+    },
+  });
+
+  assert.equal(attachment?.unit, 'card-run-1-owner-2');
+  assert.equal(attachment?.probe.headSha, 'a'.repeat(40));
+  assert.deepEqual(probes, ['card-run-1-owner-2']);
+});
+
+test('reattach has nothing to attach to when no unit or no live unit exists', () => {
+  const base = { runId: 'run-1', role: 'owner' as const, runDirectory: '/srv/card-runs/run-1' };
+  assert.equal(reattachUnit({ ...base, list: () => ['card-run-1-root'], probe: probeStub(true) }), null);
+
+  const stopped = reattachUnit({
+    ...base,
+    list: () => ['card-run-1-owner-1'],
+    probe: probeStub(false),
+  });
+  assert.equal(stopped, null);
+});
+
+test('reattach refuses two units for one role rather than picking one', () => {
+  assert.throws(
+    () =>
+      reattachUnit({
+        runId: 'run-1',
+        role: 'owner',
+        runDirectory: '/srv/card-runs/run-1',
+        list: () => ['card-run-1-owner-1', 'card-run-1-owner-2'],
+        probe: probeStub(true),
+      }),
+    (error: Error) =>
+      error.message.includes('has 2 owner units') && error.message.includes('card-run-1-owner-2'),
+  );
+});
+
+function probeStub(active: boolean) {
+  return (input: { unit: string }) => ({
+    unit: input.unit,
+    active,
+    stateDbMtimeMs: null,
+    decisionsMtimeMs: null,
+    headSha: null,
+  });
+}

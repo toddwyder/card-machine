@@ -53,6 +53,7 @@ const CI = [
 // The server's own services, run by path from the units under scripts/server/units.
 // card-machine-mastra.service starts the proxy, which mints the tokens a run unit uses.
 const SERVER_SERVICES = [
+  '^machine/agent-host\\.ts$',
   '^machine/mastra-server\\.ts$',
   '^machine/unit-runner\\.ts$',
 ];

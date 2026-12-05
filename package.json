@@ -32,6 +32,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@ai-sdk/openai": "^4.0.121",
     "@ai-sdk/openai-compatible": "^3.0.97",
     "@e2e-dev/core": "^0.26.0",
     "@e2e-dev/web": "^0.17.1",
@@ -39,6 +40,10 @@
     "@mastra/code-sdk": "1.21.0",
     "@mastra/core": "1.86.0",
     "@mastra/duckdb": "1.19.1",
+    "@mastra/libsql": "1.32.0",
+    "@mastra/mcp": "2.11.0",
+    "@mastra/memory": "1.41.3",
+    "@mastra/observability": "1.24.3",
     "@playwright/test": "1.65.1",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/tap-runner": "10.1.1",
@@ -51,7 +56,8 @@
     "firebase-tools": "15.37.0",
     "oxlint": "1.95.0",
     "playwright": "1.65.1",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "zod": "^4.6.7"
   },
   "packageManager": "pnpm@10.34.9",
   "pnpm": {
