@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,6 +14,9 @@ import {
   parseAgyStream,
   readAskBody,
   readRunnerConfig,
+  runAgyJob,
+  startGeminiRunner,
+  MAX_BODY_CHARS,
   type AgyJobResult,
   type RunnerConfig,
   type RunnerDeps,
@@ -285,4 +288,136 @@ test('one job at a time: a second request while agy works is told busy, never qu
   const third = await runner.ask(caller, { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'three' });
   assert.equal(third.status, 200);
   assert.equal(jobs, 2);
+});
+
+test('one agy turn runs in its own folder with the deny file and leaves nothing behind', async () => {
+  const jobRoot = mkdtempSync(join(tmpdir(), 'card-gemini-job-'));
+  const script = join(jobRoot, 'answering-agy.sh');
+  // Reports the settings file it was handed, then the stream agy would print. It reads the file
+  // from its own working directory, so this also proves the turn ran in the fresh job folder.
+  writeFileSync(
+    script,
+    `#!/bin/sh
+cat > /dev/null
+cat settings.json >&2
+printf '%s\\n' '{"event":"init","init":{"model":"gemini-4-neon-xhigh","tools":["run_command","write_to_file"]}}'
+printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"pong"}}'
+`,
+  );
+  chmodSync(script, 0o755);
+
+  const result = await runAgyJob({ ...config(), jobRoot, agyPath: script }, { model: 'gemini-4-neon-xhigh', bundle: 'Say pong.' });
+  assert.equal(result.failed, false);
+  assert.equal(result.reply, 'pong');
+  assert.equal(result.reportedModel, 'gemini-4-neon-xhigh');
+  assert.equal(result.toolCount, 2);
+  assert.equal(result.exitStatus, 0);
+  assert.equal(result.settingsDenyAll, true);
+  assert.equal(result.jobFolderRemoved, true);
+  assert.deepEqual(readdirSync(jobRoot), ['answering-agy.sh']);
+});
+
+test('a turn that dies after its init event is a failure, not an empty answer', async () => {
+  const jobRoot = mkdtempSync(join(tmpdir(), 'card-gemini-job-'));
+  const script = join(jobRoot, 'crashing-agy.sh');
+  writeFileSync(
+    script,
+    `#!/bin/sh
+cat > /dev/null
+printf '%s\\n' '{"event":"init","init":{"model":"gemini-4-neon-xhigh","tools":[]}}'
+exit 7
+`,
+  );
+  chmodSync(script, 0o755);
+
+  const result = await runAgyJob({ ...config(), jobRoot, agyPath: script }, { model: 'gemini-4-neon-xhigh', bundle: 'x' });
+  assert.equal(result.failed, true);
+  assert.equal(result.exitStatus, 7);
+  assert.equal(result.reply, '');
+  assert.equal(result.error, 'agy finished without a reply');
+  assert.equal(result.jobFolderRemoved, true);
+});
+
+test('a binary that cannot start is reported, and the job folder is still removed', async () => {
+  const jobRoot = mkdtempSync(join(tmpdir(), 'card-gemini-job-'));
+  const result = await runAgyJob(
+    { ...config(), jobRoot, agyPath: join(jobRoot, 'no-such-binary') },
+    { model: 'm', bundle: 'x' },
+  );
+  assert.equal(result.failed, true);
+  assert.equal(result.settingsDenyAll, true);
+  assert.equal(result.jobFolderRemoved, true);
+  assert.deepEqual(readdirSync(jobRoot), []);
+});
+
+test('the socket refuses a stranger before it reads a byte, and caps what a friend may send', async () => {
+  let jobs = 0;
+  const job = {
+    reply: 'pong',
+    reportedModel: 'gemini-4-neon-xhigh',
+    toolCount: 1,
+    exitStatus: 0,
+    failed: false,
+    error: '',
+    settingsDenyAll: true,
+    jobFolderRemoved: true,
+  } as AgyJobResult;
+  // The real listener on a loopback port: this is the gate and the cap as a caller meets them.
+  const strangerRunner = await startGeminiRunner(
+    { ...config(), listenHost: '127.0.0.1', port: 0 },
+    {
+      whois: async () => ({ login: 'toddwyder@gmail.com', node: 'pixel-8-pro' }),
+      runJob: async () => {
+        jobs += 1;
+        return job;
+      },
+    },
+  );
+  try {
+    // A body that is not even JSON still gets 403: the gate runs before the body is parsed.
+    const refused = await fetch(`${strangerRunner.url}/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'not json at all',
+    });
+    assert.equal(refused.status, 403);
+    assert.equal(((await refused.json()) as { status: string }).status, 'refused');
+    assert.equal(jobs, 0);
+  } finally {
+    await strangerRunner.close();
+  }
+
+  const serverRunner = await startGeminiRunner(
+    { ...config(), listenHost: '127.0.0.1', port: 0 },
+    {
+      whois: async () => ({ login: 'toddwyder@gmail.com', node: 'ovh' }),
+      runJob: async () => {
+        jobs += 1;
+        return job;
+      },
+    },
+  );
+  try {
+    const huge = await fetch(`${serverRunner.url}/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'x'.repeat(MAX_BODY_CHARS + 1),
+    });
+    assert.equal(huge.status, 413);
+    assert.equal(jobs, 0);
+
+    const answered = await fetch(`${serverRunner.url}/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'Say pong.' }),
+    });
+    assert.equal(answered.status, 200);
+    const body = (await answered.json()) as { status: string; reply: string; settingsDenyAll: boolean };
+    assert.equal(body.status, 'answered');
+    assert.equal(body.reply, 'pong');
+    assert.equal(body.settingsDenyAll, true);
+    assert.equal(jobs, 1);
+  } finally {
+    await serverRunner.close();
+  }
 });

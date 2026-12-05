@@ -288,6 +288,15 @@ export async function runAgyJob(
   let outcome: Omit<AgyJobResult, 'jobFolderRemoved'> | undefined;
   try {
     const run = await new Promise<{ output: string; exitStatus: number; spawnError: string }>(resolvePromise => {
+      // A turn whose deny file did not survive the write would run every tool, so it never starts.
+      if (!settingsDenyAll) {
+        resolvePromise({
+          output: '',
+          exitStatus: 1,
+          spawnError: 'the deny-every-tool settings file did not read back as written',
+        });
+        return;
+      }
       const child = spawn(config.agyPath, agyArguments(job.model, settingsPath), {
         cwd: folder,
         timeout: config.timeoutMs,
@@ -366,7 +375,10 @@ function whois(address: string): Promise<Caller | null> {
   });
 }
 
-export async function startGeminiRunner(config: RunnerConfig): Promise<{
+export async function startGeminiRunner(
+  config: RunnerConfig,
+  overrides: Partial<RunnerDeps> = {},
+): Promise<{
   url: string;
   close: () => Promise<void>;
 }> {
@@ -374,6 +386,7 @@ export async function startGeminiRunner(config: RunnerConfig): Promise<{
     whois,
     runJob: job => runAgyJob(config, job),
     now: () => new Date(),
+    ...overrides,
   });
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const respond = (status: number, body: unknown): void => {
@@ -429,8 +442,10 @@ export async function startGeminiRunner(config: RunnerConfig): Promise<{
     server.once('error', rejectPromise);
     server.listen(config.port, config.listenHost, () => resolvePromise());
   });
+  const bound = server.address();
+  const port = bound && typeof bound === 'object' ? bound.port : config.port;
   return {
-    url: `http://${config.listenHost}:${config.port}`,
+    url: `http://${config.listenHost}:${port}`,
     close: async () => new Promise<void>(resolvePromise => server.close(() => resolvePromise())),
   };
 }

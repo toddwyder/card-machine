@@ -33,14 +33,21 @@ Copy this folder and an `agy` install to the laptop, then save a config file bes
 ```
 
 `listenHost` must be the laptop's Tailscale address; the listener binds nothing else. Then
-register the task, so it starts at boot and is restarted when it fails:
+register the task so it starts at boot, and add the restart rule in the next paragraph:
 
 ```
-schtasks /Create /TN card-gemini-runner /SC ONSTART /RU todd /RL HIGHEST ^
+schtasks /Create /TN card-gemini-runner /SC ONSTART /RU todd ^
   /TR "node --experimental-strip-types C:\card\gemini-runner\run.ts --config C:\card\gemini-runner\config.json"
 ```
 
-Node 24 or newer is needed for `--experimental-strip-types`.
+Node 24 or newer is needed for `--experimental-strip-types`. The runner does not need
+elevation, so the task runs as Todd without `/RL HIGHEST`.
+
+`schtasks /Create` has no restart-on-failure flag, and PLAN asks the entry to restart when it
+fails. Set that after registering the task, in Task Scheduler's properties for
+`card-gemini-runner`, on the Settings tab: "If the task fails, restart every" 1 minute, up to
+3 times. (The same is the `RestartOnFailure` element in an exported task XML.) Registering the
+task with `/Create` alone gives a boot start but no restart, so the two go together.
 
 Two platform limits are known and accepted: Windows ignores `0o700`/`0o600`, so the settings
 file and job folder rely on the user profile's own permissions, and a folder left by a hard
