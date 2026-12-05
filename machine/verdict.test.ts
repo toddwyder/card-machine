@@ -352,13 +352,46 @@ test('a docs-only change with a fresh diff-audit lane passes', () => {
   assert.equal(decision.post, true);
 });
 
-test('an unchanged patch id carries across', () => {
+test('lanes recorded at an earlier head carry across an unchanged patch id', () => {
+  const EARLIER = 'b'.repeat(40);
+  const carriedLane = (name: string) =>
+    lane(name, { result: result({ lane: name, headSha: EARLIER }), fresh: false });
   const decision = decideVerdict(
-    input({ verifiedPatchId: 'patch-1', headPatchId: 'patch-1' }),
+    input({
+      lanes: [carriedLane('gates'), carriedLane('live'), carriedLane('diff-audit')],
+      verifiedPatchId: 'patch-1',
+      headPatchId: 'patch-1',
+    }),
   );
   assert.deepEqual(decision.reasons, []);
   assert.equal(decision.post, true);
   assert.ok(decision.summary.includes('patch is unchanged'));
+});
+
+test('an earlier-head lane does not carry when the patch id changed', () => {
+  const EARLIER = 'b'.repeat(40);
+  const carriedLane = (name: string) =>
+    lane(name, { result: result({ lane: name, headSha: EARLIER }), fresh: false });
+  const reasons = refusals({
+    lanes: [carriedLane('gates'), carriedLane('live'), carriedLane('diff-audit')],
+    verifiedPatchId: 'patch-1',
+    headPatchId: 'patch-2',
+  });
+  assert.ok(reasons.some(reason => reason.includes('judged')));
+});
+
+test('a finding kind the gate does not know is refused', () => {
+  const lanes = [
+    lane('gates'),
+    lane('live', {
+      result: result({
+        lane: 'live',
+        findings: [{ kind: 'failing-run-at-headh', detail: 'a typo must not pass' }],
+      }),
+    }),
+    lane('diff-audit'),
+  ];
+  assert.ok(refusals({ lanes }).some(reason => reason.includes('not one the gate knows')));
 });
 
 test('Root asking for FAIL always posts a failing check', () => {

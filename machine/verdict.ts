@@ -22,6 +22,10 @@ export const BLOCKING_FINDING_KINDS = [
   'wrong-shipped-doc',
 ] as const;
 
+// The only finding kind that may pass with Root's reason. Anything else is either blocking or a
+// kind this gate does not know, and an unknown kind is refused rather than waved through.
+export const NON_BLOCKING_FINDING_KINDS = ['other'] as const;
+
 // The verifier app holds only these grants. Asking for anything else — issues:write included —
 // is refused by GitHub with a 422, so the lane comments are posted through the pull request's
 // issue thread with the pull_requests grant it does hold. GitHub still posts them as
@@ -189,6 +193,7 @@ function checkLane(
   lane: LaneInput,
   input: VerdictInput,
   reasons: string[],
+  carried: boolean,
 ): LaneResult | null {
   if (lane.unitStatus !== 'completed') {
     reasons.push(`lane ${lane.name}: the unit did not complete (${lane.unitStatus})`);
@@ -209,7 +214,7 @@ function checkLane(
       `lane ${lane.name}: exited ${lane.exitCode} and still reported PASS`,
     );
   }
-  if (result.headSha !== input.pr.headSha) {
+  if (result.headSha !== input.pr.headSha && !carried) {
     reasons.push(
       `lane ${lane.name}: judged ${result.headSha}, not the head ${input.pr.headSha}`,
     );
@@ -220,6 +225,10 @@ function checkLane(
   for (const finding of result.findings) {
     if ((BLOCKING_FINDING_KINDS as readonly string[]).includes(finding.kind)) {
       reasons.push(`lane ${lane.name}: finding ${finding.kind}: ${finding.detail}`);
+    } else if (!(NON_BLOCKING_FINDING_KINDS as readonly string[]).includes(finding.kind)) {
+      reasons.push(
+        `lane ${lane.name}: finding kind ${finding.kind} is not one the gate knows, so it cannot pass`,
+      );
     }
   }
   reasons.push(...auditSpans(lane, input.run.verifierModel));
@@ -259,6 +268,11 @@ export function decideVerdict(input: VerdictInput): VerdictDecision {
     }
   }
 
+  const carried =
+    Boolean(input.verifiedPatchId) &&
+    input.verifiedPatchId === input.headPatchId &&
+    !input.docsOnly;
+
   const results = new Map<string, LaneResult>();
   const required = input.docsOnly ? ['diff-audit'] : [...SWARM_LANES];
   for (const name of required) {
@@ -270,14 +284,10 @@ export function decideVerdict(input: VerdictInput): VerdictDecision {
     if (input.docsOnly && name === 'diff-audit' && !lane.fresh) {
       reasons.push('a docs-only change needs a fresh diff-audit lane on the head');
     }
-    const result = checkLane(lane, input, reasons);
+    const result = checkLane(lane, input, reasons, carried);
     if (result) results.set(name, result);
   }
 
-  const carried =
-    Boolean(input.verifiedPatchId) &&
-    input.verifiedPatchId === input.headPatchId &&
-    !input.docsOnly;
   const laneStatuses: string[] = [];
   for (const name of required) {
     const result = results.get(name);
