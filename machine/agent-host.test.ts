@@ -56,10 +56,10 @@ test('the host config must name every path, and the role must be owner or verifi
   assert.equal(readHostConfig(path).role, 'owner');
 
   writeFileSync(path, JSON.stringify({ ...configFor(root), model: '' }));
-  assert.throws(() => readHostConfig(path), /has no model/);
+  assert.throws(() => readHostConfig(path), (error: Error) => error.message.includes('has no model'));
 
   writeFileSync(path, JSON.stringify({ ...configFor(root), role: 'janitor' }));
-  assert.throws(() => readHostConfig(path), /owner or a verifier lane/);
+  assert.throws(() => readHostConfig(path), (error: Error) => error.message.includes('owner or a verifier lane'));
 });
 
 test('each role gets fixed helpers: no free-forks', () => {
@@ -89,10 +89,12 @@ test('launch refuses a settings file that changed after the run wrote it', (t) =
   assertSettingsUnchanged(path, digest);
 
   writeFileSync(path, '{"customProviders":[{"name":"Other"}]}\n');
-  assert.throws(() => assertSettingsUnchanged(path, digest), /changed after the run wrote them/);
+  assert.throws(() => assertSettingsUnchanged(path, digest), (error: Error) =>
+    error.message.includes('changed after the run wrote them'));
 
   rmSync(path);
-  assert.throws(() => assertSettingsUnchanged(path, digest), /settings are missing/);
+  assert.throws(() => assertSettingsUnchanged(path, digest), (error: Error) =>
+    error.message.includes('settings are missing'));
 });
 
 test('the sandbox sees the clone, its own scratch and shared skills, and only an owner may write gh', (t) => {
@@ -124,7 +126,7 @@ test('the workspace bounds file access to the clone, and an MCP server spawns th
   assert.ok(workspace.filesystem);
 
   const server = mcpServersInsideSandbox(sandbox, 'npx e2e mcp --config config.mjs', sandboxPolicy(config));
-  assert.match(server.command, /bwrap/);
+  assert.equal(server.command.includes('bwrap'), true);
   assert.equal(server.args.join(' ').includes('npx e2e mcp'), true);
 });
 

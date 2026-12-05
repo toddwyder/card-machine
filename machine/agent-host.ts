@@ -163,7 +163,7 @@ export function buildSandbox(config: HostConfig, policy = sandboxPolicy(config))
     workingDirectory: policy.workingDirectory,
     isolation: policy.isolation,
     nativeSandbox: policy.nativeSandbox,
-    env: policy.env,
+    env: { ...policy.env, NODE_ENV: 'production' },
   });
 }
 
