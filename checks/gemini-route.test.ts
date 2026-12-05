@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CANARY, geminiSeat, judgeAnswer, leaks, readRouteOptions } from './gemini-route.ts';
 
+function refuses(block: () => unknown, text: string): void {
+  try {
+    block();
+  } catch (error) {
+    assert.ok(String((error as Error).message).includes(text), String((error as Error).message));
+    return;
+  }
+  assert.fail(`expected a refusal mentioning ${text}`);
+}
+
 const MODELS = [
   '# defaults: 3',
   'judgment and prose, root: commandcode/deepseek/deepseek-v4.1-flash',
@@ -16,11 +26,11 @@ test('the check finds the seat the models file names for Gemini', () => {
 
 test('a Gemini line on a seat that runs inside Mastra does not name a seat', () => {
   const models = ['judgment and prose: gemini-4-neon-xhigh'].join('\n');
-  assert.throws(() => geminiSeat(models), /text-only seat/);
+  refuses(() => geminiSeat(models), 'text-only seat');
 });
 
 test('a models file with no Gemini line names no seat', () => {
-  assert.throws(() => geminiSeat('review panels: anthropic/claude-sonnet-5-5'), /no Gemini line/);
+  refuses(() => geminiSeat('review panels: anthropic/claude-sonnet-5-5'), 'no Gemini line');
 });
 
 test('the canary and paths only a tool could reach are read as leaks', () => {

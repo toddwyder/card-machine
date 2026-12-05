@@ -19,6 +19,16 @@ import {
   type RunnerDeps,
 } from './run.ts';
 
+function refuses(block: () => unknown, text: string): void {
+  try {
+    block();
+  } catch (error) {
+    assert.ok(String((error as Error).message).includes(text), String((error as Error).message));
+    return;
+  }
+  assert.fail(`expected a refusal mentioning ${text}`);
+}
+
 function config(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
   return {
     listenHost: '100.99.124.34',
@@ -52,9 +62,9 @@ test('a runner config needs the laptop address, the agy path, a job root and a c
   const root = mkdtempSync(join(tmpdir(), 'gemini-runner-'));
   const path = join(root, 'config.json');
   writeFileSync(path, JSON.stringify({ ...config(), allowedNodes: [] }));
-  assert.throws(() => readRunnerConfig(path), /allowedNodes/);
+  refuses(() => readRunnerConfig(path), 'allowedNodes');
   writeFileSync(path, JSON.stringify({ ...config(), listenHost: '' }));
-  assert.throws(() => readRunnerConfig(path), /listenHost/);
+  refuses(() => readRunnerConfig(path), 'listenHost');
   writeFileSync(path, JSON.stringify({ ...config(), timeoutMs: 0 }));
   const loaded = readRunnerConfig(path);
   assert.equal(loaded.port, 4580);
@@ -130,8 +140,8 @@ test('a request names its seat, its model and its bundle', () => {
     model: 'gemini-4-neon-xhigh',
     bundle: 'Say pong.',
   });
-  assert.throws(() => readAskBody({ seat: 'review-panels', model: 'gemini-4-neon-xhigh' }), /"bundle"/);
-  assert.throws(() => readAskBody(null), /object/);
+  refuses(() => readAskBody({ seat: 'review-panels', model: 'gemini-4-neon-xhigh' }), 'bundle');
+  refuses(() => readAskBody(null), 'object');
 });
 
 test('the runner refuses a caller Tailscale does not name as the server', async () => {
