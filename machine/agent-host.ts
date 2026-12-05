@@ -262,10 +262,12 @@ export class HostSignals extends SignalProvider<'card-host-signals'> {
   private target: SignalProviderTarget | null = null;
   private holdSeen = false;
   private eventsRead = 0;
+  private readonly config: HostConfig;
   private onHold: () => Promise<void>;
 
-  constructor(private readonly config: HostConfig, onHold: () => Promise<void>) {
+  constructor(config: HostConfig, onHold: () => Promise<void>) {
     super();
+    this.config = config;
     this.onHold = onHold;
   }
 
