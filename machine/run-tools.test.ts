@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { ToolLedger, createRunTools, type RunToolsConfig } from './run-tools.ts';
+import {
+  measureProgress,
+  proxyTools,
+  readRootHostConfig,
+  rootGoalScore,
+  withForwardedId,
+} from './root-host.ts';
+
+function tempRun(): { root: string; config: RunToolsConfig; pstack: string } {
+  const root = mkdtempSync(join(tmpdir(), 'run-tools-'));
+  const pstack = join(root, 'pstack-models.md');
+  writeFileSync(pstack, 'judgment and prose: deepseek/deepseek-v4.1-flash\n', { mode: 0o600 });
+  return {
+    root,
+    pstack,
+    config: {
+      runId: 'run-test',
+      rootAgentId: 'card-run-test-root',
+      runDirectory: root,
+      clonePath: join(root, 'clone'),
+      dependenciesPath: join(root, 'deps'),
+      settingsDirectory: join(root, 'agents'),
+      models: {
+        root: 'deepseek/deepseek-v4.1-flash',
+        owner: 'claude-sonnet-5-5',
+        verifier: 'claude-sonnet-5-5',
+      },
+      pstackFile: pstack,
+      repos: ['card-machine'],
+      socketPath: join(root, 'run-tools.sock'),
+      hostCommand: ['node', 'machine/agent-host.ts'],
+    },
+  };
+}
+
+function fakes() {
+  const started: { role: string; unit: string }[] = [];
+  const stopped: string[] = [];
+  return {
+    started,
+    stopped,
+    deps: {
+      startUnit: ((call: { role: string; unit: string }) => {
+        started.push({ role: call.role, unit: call.unit });
+        return { started: true };
+      }) as never,
+      stopUnit: ((unit: string) => {
+        stopped.push(unit);
+      }) as never,
+      probeUnit: ((input: { unit: string }) => ({
+        unit: input.unit,
+        active: true,
+        stateDbMtimeMs: 1,
+        decisionsMtimeMs: 2,
+        headSha: 'a'.repeat(40),
+      })) as never,
+    },
+  };
+}
+
+test('the same forwarded call id twice starts exactly one owner', async () => {
+  const { config } = tempRun();
+  const { started, deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const first = await tools.definitions.find(t => t.name === 'spawn_owner')!.run({
+    toolCallId: 'call-1',
+    brief: 'Do the one-line card.',
+  });
+  const second = await tools.definitions.find(t => t.name === 'spawn_owner')!.run({
+    toolCallId: 'call-1',
+    brief: 'Do the one-line card.',
+  });
+  assert.equal(started.length, 1);
+  assert.deepEqual(second, first);
+  assert.deepEqual(first, { unit: 'card-run-test-owner-1', role: 'owner', lane: null, started: true });
+  assert.equal(readFileSync(join(config.runDirectory, 'units.jsonl'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('a restarted run-tools reads its ledger and does not start a second owner', async () => {
+  const { config } = tempRun();
+  const firstFakes = fakes();
+  const first = createRunTools(config, firstFakes.deps);
+  await first.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-9', brief: 'Card.' });
+
+  const secondFakes = fakes();
+  const second = createRunTools(config, secondFakes.deps);
+  const replay = await second.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-9', brief: 'Card.' });
+
+  assert.equal(firstFakes.started.length, 1);
+  assert.equal(secondFakes.started.length, 0);
+  assert.equal((replay as { unit: string }).unit, 'card-run-test-owner-1');
+});
+
+test('one forwarded id starts one verifier lane, and a second lane is a second call', async () => {
+  const { config } = tempRun();
+  const { started, deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const spawnLane = tools.definitions.find(t => t.name === 'spawn_verifier_lane')!;
+  await spawnLane.run({ toolCallId: 'call-2', lane: 'gates', headSha: 'b'.repeat(40), brief: 'Run gates.' });
+  await spawnLane.run({ toolCallId: 'call-2', lane: 'gates', headSha: 'b'.repeat(40), brief: 'Run gates.' });
+  await spawnLane.run({ toolCallId: 'call-3', lane: 'live', headSha: 'b'.repeat(40), brief: 'Run live.' });
+  assert.equal(started.length, 2);
+  assert.deepEqual(
+    started.map(entry => entry.unit),
+    ['card-run-test-verifier-gates-bbbbbbbb', 'card-run-test-verifier-live-bbbbbbbb'],
+  );
+});
+
+test('stop_agent refuses a unit that is not part of this run', async () => {
+  const { config } = tempRun();
+  const { stopped, deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const stop = tools.definitions.find(t => t.name === 'stop_agent')!;
+  await assert.rejects(async () => stop.run({ toolCallId: 'call-4', unit: 'card-other-run-owner-1' }), /not part of this run/);
+  await stop.run({ toolCallId: 'call-5', unit: 'card-run-test-owner-1' });
+  assert.deepEqual(stopped, ['card-run-test-owner-1']);
+});
+
+test('read_pstack_file reads only the configured pstack file', async () => {
+  const { config, pstack } = tempRun();
+  const { deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const read = tools.definitions.find(t => t.name === 'read_pstack_file')!;
+  const result = (await read.run({ toolCallId: 'call-6', path: pstack })) as { text: string };
+  assert.ok(result.text.includes('judgment and prose'));
+  await assert.rejects(async () => read.run({ toolCallId: 'call-7', path: '/etc/passwd' }), /only read the pstack/);
+});
+
+test('read_run_store maps names to fixed records', async () => {
+  const { config } = tempRun();
+  const { deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const read = tools.definitions.find(t => t.name === 'read_run_store')!;
+  const result = (await read.run({ toolCallId: 'call-8', name: 'trail' })) as { path: string };
+  assert.equal(result.path, join(config.runDirectory, 'trail.jsonl'));
+  await assert.rejects(async () => read.run({ toolCallId: 'call-8', name: '../etc/passwd' }), /not a run record/);
+});
+
+test('read_github_pr is a read and only for a managed repository', async () => {
+  const { config } = tempRun();
+  const requested: string[] = [];
+  const fetchImpl = (async (url: string) => {
+    requested.push(url);
+    return new Response(JSON.stringify({ state: 'open', draft: false, head: { sha: 'c'.repeat(40) }, base: { ref: 'main' } }), {
+      status: 200,
+    });
+  }) as unknown as typeof fetch;
+  const tools = createRunTools(config, { ...fakes().deps, fetchImpl });
+  const read = tools.definitions.find(t => t.name === 'read_github_pr')!;
+  const result = (await read.run({ toolCallId: 'call-10', repo: 'card-machine', number: 12 })) as { headSha: string };
+  assert.equal(result.headSha, 'c'.repeat(40));
+  assert.deepEqual(requested, ['https://api.github.com/repos/toddwyder/card-machine/pulls/12']);
+  await assert.rejects(async () => read.run({ toolCallId: 'call-11', repo: 'someone-else', number: 12 }), /not a repository/);
+});
+
+test('the ledger key joins the forwarded id and the domain key', () => {
+  const { root } = tempRun();
+  const ledger = new ToolLedger(root);
+  const key = ledger.key('call-1', 'owner:card-run-test-owner-1');
+  assert.ok(key.startsWith('call-1'));
+  assert.ok(key.includes('owner:card-run-test-owner-1'));
+  assert.notEqual(key, ledger.key('call-1', 'owner:card-run-test-owner-2'));
+});
+
+test('the proxy forwards the outer tool call id and never asks the model for it', async () => {
+  const seen: Record<string, unknown>[] = [];
+  const tools = proxyTools({
+    spawn_owner: {
+      execute: (input: unknown) => {
+        seen.push(input as Record<string, unknown>);
+        return { started: true };
+      },
+    },
+  });
+  const schema = tools.spawn_owner.inputSchema as { shape?: Record<string, unknown> };
+  assert.equal(schema.shape?.toolCallId, undefined);
+  await tools.spawn_owner.execute!({ brief: 'Card.' }, { agent: { toolCallId: 'call-42' } } as never);
+  assert.deepEqual(seen, [{ brief: 'Card.', toolCallId: 'call-42' }]);
+  assert.deepEqual(withForwardedId({ brief: 'Card.' }, 'call-43'), { brief: 'Card.', toolCallId: 'call-43' });
+});
+
+test('the scorer says 1 only when settled, 0.5 while work is live, 0 otherwise', () => {
+  assert.equal(rootGoalScore({ live: true, settled: false }), 0.5);
+  assert.equal(rootGoalScore({ live: false, settled: true }), 1);
+  assert.equal(rootGoalScore({ live: false, settled: false }), 0);
+  assert.equal(rootGoalScore({ live: true, settled: true }), 0.5);
+});
+
+test('measureProgress reads started and stopped units plus a settled trail row', () => {
+  const { root } = tempRun();
+  writeFileSync(
+    join(root, 'units.jsonl'),
+    `${JSON.stringify({ unit: 'card-run-test-owner-1', action: 'started' })}\n`,
+  );
+  assert.deepEqual(measureProgress(root), { live: true, settled: false });
+  writeFileSync(join(root, 'trail.jsonl'), `${JSON.stringify({ entry: { status: 'merged' } })}\n`);
+  assert.deepEqual(measureProgress(root), { live: true, settled: true });
+  writeFileSync(
+    join(root, 'units.jsonl'),
+    `${JSON.stringify({ unit: 'card-run-test-owner-1', action: 'started' })}\n${JSON.stringify({
+      unit: 'card-run-test-owner-1',
+      action: 'stopped',
+    })}\n`,
+  );
+  assert.deepEqual(measureProgress(root), { live: false, settled: true });
+});
+
+test('a root host config needs every path and the model line', () => {
+  const { root, pstack } = tempRun();
+  const path = join(root, 'root-host-config.json');
+  const good = {
+    runId: 'run-test',
+    agentId: 'card-run-test-root',
+    model: 'deepseek/deepseek-v4.1-flash',
+    runDirectory: root,
+    settingsPath: join(root, 'settings.json'),
+    settingsSha256: 'a'.repeat(64),
+    promptPath: join(root, 'prompt.txt'),
+    socketPath: join(root, 'run-tools.sock'),
+    pstackFile: pstack,
+    holdPath: join(root, 'hold'),
+    ownerEventsPath: join(root, 'owner-events.jsonl'),
+  };
+  writeFileSync(path, JSON.stringify(good));
+  assert.equal(readRootHostConfig(path).agentId, 'card-run-test-root');
+  writeFileSync(path, JSON.stringify({ ...good, model: '' }));
+  assert.throws(() => readRootHostConfig(path), /non-empty "model"/);
+});
