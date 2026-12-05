@@ -246,6 +246,7 @@ export function createRunner(config: RunnerConfig, deps: RunnerDeps): {
               model: job.reportedModel,
               exitStatus: job.exitStatus,
               error: job.error,
+              jobFolderRemoved: job.jobFolderRemoved,
               tookMs,
             },
           };

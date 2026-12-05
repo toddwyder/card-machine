@@ -717,3 +717,40 @@ test('the answers belong to the line they were given to', async () => {
   assert.equal(state.model, 'gemini-4-hydrogen');
   assert.deepEqual(Object.values(state.answers).map(answer => answer.reply), ['from hydrogen']);
 });
+
+test('a card comment that fails to post still leaves the wait standing', async () => {
+  const { root, config } = geminiRun();
+  const token = join(root, 'linear-token');
+  writeFileSync(token, 'lin-token\n', { mode: 0o600 });
+  const calls: string[] = [];
+  // The runner is asleep and the card's comment endpoint is broken: the seat must still say waiting.
+  const impl = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push(url);
+    if (url.includes('api.linear.app')) {
+      return new Response('no', { status: 500 });
+    }
+    return new Response(JSON.stringify({ error: 'bertha is asleep' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const tools = createRunTools(
+    { ...config, linearTokenPath: token },
+    { ...fakes().deps, fetchImpl: impl },
+  );
+  const ask = tools.definitions.find(t => t.name === 'ask_gemini_seat')!;
+  const answer = (await ask.run({
+    toolCallId: 'call-f',
+    seat: 'review panels',
+    bundle: 'Say pong.',
+    issueId: 'issue-1',
+  })) as { status: string; nextRetryMs: number };
+
+  assert.equal(answer.status, 'waiting');
+  assert.equal(answer.nextRetryMs, 60_000);
+  assert.equal(calls.length, 2);
+  const events = readFileSync(join(root, 'owner-events.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(events.length, 1);
+  assert.equal((JSON.parse(events[0]) as { kind: string }).kind, 'waiting');
+});

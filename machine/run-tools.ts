@@ -511,15 +511,17 @@ export function createRunTools(
     const statePath = geminiSeatStatePath(config.runDirectory, seatRole);
     const state = readGeminiSeatState(statePath, seatRole, model);
     // An answer belongs to the line it was given to. When Todd changes the seat's line, the old
-    // answers are dropped rather than handed out under the new model's name.
-    const answers = state.model === model ? state.answers : {};
+    // answers and the old wait are dropped: the new line may not be the unreachable one, and a
+    // stored answer must never be handed out under a different model's name.
+    const sameLine = state.model === model;
+    const answers = sameLine ? state.answers : {};
     const key = geminiBundleKey(bundle);
     const cached = answers[key];
     if (cached !== undefined) return cached;
 
     const now = deps.now();
     const dueAt = state.nextAttemptAt === undefined ? 0 : Date.parse(state.nextAttemptAt);
-    if (dueAt > now.getTime()) {
+    if (sameLine && dueAt > now.getTime()) {
       return {
         status: 'waiting',
         seat: seatName,
@@ -584,10 +586,10 @@ export function createRunTools(
       reason = `bertha is not reachable (${error instanceof Error ? error.message : String(error)})`;
     }
 
-    const attempts = state.attempts + 1;
+    const attempts = (sameLine ? state.attempts : 0) + 1;
     const retryMs = geminiRetryDelayMs(attempts);
-    const firstFailureAt = state.firstFailureAt ?? now.toISOString();
-    const noticeAt = state.lastNoticeAt === undefined ? 0 : Date.parse(state.lastNoticeAt);
+    const firstFailureAt = sameLine ? (state.firstFailureAt ?? now.toISOString()) : now.toISOString();
+    const noticeAt = sameLine && state.lastNoticeAt !== undefined ? Date.parse(state.lastNoticeAt) : 0;
     const noticeDue = now.getTime() - noticeAt >= GEMINI_NOTICE_EVERY_MS;
     const nextRetryAt = new Date(now.getTime() + retryMs).toISOString();
     writeGeminiSeatState(statePath, {
@@ -609,10 +611,16 @@ export function createRunTools(
         since: firstFailureAt,
         reason,
       });
-      await postLinearComment(
-        typeof input.issueId === 'string' ? input.issueId : undefined,
-        geminiWaitNotice(seatName, firstFailureAt, reason ?? 'the laptop is away', retryMs),
-      );
+      // A card comment that cannot be posted must not turn a wait into a thrown tool call: the
+      // seat has already recorded the wait and Root can still see it in the owner events.
+      try {
+        await postLinearComment(
+          typeof input.issueId === 'string' ? input.issueId : undefined,
+          geminiWaitNotice(seatName, firstFailureAt, reason ?? 'the laptop is away', retryMs),
+        );
+      } catch {
+        // The wait itself stands; the card comment is a courtesy.
+      }
     }
     return {
       status: 'waiting',

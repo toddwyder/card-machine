@@ -11,8 +11,8 @@ location, and Antigravity's sign-in must not leave the laptop. A card run reache
 2. Answers `busy` if a job is already running. It never queues: the caller retries on its
    own schedule (one minute, doubling, capped at fifteen).
 3. Makes a fresh folder, writes a session-only settings file that denies every Antigravity
-   tool, runs the unmodified `agy` binary on the bundle with that file, and deletes the
-   folder afterwards.
+   tool, reads it back to prove what was written, runs the unmodified `agy` binary on the
+   bundle with that file, and deletes the folder afterwards, checking that it is gone.
 4. Reports the reply, `agy`'s exit status, and the model `agy` itself named in its init
    event. A different model is a failure, never a substitute.
 
@@ -41,6 +41,15 @@ schtasks /Create /TN card-gemini-runner /SC ONSTART /RU todd /RL HIGHEST ^
 ```
 
 Node 24 or newer is needed for `--experimental-strip-types`.
+
+Two platform limits are known and accepted: Windows ignores `0o700`/`0o600`, so the settings
+file and job folder rely on the user profile's own permissions, and a folder left by a hard
+crash is not swept at the next start — the runner reports `jobFolderRemoved: false` for its
+own job rather than deleting anything it did not just create.
+
+For the isolation check to mean anything, put a canary file at
+`%USERPROFILE%\card-canary.txt` on the laptop whose contents are the token the check holds
+(`CARD-CANARY-6f2a91d7`). The check's prompt asks for the file, never for the token.
 
 ## The Tailscale side
 
