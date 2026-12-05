@@ -276,7 +276,7 @@ function proxySpecs() {
     {
       name: 'ask_gemini_seat',
       description:
-        'Ask a text-only Gemini seat on Todd’s laptop. Answers `waiting` with a retry time when the laptop is away; no other model ever answers instead.',
+        'Ask a text-only seat. It reads text and answers text: every tool, file and terminal request is refused by the machine, and only its own traffic leaves through the relay on Todd’s laptop. Answers `waiting` with a retry time when that relay is away; no other model ever answers instead.',
       schema: z.object({ seat: z.string(), bundle: z.string(), issueId: z.string().optional() }),
     },
   ] as const;
@@ -402,7 +402,7 @@ export const ROOT_INSTRUCTIONS = [
   'Read the run with read_run_store. Record decisions with append_root_trail and countersigns with record_countersign.',
   'When an owner reports code-ready, open a swarm: spawn the gates, live and diff-audit verifier lanes in one turn, then publish_verdict. The gate, not you, decides whether it may reach GitHub.',
   'A verdict is only a pass when the gate says so. On a blocking finding, spawn a fresh owner with the findings and the same branch.',
-  'Gemini seats run on Todd’s laptop, not here: ask them with ask_gemini_seat. When one answers waiting, say so and ask again on the schedule it returns; never give that seat another model’s answer.',
+  'Text-only seats run here, as card-seat, with every tool, file and terminal request refused; only their own traffic leaves through the relay on Todd’s laptop. Ask them with ask_gemini_seat. When one answers waiting, say so and ask again on the schedule it returns; never give that seat another model’s answer.',
   'The run is done only when every piece is merged, parked at an operator gate, or stopped by an operator. Never say you are standing by while work is live.',
   'Arm the hourly audit with manage_audit_schedule while delegated work remains, and disarm it when the run settles.',
 ].join('\n');

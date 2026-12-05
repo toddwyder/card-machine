@@ -28,8 +28,10 @@ import {
   settingsHash,
   startUnit,
   stopUnit,
+  runUnit,
   unitName,
 } from './unit-runner.ts';
+import { parseSeatResult } from './gemini-seat.ts';
 import {
   decideVerdict,
   publishVerdict,
@@ -68,16 +70,22 @@ export interface RunToolsConfig {
   /** Optional path to the verifier app's private key, used by publish_verdict. */
   verifierKeyPath?: string;
   /**
-   * The Gemini seat's runner on Todd's laptop, e.g. `http://100.99.124.34:4580`. Absent when the
-   * run has no Gemini seat to ask; a seat call then refuses rather than reaching for a model.
+   * How this run reaches Gemini: the `agy` binary, and the relay on Todd's laptop the seat's own
+   * traffic leaves through. Absent when the run has no Gemini seat to ask; a seat call then refuses
+   * rather than reaching for a model.
    */
-  geminiRunnerUrl?: string;
+  geminiSeat?: {
+    agyPath: string;
+    proxyUrl: string;
+    timeoutMs?: number;
+  };
 }
 
 export interface RunToolDeps {
   startUnit: typeof startUnit;
   stopUnit: typeof stopUnit;
   probeUnit: typeof probeUnit;
+  runUnit: typeof runUnit;
   publish: typeof publishVerdict;
   fetchImpl: typeof fetch;
   now: () => Date;
@@ -87,6 +95,7 @@ const defaultDeps: RunToolDeps = {
   startUnit,
   stopUnit,
   probeUnit,
+  runUnit,
   publish: publishVerdict,
   fetchImpl: fetch,
   now: () => new Date(),
@@ -167,8 +176,10 @@ export const GEMINI_RETRY_BASE_MS = 60_000;
 export const GEMINI_RETRY_MAX_MS = 15 * 60_000;
 /** Root hears about a waiting seat on the first failure, then once an hour. */
 export const GEMINI_NOTICE_EVERY_MS = 60 * 60_000;
-/** A seat turn is one model call; the runner's own timeout is the same order of magnitude. */
+/** A seat turn is one model call, with the agent stopped well after the seat's own timeout. */
 export const GEMINI_SEAT_TIMEOUT_MS = 10 * 60_000;
+/** How long the relay on Todd's laptop gets to answer before it counts as away. */
+export const GEMINI_RELAY_PROBE_MS = 5_000;
 
 /**
  * The wait before asking a Gemini seat again: one minute, doubling, capped at fifteen, with no
@@ -205,7 +216,36 @@ function seatSlug(seat: string): string {
 }
 
 export function geminiSeatStatePath(runDirectory: string, seat: string): string {
-  return join(runDirectory, 'agents', 'gemini', `${seatSlug(seat)}.json`);
+  return join(runDirectory, 'agents', 'seat', `${seatSlug(seat)}.json`);
+}
+
+/**
+ * The unit one seat question runs in. It carries the seat and the turn so two questions asked a
+ * moment apart never share a unit name; `--collect` removes it when the turn ends.
+ */
+export function seatUnitName(runId: string, seat: string, turn: number): string {
+  const suffix = `${seatSlug(seat)}-${Math.max(1, Math.floor(turn))}`;
+  return unitName(runId, 'seat', suffix.slice(0, 24));
+}
+
+/** Where the relay's health answer lives, from the proxy address the seat was given. */
+export function relayHealthUrl(proxyUrl: string): string {
+  const parsed = new URL(proxyUrl);
+  return `${parsed.protocol}//${parsed.host}/health`;
+}
+
+/** Why the relay could not be reached, or null when it answered. */
+export async function relayAway(fetchImpl: typeof fetch, proxyUrl: string): Promise<string | null> {
+  try {
+    const response = await fetchImpl(relayHealthUrl(proxyUrl), {
+      signal: AbortSignal.timeout(GEMINI_RELAY_PROBE_MS),
+    });
+    await response.body?.cancel();
+    if (response.ok) return null;
+    return `it answered ${response.status}`;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 export interface GeminiSeatState {
@@ -217,6 +257,8 @@ export interface GeminiSeatState {
   lastNoticeAt?: string;
   /** Answers by bundle key: the same question is never paid for twice. */
   answers: Record<string, unknown>;
+  /** How many turns this seat has taken, so each one gets a unit name of its own. */
+  turns?: number;
 }
 
 export function readGeminiSeatState(path: string, seat: string, model: string): GeminiSeatState {
@@ -235,6 +277,7 @@ export function readGeminiSeatState(path: string, seat: string, model: string): 
       nextAttemptAt: typeof parsed.nextAttemptAt === 'string' ? parsed.nextAttemptAt : undefined,
       lastNoticeAt: typeof parsed.lastNoticeAt === 'string' ? parsed.lastNoticeAt : undefined,
       answers: typeof parsed.answers === 'object' && parsed.answers !== null ? parsed.answers : {},
+      ...(typeof parsed.turns === 'number' ? { turns: parsed.turns } : {}),
     };
   } catch {
     return fresh;
@@ -488,8 +531,9 @@ export function createRunTools(
   };
 
   /**
-   * Ask a text-only seat that lives on Todd's laptop. The answer is never replaced by another
-   * model: when the laptop is away the caller gets `waiting` and the numbers it needs to ask again.
+   * Ask a text-only seat. The seat runs here as card-seat with every tool refused, and only its
+   * own traffic leaves through the relay on Todd's laptop. The answer is never replaced by another
+   * model: when the relay is away the caller gets `waiting` and the numbers it needs to ask again.
    */
   const askSeat = async (input: Record<string, unknown>): Promise<unknown> => {
     const seatName = needString(input, 'seat');
@@ -506,9 +550,10 @@ export function createRunTools(
         `The ${seatName} seat's line names ${model}, not a Gemini model, and no other model answers in its place.`,
       );
     }
-    if (!config.geminiRunnerUrl) {
-      throw new Error('This run has no Gemini runner address, so no seat on the laptop can be asked.');
+    if (!config.geminiSeat) {
+      throw new Error('This run has no route to Gemini, so no seat can be asked.');
     }
+    const seatConfig = config.geminiSeat;
 
     const statePath = geminiSeatStatePath(config.runDirectory, seatRole);
     const state = readGeminiSeatState(statePath, seatRole, model);
@@ -533,59 +578,98 @@ export function createRunTools(
       };
     }
 
-    let runnerUrl = config.geminiRunnerUrl;
-    while (runnerUrl.endsWith('/')) runnerUrl = runnerUrl.slice(0, -1);
     let reason: string | undefined;
-    try {
-      const response = await deps.fetchImpl(`${runnerUrl}/ask`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seat: seatRole, model, bundle }),
-        signal: AbortSignal.timeout(GEMINI_SEAT_TIMEOUT_MS),
+    // The number of the turn this ask takes, so the next ask never reuses a unit name.
+    let lastTurn = typeof state.turns === 'number' ? state.turns : 0;
+    // The relay is on Todd's laptop, so it can be away. Probing it first means an absent laptop
+    // costs a second rather than a whole seat turn, and the run keeps every other tool it has.
+    const away = await relayAway(deps.fetchImpl, seatConfig.proxyUrl);
+    if (away !== null) {
+      reason = `the relay on Todd's laptop is not reachable (${away}), so the turn was not started`;
+    } else {
+      const turn = typeof state.turns === 'number' ? state.turns + 1 : 1;
+      lastTurn = turn;
+      const unit = seatUnitName(config.runId, seatRole, turn);
+      const timeoutMs =
+        seatConfig.timeoutMs && seatConfig.timeoutMs > 0 ? seatConfig.timeoutMs : GEMINI_SEAT_TIMEOUT_MS;
+      const seatInput = JSON.stringify({
+        bundle,
+        model,
+        agyPath: seatConfig.agyPath,
+        proxyUrl: seatConfig.proxyUrl,
+        timeoutMs: timeoutMs - 10_000 > 0 ? timeoutMs - 10_000 : timeoutMs,
       });
-      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-      if (response.status === 200 && body.status === 'answered') {
-        const reported = typeof body.model === 'string' ? body.model : '';
-        const reply = typeof body.reply === 'string' ? body.reply : '';
-        const exitStatus = typeof body.exitStatus === 'number' ? body.exitStatus : null;
-        if (reported !== model) {
-          reason = `bertha named ${reported || 'no model'} instead of ${model}, so the answer is refused`;
-        } else if (exitStatus !== 0 || reply.trim().length === 0) {
-          // A killed or crashed turn can still produce a result event. An empty reply is not an answer.
-          reason = `bertha's turn did not finish (exit ${exitStatus === null ? 'unknown' : exitStatus}, ${
-            reply.trim().length === 0 ? 'no reply' : 'a reply'
-          })`;
-        } else if (body.settingsDenyAll !== true) {
-          reason = "bertha could not prove the turn ran with every tool denied, so the answer is refused";
-        } else {
-          const answer = {
-            status: 'answered',
-            seat: seatName,
-            model,
-            reply,
-            exitStatus,
-            toolCount: typeof body.toolCount === 'number' ? body.toolCount : null,
-            jobFolderRemoved: body.jobFolderRemoved === true,
-            askedAt: now.toISOString(),
-          };
-          writeGeminiSeatState(statePath, {
-            seat: seatRole,
-            model,
-            attempts: 0,
-            answers: { ...answers, [key]: answer },
-          });
-          return answer;
-        }
-      } else if (response.status === 429) {
-        reason = 'bertha is already answering another seat';
-      } else {
-        reason =
-          typeof body.error === 'string' && body.error.length > 0
-            ? body.error
-            : `bertha answered ${response.status}`;
+      let finished: Awaited<ReturnType<typeof runUnit>>;
+      try {
+        finished = await deps.runUnit({
+          role: 'seat',
+          unit,
+          command: [
+            process.execPath,
+            '--experimental-strip-types',
+            join(config.clonePath, 'machine/gemini-seat.ts'),
+          ],
+          input: seatInput,
+          maxSeconds: Math.ceil(timeoutMs / 1000) + 20,
+        });
+      } catch (error) {
+        finished = {
+          unit,
+          status: null,
+          stdout: '',
+          stderr: error instanceof Error ? error.message : String(error),
+          timedOut: false,
+        };
       }
-    } catch (error) {
-      reason = `bertha is not reachable (${error instanceof Error ? error.message : String(error)})`;
+      // A hard cap stops the systemd unit itself, which ends the process group; the run tool only
+      // reports it. The turn counter still moves on, so the next ask gets a fresh unit name.
+      writeGeminiSeatState(statePath, {
+        seat: seatRole,
+        model,
+        attempts: sameLine ? state.attempts : 0,
+        ...(sameLine && state.firstFailureAt !== undefined ? { firstFailureAt: state.firstFailureAt } : {}),
+        ...(state.nextAttemptAt !== undefined ? { nextAttemptAt: state.nextAttemptAt } : {}),
+        ...(state.lastNoticeAt !== undefined ? { lastNoticeAt: state.lastNoticeAt } : {}),
+        answers,
+        turns: turn,
+      });
+      const result = parseSeatResult(finished.stdout);
+      if (finished.timedOut) {
+        reason = `the seat's turn ran past ${Math.round(timeoutMs / 1000)} seconds and was stopped`;
+      } else if (result === null) {
+        const detail = finished.stderr.trim().split('\n').slice(-1)[0] ?? '';
+        reason = `the seat's turn printed no result${detail ? ` (${detail})` : ''}`;
+      } else if (result.failed) {
+        reason = `the seat's turn failed: ${result.error ?? 'no reason given'}`;
+      } else if (result.model !== model || result.modelListed !== true) {
+        reason = `the seat answered on ${result.model || 'no model'} instead of ${model}, so the answer is refused`;
+      } else if (result.permissionRequests !== result.refusedPermissionRequests) {
+        reason = 'the seat could not refuse every permission the agent asked for, so the answer is refused';
+      } else if (result.reply.trim().length === 0) {
+        reason = 'the seat finished without a reply';
+      } else {
+        const answer = {
+          status: 'answered',
+          seat: seatName,
+          model,
+          reply: result.reply,
+          toolCalls: result.toolCalls,
+          refusedCalls: result.refusedCalls,
+          permissionRequests: result.permissionRequests,
+          refusedPermissionRequests: result.refusedPermissionRequests,
+          workFolder: result.workFolder,
+          tookMs: result.tookMs,
+          askedAt: now.toISOString(),
+        };
+        writeGeminiSeatState(statePath, {
+          seat: seatRole,
+          model,
+          attempts: 0,
+          answers: { ...answers, [key]: answer },
+          turns: turn,
+        });
+        return answer;
+      }
     }
 
     const attempts = (sameLine ? state.attempts : 0) + 1;
@@ -602,6 +686,7 @@ export function createRunTools(
       nextAttemptAt: nextRetryAt,
       lastNoticeAt: noticeDue ? now.toISOString() : state.lastNoticeAt,
       answers,
+      ...(lastTurn > 0 ? { turns: lastTurn } : {}),
     });
     if (noticeDue) {
       // Root's signals read the owner events file, so a wait reaches Root without a timer.
@@ -618,7 +703,7 @@ export function createRunTools(
       try {
         await postLinearComment(
           typeof input.issueId === 'string' ? input.issueId : undefined,
-          geminiWaitNotice(seatName, firstFailureAt, reason ?? 'the laptop is away', retryMs),
+          geminiWaitNotice(seatName, firstFailureAt, reason ?? 'the relay is away', retryMs),
         );
       } catch {
         // The wait itself stands; the card comment is a courtesy.
@@ -846,7 +931,7 @@ export function createRunTools(
     {
       name: 'ask_gemini_seat',
       description:
-        'Ask a text-only Gemini seat that runs on Todd’s laptop. Answers with `waiting` and a retry time when the laptop is away; no other model ever answers instead.',
+        'Ask a text-only Gemini seat. The seat runs here on the server with every tool refused, and only its own traffic leaves through the relay on Todd’s laptop. Answers with `waiting` and a retry time when that relay is away; no other model ever answers instead.',
       inputSchema: z.object({
         toolCallId: z.string(),
         seat: z.string(),
