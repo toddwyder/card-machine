@@ -66,8 +66,12 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/server/doctor\\.ts$',
   '^scripts/server/provision-host\\.ts$',
   '^scripts/server/install-units\\.ts$',
+  // The laptop check: run by hand or by the server's daily arm, named rather than imported.
+  '^checks/gemini-route\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.
   '^dashboard/tests/start-server\\.ts$',
+  // The Gemini seat's runner, installed on Todd's laptop and started by its Task Scheduler entry.
+  '^scripts/gemini-runner/run\\.ts$',
   '^\\.dependency-cruiser\\.ts$',
 ];
 

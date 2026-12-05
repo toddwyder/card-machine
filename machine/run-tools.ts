@@ -35,6 +35,7 @@ import {
   publishVerdict,
   type VerdictInput,
 } from './verdict.ts';
+import { providerOf, readRoleModel, TEXT_ONLY_ROLES } from './models.ts';
 import type { AppCredentials } from './github-app-identity.ts';
 
 export const RUN_TOOLS_SERVER_NAME = 'run-tools';
@@ -66,6 +67,11 @@ export interface RunToolsConfig {
   linearTokenPath?: string;
   /** Optional path to the verifier app's private key, used by publish_verdict. */
   verifierKeyPath?: string;
+  /**
+   * The Gemini seat's runner on Todd's laptop, e.g. `http://100.99.124.34:4580`. Absent when the
+   * run has no Gemini seat to ask; a seat call then refuses rather than reaching for a model.
+   */
+  geminiRunnerUrl?: string;
 }
 
 export interface RunToolDeps {
@@ -155,6 +161,102 @@ export function unitWasStarted(runDirectory: string, unit: string): boolean {
     const record = row as Record<string, unknown>;
     return record.unit === unit && (record.action === 'started' || record.action === 'restarted');
   });
+}
+
+export const GEMINI_RETRY_BASE_MS = 60_000;
+export const GEMINI_RETRY_MAX_MS = 15 * 60_000;
+/** Root hears about a waiting seat on the first failure, then once an hour. */
+export const GEMINI_NOTICE_EVERY_MS = 60 * 60_000;
+/** A seat turn is one model call; the runner's own timeout is the same order of magnitude. */
+export const GEMINI_SEAT_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * The wait before asking a Gemini seat again: one minute, doubling, capped at fifteen, with no
+ * limit on attempts. It is only a number: the caller decides when to ask again, so this file
+ * holds no timer.
+ */
+export function geminiRetryDelayMs(attempt: number): number {
+  const safe = Math.max(1, Math.floor(attempt));
+  return Math.min(GEMINI_RETRY_BASE_MS * 2 ** (safe - 1), GEMINI_RETRY_MAX_MS);
+}
+
+/** What makes two questions the same question: an answer is reused for identical text. */
+export function geminiBundleKey(bundle: string): string {
+  return createHash('sha256').update(bundle).digest('hex');
+}
+
+function normalizeSeat(seat: string): string {
+  return seat.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-');
+}
+
+/** The text-only seats, keyed the way the models file keys them. */
+export function geminiSeatRoles(): string[] {
+  return TEXT_ONLY_ROLES.map(normalizeSeat);
+}
+
+function seatSlug(seat: string): string {
+  const allowed = 'abcdefghijklmnopqrstuvwxyz0123456789-';
+  let slug = '';
+  for (const char of normalizeSeat(seat)) {
+    if (allowed.includes(char)) slug += char;
+    else if (char === ' ') slug += '-';
+  }
+  return slug || 'seat';
+}
+
+export function geminiSeatStatePath(runDirectory: string, seat: string): string {
+  return join(runDirectory, 'agents', 'gemini', `${seatSlug(seat)}.json`);
+}
+
+export interface GeminiSeatState {
+  seat: string;
+  model: string;
+  attempts: number;
+  firstFailureAt?: string;
+  nextAttemptAt?: string;
+  lastNoticeAt?: string;
+  /** Answers by bundle key: the same question is never paid for twice. */
+  answers: Record<string, unknown>;
+}
+
+export function readGeminiSeatState(path: string, seat: string, model: string): GeminiSeatState {
+  const fresh: GeminiSeatState = { seat, model, attempts: 0, answers: {} };
+  const text = readText(path);
+  if (text.trim().length === 0) return fresh;
+  try {
+    const parsed = JSON.parse(text) as Partial<GeminiSeatState>;
+    return {
+      seat,
+      // The model the answer belongs to: the one on file, not today's line. They differ only
+      // when Todd changed the seat's line, and then the old answers must not be handed out.
+      model: typeof parsed.model === 'string' && parsed.model.length > 0 ? parsed.model : model,
+      attempts: typeof parsed.attempts === 'number' ? parsed.attempts : 0,
+      firstFailureAt: typeof parsed.firstFailureAt === 'string' ? parsed.firstFailureAt : undefined,
+      nextAttemptAt: typeof parsed.nextAttemptAt === 'string' ? parsed.nextAttemptAt : undefined,
+      lastNoticeAt: typeof parsed.lastNoticeAt === 'string' ? parsed.lastNoticeAt : undefined,
+      answers: typeof parsed.answers === 'object' && parsed.answers !== null ? parsed.answers : {},
+    };
+  } catch {
+    return fresh;
+  }
+}
+
+export function writeGeminiSeatState(path: string, state: GeminiSeatState): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify(state, null, 2), { mode: 0o600 });
+}
+
+/** The card comment and Root's event say the same thing, in plain words. */
+export function geminiWaitNotice(
+  seat: string,
+  since: string,
+  reason: string,
+  nextRetryMs: number,
+): string {
+  const minutes = Math.max(1, Math.round(nextRetryMs / 60_000));
+  // Nothing here runs on a timer: the audit cycle Root already has is what comes back to this seat.
+  // So the notice says when the seat will answer again if asked, never that a retry is scheduled.
+  return `The ${seat} seat is waiting for bertha since ${since}: ${reason}. It will not answer before ${minutes} minute${minutes === 1 ? '' : 's'} have passed, and Root should ask again then; no other model answers in its place.`;
 }
 
 export function loadRunToolsConfig(path: string): RunToolsConfig {
@@ -370,6 +472,168 @@ export function createRunTools(
     });
   };
 
+  const postLinearComment = async (issueId: string | undefined, body: string): Promise<boolean> => {
+    if (!config.linearTokenPath || typeof issueId !== 'string' || issueId.length === 0) return false;
+    const token = readText(config.linearTokenPath).trim();
+    if (token.length === 0) return false;
+    const response = await deps.fetchImpl('https://api.linear.app/graphql', {
+      method: 'POST',
+      headers: { Authorization: token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'mutation Comment($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }',
+        variables: { issueId, body },
+      }),
+    });
+    return response.ok;
+  };
+
+  /**
+   * Ask a text-only seat that lives on Todd's laptop. The answer is never replaced by another
+   * model: when the laptop is away the caller gets `waiting` and the numbers it needs to ask again.
+   */
+  const askSeat = async (input: Record<string, unknown>): Promise<unknown> => {
+    const seatName = needString(input, 'seat');
+    const bundle = needString(input, 'bundle');
+    const seatRole = seatName.trim().toLowerCase().replaceAll('_', '-').replaceAll(' ', '-');
+    if (!geminiSeatRoles().includes(seatRole)) {
+      throw new Error(
+        `"${seatName}" is not a text-only seat. Gemini may hold ${TEXT_ONLY_ROLES.join(', ')} and no others.`,
+      );
+    }
+    const model = readRoleModel(seatRole, config.pstackFile);
+    if (providerOf(model)?.gemini !== true) {
+      throw new Error(
+        `The ${seatName} seat's line names ${model}, not a Gemini model, and no other model answers in its place.`,
+      );
+    }
+    if (!config.geminiRunnerUrl) {
+      throw new Error('This run has no Gemini runner address, so no seat on the laptop can be asked.');
+    }
+
+    const statePath = geminiSeatStatePath(config.runDirectory, seatRole);
+    const state = readGeminiSeatState(statePath, seatRole, model);
+    // An answer belongs to the line it was given to. When Todd changes the seat's line, the old
+    // answers and the old wait are dropped: the new line may not be the unreachable one, and a
+    // stored answer must never be handed out under a different model's name.
+    const sameLine = state.model === model;
+    const answers = sameLine ? state.answers : {};
+    const key = geminiBundleKey(bundle);
+    const cached = answers[key];
+    if (cached !== undefined) return cached;
+
+    const now = deps.now();
+    const dueAt = state.nextAttemptAt === undefined ? 0 : Date.parse(state.nextAttemptAt);
+    if (sameLine && dueAt > now.getTime()) {
+      return {
+        status: 'waiting',
+        seat: seatName,
+        since: state.firstFailureAt ?? now.toISOString(),
+        nextRetryMs: Math.max(0, dueAt - now.getTime()),
+        nextRetryAt: state.nextAttemptAt,
+      };
+    }
+
+    let runnerUrl = config.geminiRunnerUrl;
+    while (runnerUrl.endsWith('/')) runnerUrl = runnerUrl.slice(0, -1);
+    let reason: string | undefined;
+    try {
+      const response = await deps.fetchImpl(`${runnerUrl}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seat: seatRole, model, bundle }),
+        signal: AbortSignal.timeout(GEMINI_SEAT_TIMEOUT_MS),
+      });
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (response.status === 200 && body.status === 'answered') {
+        const reported = typeof body.model === 'string' ? body.model : '';
+        const reply = typeof body.reply === 'string' ? body.reply : '';
+        const exitStatus = typeof body.exitStatus === 'number' ? body.exitStatus : null;
+        if (reported !== model) {
+          reason = `bertha named ${reported || 'no model'} instead of ${model}, so the answer is refused`;
+        } else if (exitStatus !== 0 || reply.trim().length === 0) {
+          // A killed or crashed turn can still produce a result event. An empty reply is not an answer.
+          reason = `bertha's turn did not finish (exit ${exitStatus === null ? 'unknown' : exitStatus}, ${
+            reply.trim().length === 0 ? 'no reply' : 'a reply'
+          })`;
+        } else if (body.settingsDenyAll !== true) {
+          reason = "bertha could not prove the turn ran with every tool denied, so the answer is refused";
+        } else {
+          const answer = {
+            status: 'answered',
+            seat: seatName,
+            model,
+            reply,
+            exitStatus,
+            toolCount: typeof body.toolCount === 'number' ? body.toolCount : null,
+            jobFolderRemoved: body.jobFolderRemoved === true,
+            askedAt: now.toISOString(),
+          };
+          writeGeminiSeatState(statePath, {
+            seat: seatRole,
+            model,
+            attempts: 0,
+            answers: { ...answers, [key]: answer },
+          });
+          return answer;
+        }
+      } else if (response.status === 429) {
+        reason = 'bertha is already answering another seat';
+      } else {
+        reason =
+          typeof body.error === 'string' && body.error.length > 0
+            ? body.error
+            : `bertha answered ${response.status}`;
+      }
+    } catch (error) {
+      reason = `bertha is not reachable (${error instanceof Error ? error.message : String(error)})`;
+    }
+
+    const attempts = (sameLine ? state.attempts : 0) + 1;
+    const retryMs = geminiRetryDelayMs(attempts);
+    const firstFailureAt = sameLine ? (state.firstFailureAt ?? now.toISOString()) : now.toISOString();
+    const noticeAt = sameLine && state.lastNoticeAt !== undefined ? Date.parse(state.lastNoticeAt) : 0;
+    const noticeDue = now.getTime() - noticeAt >= GEMINI_NOTICE_EVERY_MS;
+    const nextRetryAt = new Date(now.getTime() + retryMs).toISOString();
+    writeGeminiSeatState(statePath, {
+      seat: seatRole,
+      model,
+      attempts,
+      firstFailureAt,
+      nextAttemptAt: nextRetryAt,
+      lastNoticeAt: noticeDue ? now.toISOString() : state.lastNoticeAt,
+      answers,
+    });
+    if (noticeDue) {
+      // Root's signals read the owner events file, so a wait reaches Root without a timer.
+      appendJsonLine(join(config.runDirectory, 'owner-events.jsonl'), {
+        at: now.toISOString(),
+        from: 'gemini-seat',
+        kind: 'waiting',
+        seat: seatName,
+        since: firstFailureAt,
+        reason,
+      });
+      // A card comment that cannot be posted must not turn a wait into a thrown tool call: the
+      // seat has already recorded the wait and Root can still see it in the owner events.
+      try {
+        await postLinearComment(
+          typeof input.issueId === 'string' ? input.issueId : undefined,
+          geminiWaitNotice(seatName, firstFailureAt, reason ?? 'the laptop is away', retryMs),
+        );
+      } catch {
+        // The wait itself stands; the card comment is a courtesy.
+      }
+    }
+    return {
+      status: 'waiting',
+      seat: seatName,
+      since: firstFailureAt,
+      reason,
+      nextRetryMs: retryMs,
+      nextRetryAt,
+    };
+  };
+
   const definitions: RunToolDefinition[] = [
     {
       name: 'read_pstack_file',
@@ -571,24 +835,25 @@ export function createRunTools(
             actor: config.rootAgentId,
             entry: { ketchup: message },
           });
-          let posted = false;
-          if (config.linearTokenPath && typeof input.issueId === 'string' && input.issueId.length > 0) {
-            const token = readText(config.linearTokenPath).trim();
-            if (token.length > 0) {
-              const response = await deps.fetchImpl('https://api.linear.app/graphql', {
-                method: 'POST',
-                headers: { Authorization: token, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  query: 'mutation Comment($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }',
-                  variables: { issueId: input.issueId, body: message },
-                }),
-              });
-              posted = response.ok;
-            }
-          }
+          const posted = await postLinearComment(
+            typeof input.issueId === 'string' ? input.issueId : undefined,
+            message,
+          );
           return { posted, message };
         });
       },
+    },
+    {
+      name: 'ask_gemini_seat',
+      description:
+        'Ask a text-only Gemini seat that runs on Todd’s laptop. Answers with `waiting` and a retry time when the laptop is away; no other model ever answers instead.',
+      inputSchema: z.object({
+        toolCallId: z.string(),
+        seat: z.string(),
+        bundle: z.string(),
+        issueId: z.string().optional(),
+      }),
+      run: askSeat,
     },
   ];
 
