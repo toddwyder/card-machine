@@ -18,6 +18,7 @@ const CHECKS: Check[] = [
   { name: 'No reach into a Julia repository outside this one', command: 'node', args: ['scripts/check-no-julia-reach.ts'] },
   { name: 'No pull-request workflow runs on a self-hosted runner', command: 'node', args: ['checks/no-self-hosted-pr.ts'] },
   { name: 'Machine code and workflows sweep nothing', command: 'node', args: ['checks/no-sweeps.ts'] },
+  { name: 'No test stands in for an outside service', command: 'node', args: ['scripts/check-no-fakes.ts', '--all'] },
   { name: 'Every dependency owner records its resolution in pnpm-lock.yaml', command: 'node', args: ['checks/lockfiles.ts'] },
   { name: 'No Command Code key is checked in', command: 'node', args: ['checks/no-secrets.ts'] },
   { name: 'Every server unit comes back by itself', command: 'node', args: ['checks/units.ts'] },

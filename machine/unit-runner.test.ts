@@ -163,7 +163,7 @@ test('a probe reports a unit with no systemd and no run files as inactive and un
   assert.equal(probe.headSha, null);
 });
 
-test('an owner token is written under the unit and gone after revoke', (t) => {
+test('an owner token is written under the unit and gone after revoke', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'card-token-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -172,9 +172,41 @@ test('an owner token is written under the unit and gone after revoke', (t) => {
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.equal(readFileSync(path, 'utf8'), 'ghs_scoped\n');
 
-  revokeOwnerToken(root, 'card-run-1-owner-1');
+  const requests: { url: string; method?: string; authorization?: string }[] = [];
+  const revoked = await revokeOwnerToken(root, 'card-run-1-owner-1', {
+    fetchImpl: (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      requests.push({ url, method: init.method, authorization: headers.Authorization });
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch,
+  });
+  assert.equal(revoked, true);
   assert.equal(existsSync(path), true);
   assert.equal(readFileSync(path, 'utf8'), '');
+  assert.deepEqual(requests, [
+    {
+      url: 'https://api.github.com/installation/token',
+      method: 'DELETE',
+      authorization: 'Bearer ghs_scoped',
+    },
+  ]);
+});
+
+test('an owner with no token asks GitHub for nothing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'card-token-'));
+  try {
+    let called = false;
+    const revoked = await revokeOwnerToken(root, 'card-run-1-owner-1', {
+      fetchImpl: (async () => {
+        called = true;
+        return new Response(null, { status: 204 });
+      }) as unknown as typeof fetch,
+    });
+    assert.equal(revoked, false);
+    assert.equal(called, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('reattach finds the one live unit of a role and starts nothing', () => {

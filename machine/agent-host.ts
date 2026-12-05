@@ -22,6 +22,7 @@ import { createTool } from '@mastra/core/tools';
 import { SignalProvider, type SignalSubscription, type SignalProviderTarget } from '@mastra/core/signals';
 import { LocalFilesystem, LocalSandbox, Workspace } from '@mastra/core/workspace';
 import { z } from 'zod';
+import { revokeOwnerToken } from './unit-runner.ts';
 
 export type HostRole = 'owner' | 'verifier';
 
@@ -544,7 +545,12 @@ export async function runHost(config: HostConfig, deps: HostDeps = {}): Promise<
   const mastra = controller.getMastra();
   for (const helper of Object.values(helpers)) mastra?.addAgent(helper);
 
-  const signals = new HostSignals(config, async () => applyHold(session ?? {}));
+  const signals = new HostSignals(config, async () => {
+    await applyHold(session ?? {});
+    // A held owner cannot spend the token it already holds: GitHub is told to drop it here, so the
+    // unit's next push is refused by GitHub rather than by an instruction the unit could ignore.
+    if (config.role === 'owner') await revokeOwnerToken(config.runDirectory, config.agentId);
+  });
   signals.connect(boot.codeAgent);
 
   await boot.mcpManager?.init();

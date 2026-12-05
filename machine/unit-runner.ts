@@ -273,7 +273,35 @@ export function refreshOwnerToken(runDirectory: string, unit: string, token: str
   return path;
 }
 
-/** Hold revokes the token as well as stopping the unit: a stopped unit cannot spend it. */
-export function revokeOwnerToken(runDirectory: string, unit: string): void {
-  writeFileSync(ownerTokenPath(runDirectory, unit), '', { mode: 0o600 });
+/**
+ * Hold revokes the token as well as stopping the unit: a stopped unit cannot spend it, and a
+ * token GitHub no longer honours cannot push even if the file is read again.
+ */
+export async function revokeOwnerToken(
+  runDirectory: string,
+  unit: string,
+  options: { apiBase?: string; fetchImpl?: typeof fetch } = {},
+): Promise<boolean> {
+  const path = ownerTokenPath(runDirectory, unit);
+  let token = '';
+  try {
+    token = readFileSync(path, 'utf8').trim();
+  } catch {
+    return false;
+  }
+  if (!token) return false;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const response = await fetchImpl(`${options.apiBase ?? 'https://api.github.com'}/installation/token`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'card-machine',
+    },
+  });
+  if (!response.ok && response.status !== 401) {
+    throw new Error(`GitHub would not revoke the owner token: ${response.status}`);
+  }
+  writeFileSync(path, '', { mode: 0o600 });
+  return true;
 }

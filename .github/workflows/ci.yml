@@ -69,6 +69,8 @@ jobs:
         run: node checks/units.ts
       - name: Check no Command Code key is checked in
         run: node checks/no-secrets.ts
+      - name: Check no test stands in for an outside service
+        run: node scripts/check-no-fakes.ts --all
       - name: Check every branch has an open pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}

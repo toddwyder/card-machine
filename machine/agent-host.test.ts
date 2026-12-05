@@ -328,3 +328,68 @@ test('runHost pins observational memory, sends the prompt, names the thread, and
   const transcript = JSON.parse(readFileSync(config.transcriptPath, 'utf8'));
   assert.equal(transcript.total, 1);
 });
+
+test('a turn that throws still writes its transcript and flushes its trace', async (t) => {
+  const root = tempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const settingsPath = join(root, 'settings.json');
+  writeFileSync(settingsPath, '{"customProviders":[]}\n');
+  const config = configFor(root, {
+    role: 'verifier',
+    settingsPath,
+    settingsSha256: fileHash(settingsPath),
+    promptPath: join(root, 'prompt.md'),
+    transcriptPath: join(root, 'store', 'transcript.json'),
+  });
+  writeFileSync(config.promptPath, 'Judge the pushed head.\n');
+
+  const calls: string[] = [];
+  const session = {
+    thread: { getId: () => 'thread-1' },
+    mode: { setDefault: () => undefined, switch: async () => undefined },
+    om: {
+      observer: { switchModel: async () => undefined },
+      reflector: { switchModel: async () => undefined },
+    },
+    sendMessage: async () => {
+      throw new Error('the provider dropped the turn');
+    },
+    abort: () => undefined,
+  };
+  const controller = {
+    getMastra: () => ({
+      addAgent: () => undefined,
+      shutdown: async () => {
+        calls.push('shutdown');
+      },
+    }),
+    createSession: async () => session,
+    queryThreadById: async () => ({ id: 'thread-1', title: 'a name' }),
+    generateThreadTitle: async () => undefined,
+    queryThreadMessages: async () => ({ messages: [{ role: 'assistant' }], total: 1 }),
+  };
+  const boot = async () =>
+    ({
+      controller,
+      codeAgent: { sendNotificationSignal: async () => undefined },
+      observability: {
+        flush: async () => {
+          calls.push('flush');
+        },
+      },
+      stopNotificationDispatch: () => calls.push('stop-dispatch'),
+      releaseThreadClaims: async () => undefined,
+      threadScheduler: { stop: () => undefined },
+      mcpManager: undefined,
+    }) as never;
+
+  await assert.rejects(
+    runHost(config, { boot: boot as never, sandbox: {} as never, workspace: {} as never }),
+    (error: Error) => error.message.includes('provider dropped the turn'),
+  );
+  assert.equal(calls.includes('flush'), true);
+  assert.equal(calls.includes('stop-dispatch'), true);
+  assert.equal(calls.includes('shutdown'), true);
+  const transcript = JSON.parse(readFileSync(config.transcriptPath, 'utf8'));
+  assert.equal(transcript.total, 1);
+});
