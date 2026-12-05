@@ -12,17 +12,32 @@
 // Tailscale node, and the card comment Root posts while it waits. Those are covered by the
 // runner's and the seat's own tests, and by the operator's first live run.
 //
-// To have a failure reach Todd, point the check at a Linear issue:
-//   LINEAR_TOKEN_PATH=/etc/card-machine/linear-token LINEAR_ISSUE_ID=<id> node checks/gemini-route.ts ...
+// The seat's round trip must not drift: the first run records its duration as the baseline, and a
+// later run slower than three times that baseline fails.
+//
+// To have a failure reach Todd, point the check at a Linear issue, by flag or environment:
+//   node checks/gemini-route.ts --linear-token-path /etc/card-machine/linear-token --linear-issue-id <id>
+//
+// Nobody has armed this check daily yet: the only approved schedules are Root's hourly audit and
+// the weekly skills update, so a daily arm needs Todd's OK (see evidence/gemini-route/RESULT.md).
 
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { parsePstackModels, providerOf, pstackModelsFile, TEXT_ONLY_ROLES } from '../machine/models.ts';
 
 export interface RouteOptions {
   url: string;
   pstackFile: string;
   seat?: string;
+  /** Where the first measured round trip is kept so later runs can compare against it. */
+  baselineFile: string;
+  linearTokenPath?: string;
+  linearIssueId?: string;
 }
+
+/** How many times the first measured round trip a later one may take before it fails. */
+export const PERF_LIMIT = 3;
 
 export interface Evidence {
   name: string;
@@ -54,10 +69,56 @@ export function readRouteOptions(argv: string[]): RouteOptions {
   const options: RouteOptions = {
     url,
     pstackFile: value('--pstack', pstackModelsFile()),
+    baselineFile: value(
+      '--baseline',
+      join(homedir(), '.local', 'state', 'card-machine', 'gemini-route-baseline.json'),
+    ),
   };
   const seat = value('--seat', '');
   if (seat.length > 0) options.seat = seat;
+  const tokenPath = value('--linear-token-path', '');
+  if (tokenPath.length > 0) options.linearTokenPath = tokenPath;
+  const issueId = value('--linear-issue-id', '');
+  if (issueId.length > 0) options.linearIssueId = issueId;
   return options;
+}
+
+/** The round trip the first run measured, or null when this is the first run. */
+export function readBaseline(path: string): number | null {
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { tookMs?: unknown };
+    return typeof parsed.tookMs === 'number' && parsed.tookMs > 0 ? parsed.tookMs : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBaseline(path: string, tookMs: number): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify({ tookMs, measuredAt: new Date().toISOString() }, null, 2), {
+    mode: 0o600,
+  });
+}
+
+/** The round trip, judged against the first one measured. */
+export function judgeTiming(tookMs: number | null, baselineMs: number | null): Evidence {
+  if (tookMs === null) {
+    return { name: 'the seat answered in time', ok: false, detail: 'the runner reported no duration' };
+  }
+  if (baselineMs === null) {
+    return {
+      name: 'the seat answered in time',
+      ok: true,
+      detail: `first measured round trip: ${tookMs} ms, kept as the baseline`,
+    };
+  }
+  const limit = baselineMs * PERF_LIMIT;
+  return {
+    name: 'the seat answered in time',
+    ok: tookMs <= limit,
+    detail: `${tookMs} ms against a ${baselineMs} ms baseline (fails above ${limit} ms)`,
+  };
 }
 
 function normalize(seat: string): string {
@@ -127,9 +188,9 @@ export function judgeAnswer(input: {
 }
 
 /** Post the failed report where Todd will see it, when the check is told where that is. */
-async function notifyTodd(report: string): Promise<void> {
-  const tokenPath = process.env.LINEAR_TOKEN_PATH;
-  const issueId = process.env.LINEAR_ISSUE_ID;
+async function notifyTodd(report: string, options: RouteOptions): Promise<void> {
+  const tokenPath = options.linearTokenPath ?? process.env.LINEAR_TOKEN_PATH;
+  const issueId = options.linearIssueId ?? process.env.LINEAR_ISSUE_ID;
   if (!tokenPath || !issueId) return;
   const token = readFileSync(tokenPath, 'utf8').trim();
   if (token.length === 0) return;
@@ -149,6 +210,7 @@ export async function runRouteCheck(options: RouteOptions): Promise<{ exitCode: 
   const seat = options.seat ?? named.seat;
   const model = named.model;
   let body: Record<string, unknown>;
+  const askedAt = Date.now();
   try {
     const response = await fetch(`${options.url}/ask`, {
       method: 'POST',
@@ -171,18 +233,25 @@ export async function runRouteCheck(options: RouteOptions): Promise<{ exitCode: 
     };
   }
 
-  const evidence = judgeAnswer({
-    model,
-    reply: typeof body.reply === 'string' ? body.reply : '',
-    reportedModel: typeof body.model === 'string' ? body.model : null,
-    toolCount: typeof body.toolCount === 'number' ? body.toolCount : null,
-    settingsDenyAll: body.settingsDenyAll === true,
-    jobFolderRemoved: body.jobFolderRemoved === true,
-  });
+  const tookMs = typeof body.tookMs === 'number' ? body.tookMs : null;
+  const baseline = readBaseline(options.baselineFile);
+  const evidence = [
+    ...judgeAnswer({
+      model,
+      reply: typeof body.reply === 'string' ? body.reply : '',
+      reportedModel: typeof body.model === 'string' ? body.model : null,
+      toolCount: typeof body.toolCount === 'number' ? body.toolCount : null,
+      settingsDenyAll: body.settingsDenyAll === true,
+      jobFolderRemoved: body.jobFolderRemoved === true,
+    }),
+    judgeTiming(tookMs, baseline),
+  ];
   const failed = evidence.filter(item => !item.ok);
+  // The first clean answer sets the baseline every later run is judged against.
+  if (failed.length === 0 && baseline === null && tookMs !== null) writeBaseline(options.baselineFile, tookMs);
   const lines = [
     failed.length === 0
-      ? `The ${seat} seat answered on ${model} with every tool denied.`
+      ? `The ${seat} seat answered on ${model} with every tool denied, after ${Date.now() - askedAt} ms.`
       : `The ${seat} seat failed ${failed.length} of ${evidence.length} checks.`,
     ...evidence.map(item => `${item.ok ? 'ok' : 'FAILED'} ${item.name}: ${item.detail}`),
     'Not checkable from this server: a refusal to another Tailscale node, and the card comment while waiting.',
@@ -193,6 +262,6 @@ export async function runRouteCheck(options: RouteOptions): Promise<{ exitCode: 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const result = await runRouteCheck(readRouteOptions(process.argv.slice(2)));
   console.log(result.report);
-  if (result.exitCode === 1) await notifyTodd(result.report);
+  if (result.exitCode === 1) await notifyTodd(result.report, readRouteOptions(process.argv.slice(2)));
   process.exitCode = result.exitCode;
 }

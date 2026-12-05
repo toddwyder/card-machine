@@ -10,7 +10,7 @@
 // Run it with: node --experimental-strip-types scripts/gemini-runner/run.ts --config <file>
 
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,9 +43,13 @@ export interface AgyJobResult {
   /** How many tools `agy` offered the turn, kept so a report can show the deny file was read. */
   toolCount: number | null;
   exitStatus: number;
-  /** True when the turn did not finish: a failed status, or `agy` never ran. */
+  /** True when the turn did not finish: a failed status, a non-zero exit, an empty reply, or no run. */
   failed: boolean;
   error: string;
+  /** True when the session settings file held exactly the deny-every-tool settings. */
+  settingsDenyAll: boolean;
+  /** True when the job folder was gone after the turn. */
+  jobFolderRemoved: boolean;
 }
 
 export interface RunnerDeps {
@@ -55,6 +59,9 @@ export interface RunnerDeps {
 }
 
 const DENY_EVERY_TOOL = { permissions: { allow: [], deny: ['*', '*(*)'] } };
+
+/** A seat's bundle is a prompt, not a file: two million characters is already far past any of them. */
+export const MAX_BODY_CHARS = 2_000_000;
 
 export function readRunnerConfig(path: string): RunnerConfig {
   const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<RunnerConfig>;
@@ -173,6 +180,9 @@ export function callerFromWhois(json: string): Caller | null {
 export function addressWithoutPort(address: string): string {
   const bracketed = address.lastIndexOf(']:');
   if (address.startsWith('[') && bracketed > 0) return address.slice(1, bracketed);
+  // A bare IPv6 address is all colons and no port: stripping the last group would be wrong.
+  const colons = address.split(':').length - 1;
+  if (colons > 1) return address;
   const colon = address.lastIndexOf(':');
   if (colon <= 0) return address;
   return address.slice(0, colon);
@@ -204,12 +214,14 @@ export function readAskBody(raw: unknown): AskBody {
  * One job at a time: a second request while `agy` is busy is answered `busy`, never queued.
  */
 export function createRunner(config: RunnerConfig, deps: RunnerDeps): {
-  ask: (address: string | undefined, raw: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /** Who is asking. The socket asks this before it reads a byte of the body. */
+  caller: (address: string | undefined) => Promise<Caller | null>;
+  ask: (caller: Caller | null, raw: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
 } {
   let busy = false;
   return {
-    ask: async (address, raw) => {
-      const caller = address ? await deps.whois(addressWithoutPort(address)) : null;
+    caller: async address => (address ? deps.whois(addressWithoutPort(address)) : null),
+    ask: async (caller, raw) => {
       if (!callerAllowed(config, caller)) {
         return { status: 403, body: { status: 'refused', error: 'caller is not this server' } };
       }
@@ -247,8 +259,8 @@ export function createRunner(config: RunnerConfig, deps: RunnerDeps): {
             reply: job.reply,
             exitStatus: job.exitStatus,
             toolCount: job.toolCount,
-            settingsDenyAll: true,
-            jobFolderRemoved: true,
+            settingsDenyAll: job.settingsDenyAll,
+            jobFolderRemoved: job.jobFolderRemoved,
             tookMs,
           },
         };
@@ -267,7 +279,12 @@ export async function runAgyJob(
   const folder = join(config.jobRoot, `job-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const settingsPath = join(folder, 'settings.json');
-  writeFileSync(settingsPath, JSON.stringify(denyEveryToolSettings()), { mode: 0o600 });
+  const denySettings = denyEveryToolSettings();
+  writeFileSync(settingsPath, JSON.stringify(denySettings), { mode: 0o600 });
+  // Windows ignores the mode above; reading the file back is what proves the turn got the deny file.
+  const settingsDenyAll = readFileSync(settingsPath, 'utf8') === JSON.stringify(denySettings);
+  let jobFolderRemoved = false;
+  let outcome: Omit<AgyJobResult, 'jobFolderRemoved'> | undefined;
   try {
     const run = await new Promise<{ output: string; exitStatus: number; spawnError: string }>(resolvePromise => {
       const child = spawn(config.agyPath, agyArguments(job.model, settingsPath), {
@@ -294,22 +311,46 @@ export async function runAgyJob(
           spawnError,
         });
       });
+      child.stdin?.on('error', (error: Error) => {
+        spawnError = spawnError || `agy's input closed: ${error.message}`;
+      });
       child.stdin?.write(bundleLine(job.bundle));
       child.stdin?.end();
     });
     const parsed = parseAgyStream(run.output);
-    const error = run.spawnError || parsed.error || (parsed.failed ? 'agy reported a failed turn' : '');
-    return {
+    // A killed or crashed turn can leave an init event, no result, and a zero-length reply. That is
+    // not an answer, so an empty reply or a non-zero exit counts as a failed turn.
+    const empty = parsed.reply.trim().length === 0;
+    const failed = parsed.failed || run.spawnError.length > 0 || run.exitStatus !== 0 || empty;
+    const error =
+      run.spawnError ||
+      parsed.error ||
+      (parsed.failed
+        ? 'agy reported a failed turn'
+        : empty
+          ? 'agy finished without a reply'
+          : run.exitStatus !== 0
+            ? `agy exited ${run.exitStatus}`
+            : '');
+    outcome = {
       reply: parsed.reply,
       reportedModel: parsed.reportedModel,
       toolCount: parsed.toolCount,
       exitStatus: run.exitStatus,
-      failed: parsed.failed || run.spawnError.length > 0,
+      failed,
       error,
+      settingsDenyAll,
     };
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    try {
+      rmSync(folder, { recursive: true, force: true });
+    } catch {
+      // A locked folder on Windows is reported as not removed rather than hidden.
+    }
+    jobFolderRemoved = !existsSync(folder);
   }
+  if (!outcome) throw new Error('The agy job ended without an outcome.');
+  return { ...outcome, jobFolderRemoved };
 }
 
 function whois(address: string): Promise<Caller | null> {
@@ -346,23 +387,42 @@ export async function startGeminiRunner(config: RunnerConfig): Promise<{
       respond(405, { status: 'method-not-allowed' });
       return;
     }
-    let raw = '';
-    req.on('data', (chunk: Buffer) => {
-      raw += chunk.toString('utf8');
-    });
-    req.on('end', () => {
-      let body: unknown;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        respond(400, { status: 'bad-request', error: 'the body is not JSON' });
+    const address = req.socket.remoteAddress;
+    // Who is asking is settled before a byte of the body is buffered or parsed.
+    runner.caller(address).then(caller => {
+      if (!callerAllowed(config, caller)) {
+        respond(403, { status: 'refused', error: 'caller is not this server' });
+        req.resume();
         return;
       }
-      runner.ask(req.socket.remoteAddress, body).then(
-        answer => respond(answer.status, answer.body),
-        error => respond(500, { status: 'error', error: String((error as Error).message) }),
-      );
-    });
+      let raw = '';
+      let oversized = false;
+      req.on('data', (chunk: Buffer) => {
+        if (oversized) return;
+        if (raw.length + chunk.length > MAX_BODY_CHARS) {
+          oversized = true;
+          return;
+        }
+        raw += chunk.toString('utf8');
+      });
+      req.on('end', () => {
+        if (oversized) {
+          respond(413, { status: 'too-large', error: 'the body is larger than a bundle can be' });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          respond(400, { status: 'bad-request', error: 'the body is not JSON' });
+          return;
+        }
+        runner.ask(caller, body).then(
+          answer => respond(answer.status, answer.body),
+          error => respond(500, { status: 'error', error: String((error as Error).message) }),
+        );
+      });
+    }, error => respond(500, { status: 'error', error: String((error as Error).message) }));
   });
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once('error', rejectPromise);

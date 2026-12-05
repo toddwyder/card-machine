@@ -451,7 +451,7 @@ test('only tools that opt into background execution get a static executor', () =
   );
 });
 
-function geminiRun(): { root: string; config: RunToolsConfig } {
+function geminiRun(): { root: string; config: RunToolsConfig; pstack: string } {
   const { root, config, pstack } = tempRun();
   writeFileSync(
     pstack,
@@ -463,7 +463,7 @@ function geminiRun(): { root: string; config: RunToolsConfig } {
       '',
     ].join('\n'),
   );
-  return { root, config: { ...config, geminiRunnerUrl: 'http://100.99.124.34:4580/' } };
+  return { root, pstack, config: { ...config, geminiRunnerUrl: 'http://100.99.124.34:4580/' } };
 }
 
 function answeringFetch(answers: { status: number; body: Record<string, unknown> }[]) {
@@ -564,8 +564,11 @@ test('the wait doubles to fifteen minutes and stops there', async () => {
 test('a seat answer is kept, and an answer from another model is refused', async () => {
   const { root, config } = geminiRun();
   const { calls, impl } = answeringFetch([
-    { status: 200, body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: 'pong', exitStatus: 0, toolCount: 59 } },
-    { status: 200, body: { status: 'answered', model: 'gemini-4-hydrogen', reply: 'pong', exitStatus: 0 } },
+    {
+      status: 200,
+      body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: 'pong', exitStatus: 0, toolCount: 59, settingsDenyAll: true },
+    },
+    { status: 200, body: { status: 'answered', model: 'gemini-4-hydrogen', reply: 'pong', exitStatus: 0, settingsDenyAll: true } },
   ]);
   const tools = createRunTools(config, { ...fakes().deps, fetchImpl: impl });
   const ask = tools.definitions.find(t => t.name === 'ask_gemini_seat')!;
@@ -619,4 +622,98 @@ test('a seat that is not text-only, or whose line is not Gemini, is refused befo
     says('no Gemini runner address'),
   );
   assert.equal(calls.length, 0);
+});
+
+test('a turn that never finished, or cannot prove every tool was denied, is not an answer', async () => {
+  const { root, config } = geminiRun();
+  let clock = new Date('2026-12-05T10:00:00.000Z');
+  const { calls, impl } = answeringFetch([
+    { status: 200, body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: '', exitStatus: 1, settingsDenyAll: true } },
+    { status: 200, body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: 'C:\\Users\\todd', exitStatus: 0, settingsDenyAll: false } },
+    {
+      status: 200,
+      body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: 'pong', exitStatus: 0, toolCount: 59, settingsDenyAll: true, jobFolderRemoved: false },
+    },
+  ]);
+  const tools = createRunTools(config, { ...fakes().deps, fetchImpl: impl, now: () => clock });
+  const ask = tools.definitions.find(t => t.name === 'ask_gemini_seat')!;
+
+  const killed = (await ask.run({ toolCallId: 'call-a', seat: 'review panels', bundle: 'Say pong.' })) as {
+    status: string;
+    reason: string;
+  };
+  assert.equal(killed.status, 'waiting');
+  assert.ok(killed.reason.includes('did not finish'), killed.reason);
+
+  // The killed turn is not remembered as an answer, so the same bundle is asked again later.
+  clock = new Date('2026-12-05T12:00:00.000Z');
+  const unproven = (await ask.run({ toolCallId: 'call-b', seat: 'review panels', bundle: 'Say pong.' })) as {
+    status: string;
+    reason: string;
+  };
+  assert.equal(unproven.status, 'waiting');
+  assert.ok(unproven.reason.includes('every tool denied'), unproven.reason);
+
+  clock = new Date('2026-12-05T13:00:00.000Z');
+  const answered = (await ask.run({ toolCallId: 'call-c', seat: 'review panels', bundle: 'Say pong.' })) as {
+    status: string;
+    reply: string;
+    jobFolderRemoved: boolean;
+  };
+  assert.equal(answered.status, 'answered');
+  assert.equal(answered.reply, 'pong');
+  // A kept job folder is a route fact Root can see; only the check judges it.
+  assert.equal(answered.jobFolderRemoved, false);
+  assert.equal(calls.length, 3);
+
+  const state = JSON.parse(readFileSync(join(root, 'agents', 'gemini', 'review-panels.json'), 'utf8')) as {
+    answers: Record<string, { reply: string }>;
+  };
+  assert.deepEqual(Object.values(state.answers).map(answer => answer.reply), ['pong']);
+});
+
+test('the answers belong to the line they were given to', async () => {
+  const { root, config, pstack } = geminiRun();
+  const { calls, impl } = answeringFetch([
+    {
+      status: 200,
+      body: { status: 'answered', model: 'gemini-4-neon-xhigh', reply: 'from neon', exitStatus: 0, settingsDenyAll: true },
+    },
+    {
+      status: 200,
+      body: { status: 'answered', model: 'gemini-4-hydrogen', reply: 'from hydrogen', exitStatus: 0, settingsDenyAll: true },
+    },
+  ]);
+  const tools = createRunTools(config, { ...fakes().deps, fetchImpl: impl });
+  const ask = tools.definitions.find(t => t.name === 'ask_gemini_seat')!;
+
+  const first = (await ask.run({ toolCallId: 'call-d', seat: 'review panels', bundle: 'Say pong.' })) as {
+    reply: string;
+  };
+  assert.equal(first.reply, 'from neon');
+
+  // Todd changes the seat's line. The old answer was given to the old line, so it is not handed out.
+  writeFileSync(
+    pstack,
+    [
+      'judgment and prose: deepseek/deepseek-v4.1-flash',
+      'review panels: gemini-4-hydrogen',
+      'arena cross-judge pool: commandcode/deepseek/deepseek-v4.1-flash',
+      '',
+    ].join('\n'),
+  );
+  const second = (await ask.run({ toolCallId: 'call-e', seat: 'review panels', bundle: 'Say pong.' })) as {
+    model: string;
+    reply: string;
+  };
+  assert.equal(second.model, 'gemini-4-hydrogen');
+  assert.equal(second.reply, 'from hydrogen');
+  assert.equal(calls.length, 2);
+
+  const state = JSON.parse(readFileSync(join(root, 'agents', 'gemini', 'review-panels.json'), 'utf8')) as {
+    model: string;
+    answers: Record<string, { reply: string }>;
+  };
+  assert.equal(state.model, 'gemini-4-hydrogen');
+  assert.deepEqual(Object.values(state.answers).map(answer => answer.reply), ['from hydrogen']);
 });

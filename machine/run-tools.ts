@@ -227,7 +227,9 @@ export function readGeminiSeatState(path: string, seat: string, model: string): 
     const parsed = JSON.parse(text) as Partial<GeminiSeatState>;
     return {
       seat,
-      model,
+      // The model the answer belongs to: the one on file, not today's line. They differ only
+      // when Todd changed the seat's line, and then the old answers must not be handed out.
+      model: typeof parsed.model === 'string' && parsed.model.length > 0 ? parsed.model : model,
       attempts: typeof parsed.attempts === 'number' ? parsed.attempts : 0,
       firstFailureAt: typeof parsed.firstFailureAt === 'string' ? parsed.firstFailureAt : undefined,
       nextAttemptAt: typeof parsed.nextAttemptAt === 'string' ? parsed.nextAttemptAt : undefined,
@@ -252,7 +254,7 @@ export function geminiWaitNotice(
   nextRetryMs: number,
 ): string {
   const minutes = Math.max(1, Math.round(nextRetryMs / 60_000));
-  return `The ${seat} seat is waiting for bertha since ${since}: ${reason}. It asks again in ${minutes} minute${minutes === 1 ? '' : 's'}; no other model answers in its place.`;
+  return `The ${seat} seat is waiting for bertha since ${since}: ${reason}. Root asks again in ${minutes} minute${minutes === 1 ? '' : 's'}; no other model answers in its place.`;
 }
 
 export function loadRunToolsConfig(path: string): RunToolsConfig {
@@ -508,8 +510,11 @@ export function createRunTools(
 
     const statePath = geminiSeatStatePath(config.runDirectory, seatRole);
     const state = readGeminiSeatState(statePath, seatRole, model);
+    // An answer belongs to the line it was given to. When Todd changes the seat's line, the old
+    // answers are dropped rather than handed out under the new model's name.
+    const answers = state.model === model ? state.answers : {};
     const key = geminiBundleKey(bundle);
-    const cached = state.answers[key];
+    const cached = answers[key];
     if (cached !== undefined) return cached;
 
     const now = deps.now();
@@ -537,23 +542,33 @@ export function createRunTools(
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (response.status === 200 && body.status === 'answered') {
         const reported = typeof body.model === 'string' ? body.model : '';
+        const reply = typeof body.reply === 'string' ? body.reply : '';
+        const exitStatus = typeof body.exitStatus === 'number' ? body.exitStatus : null;
         if (reported !== model) {
           reason = `bertha named ${reported || 'no model'} instead of ${model}, so the answer is refused`;
+        } else if (exitStatus !== 0 || reply.trim().length === 0) {
+          // A killed or crashed turn can still produce a result event. An empty reply is not an answer.
+          reason = `bertha's turn did not finish (exit ${exitStatus === null ? 'unknown' : exitStatus}, ${
+            reply.trim().length === 0 ? 'no reply' : 'a reply'
+          })`;
+        } else if (body.settingsDenyAll !== true) {
+          reason = "bertha could not prove the turn ran with every tool denied, so the answer is refused";
         } else {
           const answer = {
             status: 'answered',
             seat: seatName,
             model,
-            reply: typeof body.reply === 'string' ? body.reply : '',
-            exitStatus: typeof body.exitStatus === 'number' ? body.exitStatus : null,
+            reply,
+            exitStatus,
             toolCount: typeof body.toolCount === 'number' ? body.toolCount : null,
+            jobFolderRemoved: body.jobFolderRemoved === true,
             askedAt: now.toISOString(),
           };
           writeGeminiSeatState(statePath, {
             seat: seatRole,
             model,
             attempts: 0,
-            answers: { ...state.answers, [key]: answer },
+            answers: { ...answers, [key]: answer },
           });
           return answer;
         }
@@ -582,7 +597,7 @@ export function createRunTools(
       firstFailureAt,
       nextAttemptAt: nextRetryAt,
       lastNoticeAt: noticeDue ? now.toISOString() : state.lastNoticeAt,
-      answers: state.answers,
+      answers,
     });
     if (noticeDue) {
       // Root's signals read the owner events file, so a wait reaches Root without a timer.

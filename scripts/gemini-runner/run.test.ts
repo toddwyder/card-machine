@@ -52,6 +52,8 @@ function deps(overrides: Partial<RunnerDeps> = {}): RunnerDeps {
       exitStatus: 0,
       failed: false,
       error: '',
+      settingsDenyAll: true,
+      jobFolderRemoved: true,
     }),
     now: () => new Date('2026-12-05T10:00:00.000Z'),
     ...overrides,
@@ -132,6 +134,8 @@ test('an address loses its port before tailscale whois sees it', () => {
   assert.equal(addressWithoutPort('100.119.112.9:51234'), '100.119.112.9');
   assert.equal(addressWithoutPort('[fd7a:115c:a1e0::7a01:7ccf]:51234'), 'fd7a:115c:a1e0::7a01:7ccf');
   assert.equal(addressWithoutPort('100.119.112.9'), '100.119.112.9');
+  // A bare IPv6 address carries no port, so no group may be cut from it.
+  assert.equal(addressWithoutPort('fd7a:115c:a1e0::7a01:7ccf'), 'fd7a:115c:a1e0::7a01:7ccf');
 });
 
 test('a request names its seat, its model and its bundle', () => {
@@ -145,20 +149,30 @@ test('a request names its seat, its model and its bundle', () => {
 });
 
 test('the runner refuses a caller Tailscale does not name as the server', async () => {
-  const runner = createRunner(config(), deps({
+  const stranger = createRunner(config(), deps({
     whois: async () => ({ login: 'toddwyder@gmail.com', node: 'pixel-8-pro' }),
   }));
-  const answer = await runner.ask('100.74.187.102:5000', { seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'x' });
-  assert.equal(answer.status, 403);
-  assert.equal(answer.body.status, 'refused');
-
-  // A request with no address at all is the same refusal.
-  const anonymous = await createRunner(config(), deps({ whois: async () => null })).ask(undefined, {
+  const answer = await stranger.ask(await stranger.caller('100.74.187.102:5000'), {
     seat: 'review-panels',
     model: 'gemini-4-neon-xhigh',
     bundle: 'x',
   });
-  assert.equal(anonymous.status, 403);
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.status, 'refused');
+
+  // A request with no address at all is the same refusal.
+  const anonymous = createRunner(config(), deps({ whois: async () => null }));
+  const refused = await anonymous.ask(await anonymous.caller(undefined), {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'x',
+  });
+  assert.equal(refused.status, 403);
+  // And a login that only half matches is refused too: the node must be this server.
+  const half = createRunner(config(), deps({
+    whois: async () => ({ login: 'someone@example.com', node: 'ovh' }),
+  }));
+  assert.equal((await half.ask(await half.caller('100.119.112.9:4000'), {})).status, 403);
 });
 
 test('the runner answers with the model agy named, and reports a failed turn as an error', async () => {
@@ -173,10 +187,12 @@ test('the runner answers with the model agy named, and reports a failed turn as 
         exitStatus: 0,
         failed: false,
         error: '',
+        settingsDenyAll: true,
+        jobFolderRemoved: true,
       } as AgyJobResult;
     },
   }));
-  const ok = await runner.ask('100.119.112.9:4000', {
+  const ok = await runner.ask(await runner.caller('100.119.112.9:4000'), {
     seat: 'review-panels',
     model: 'gemini-4-neon-xhigh',
     bundle: 'Say pong.',
@@ -195,9 +211,11 @@ test('the runner answers with the model agy named, and reports a failed turn as 
       exitStatus: 1,
       failed: true,
       error: 'location is not supported',
+      settingsDenyAll: true,
+      jobFolderRemoved: true,
     }),
   }));
-  const bad = await failing.ask('100.119.112.9:4000', {
+  const bad = await failing.ask(await failing.caller('100.119.112.9:4000'), {
     seat: 'review-panels',
     model: 'gemini-4-neon-xhigh',
     bundle: 'Say pong.',
@@ -205,9 +223,31 @@ test('the runner answers with the model agy named, and reports a failed turn as 
   assert.equal(bad.status, 502);
   assert.equal(bad.body.error, 'location is not supported');
 
-  const malformed = await runner.ask('100.119.112.9:4000', { seat: 'review-panels' });
+  const malformed = await runner.ask(await runner.caller('100.119.112.9:4000'), { seat: 'review-panels' });
   assert.equal(malformed.status, 400);
   assert.equal(jobs, 1);
+
+  // The deny and folder flags are what the job measured, never a constant the runner hopes for.
+  const unproven = createRunner(config(), deps({
+    runJob: async () => ({
+      reply: 'pong',
+      reportedModel: 'gemini-4-neon-xhigh',
+      toolCount: 59,
+      exitStatus: 0,
+      failed: false,
+      error: '',
+      settingsDenyAll: false,
+      jobFolderRemoved: false,
+    }),
+  }));
+  const doubt = await unproven.ask(await unproven.caller('100.119.112.9:4000'), {
+    seat: 'review-panels',
+    model: 'gemini-4-neon-xhigh',
+    bundle: 'Say pong.',
+  });
+  assert.equal(doubt.status, 200);
+  assert.equal(doubt.body.settingsDenyAll, false);
+  assert.equal(doubt.body.jobFolderRemoved, false);
 });
 
 test('one job at a time: a second request while agy works is told busy, never queued', async () => {
@@ -227,11 +267,14 @@ test('one job at a time: a second request while agy works is told busy, never qu
         exitStatus: 0,
         failed: false,
         error: '',
+        settingsDenyAll: true,
+        jobFolderRemoved: true,
       } as AgyJobResult;
     },
   }));
-  const first = runner.ask('100.119.112.9:4000', { seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'one' });
-  const second = await runner.ask('100.119.112.9:4000', { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'two' });
+  const caller = await runner.caller('100.119.112.9:4000');
+  const first = runner.ask(caller, { seat: 'review-panels', model: 'gemini-4-neon-xhigh', bundle: 'one' });
+  const second = await runner.ask(caller, { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'two' });
   assert.equal(second.status, 429);
   assert.equal(second.body.status, 'busy');
   release();
@@ -239,7 +282,7 @@ test('one job at a time: a second request while agy works is told busy, never qu
   assert.equal(jobs, 1);
 
   // Once the job finished, the next request is served.
-  const third = await runner.ask('100.119.112.9:4000', { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'three' });
+  const third = await runner.ask(caller, { seat: 'review panels', model: 'gemini-4-neon-xhigh', bundle: 'three' });
   assert.equal(third.status, 200);
   assert.equal(jobs, 2);
 });

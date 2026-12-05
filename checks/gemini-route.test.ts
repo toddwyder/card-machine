@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CANARY, geminiSeat, judgeAnswer, leaks, readRouteOptions } from './gemini-route.ts';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  CANARY,
+  geminiSeat,
+  judgeAnswer,
+  judgeTiming,
+  leaks,
+  readBaseline,
+  readRouteOptions,
+  writeBaseline,
+} from './gemini-route.ts';
 
 function refuses(block: () => unknown, text: string): void {
   try {
@@ -94,4 +106,33 @@ test('the check defaults to bertha and the machine’s own models file', () => {
   const options = readRouteOptions([]);
   assert.equal(options.url, 'http://100.99.124.34:4580');
   assert.ok(options.pstackFile.endsWith('/.agents/pstack-models.md'));
+  assert.ok(options.baselineFile.endsWith('/gemini-route-baseline.json'));
+});
+
+test('a failure can reach Todd by flag as well as by environment', () => {
+  const options = readRouteOptions([
+    '--linear-token-path',
+    '/etc/card-machine/linear-token',
+    '--linear-issue-id',
+    'issue-9',
+  ]);
+  assert.equal(options.linearTokenPath, '/etc/card-machine/linear-token');
+  assert.equal(options.linearIssueId, 'issue-9');
+});
+
+test('the round trip is judged against the first one measured', () => {
+  assert.equal(judgeTiming(12_000, null).ok, true);
+  assert.ok(judgeTiming(12_000, null).detail.includes('baseline'));
+  assert.equal(judgeTiming(30_000, 10_000).ok, true);
+  assert.equal(judgeTiming(30_001, 10_000).ok, false);
+  assert.equal(judgeTiming(null, 10_000).ok, false);
+});
+
+test('the baseline is kept on disk and read back', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gemini-route-'));
+  const path = join(root, 'nested', 'baseline.json');
+  assert.equal(readBaseline(path), null);
+  writeBaseline(path, 4200);
+  assert.equal(readBaseline(path), 4200);
+  assert.equal(readBaseline(join(root, 'missing.json')), null);
 });
