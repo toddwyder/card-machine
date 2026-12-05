@@ -12,6 +12,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bootLocalAgentController } from '@mastra/code-sdk';
@@ -169,7 +170,13 @@ export function buildSandbox(config: HostConfig, policy = sandboxPolicy(config))
 
 export function buildWorkspace(config: HostConfig, sandbox = buildSandbox(config)): Workspace {
   return new Workspace({
-    filesystem: new LocalFilesystem({ basePath: config.clonePath, contained: true }),
+    // The shared skills live outside the checkout; the file tools may read them (the Unix user
+    // cannot write there), so a unit can read the rules it is told to read.
+    filesystem: new LocalFilesystem({
+      basePath: config.clonePath,
+      contained: true,
+      allowedPaths: [...SHARED_READ_ONLY_PATHS],
+    }),
     sandbox,
     lsp: false,
   });
@@ -279,6 +286,9 @@ export class HostSignals extends SignalProvider<'card-host-signals'> {
   /** The session's own thread, once it exists. */
   watch(target: SignalProviderTarget): void {
     this.target = target;
+    // Polling only runs while the provider has a subscription, so the thread
+    // that receives the hold and the owner events subscribes to its own run.
+    this.subscribe({ threadId: target.threadId, resourceId: target.resourceId }, `card-run:${this.config.runId}`);
   }
 
   async poll(_subscriptions: SignalSubscription[]): Promise<void> {
@@ -313,7 +323,8 @@ export class HostSignals extends SignalProvider<'card-host-signals'> {
 
   private readHold(): string | null {
     try {
-      return readFileSync(this.config.holdPath, 'utf8').trim() || null;
+      // The file's presence is the request; a touch with no text still holds the turn.
+      return readFileSync(this.config.holdPath, 'utf8').trim() || 'hold';
     } catch {
       return null;
     }
@@ -409,6 +420,17 @@ export interface HostSession {
 
 export async function runHost(config: HostConfig): Promise<void> {
   assertSettingsUnchanged(config.settingsPath, config.settingsSha256);
+  // The SDK resolves models from its own app-data settings, not from `settingsPath`, so point that
+  // at the unit's generated file; otherwise a unit would fall back to whatever its Unix user has.
+  process.env.MASTRA_APP_DATA_DIR = dirname(config.settingsPath);
+  // Every unit gets its own socket root: the SDK's default `/tmp/mc` belongs to another user and
+  // a unit must not read the other units' signal sockets anyway.
+  const socketRoot = join(tmpdir(), `mc-${createHash('sha256').update(config.agentId).digest('hex').slice(0, 12)}`);
+  mkdirSync(socketRoot, { recursive: true, mode: 0o700 });
+  process.env.MASTRACODE_SIGNALS_SOCKET_ROOT = socketRoot;
+  // The sandbox binds these two directories, so they have to exist before it starts.
+  mkdirSync(config.hostCwd, { recursive: true, mode: 0o700 });
+  mkdirSync(config.sandboxHome, { recursive: true, mode: 0o700 });
   const policy = sandboxPolicy(config);
   const sandbox = buildSandbox(config, policy);
   const workspace = buildWorkspace(config, sandbox);
@@ -537,12 +559,24 @@ export async function runHost(config: HostConfig): Promise<void> {
   try {
     await live.sendMessage({ content: readFileSync(config.promptPath, 'utf8'), untilIdle: true });
     await Promise.all(pendingHelpers);
+    // The SDK names a thread fire and forget after the stream ends, so a host
+    // that exits with the turn would leave it unnamed. Name it here, with the
+    // same pinned model the settings give title generation.
+    try {
+      const thread = await controller.queryThreadById({ threadId: live.thread.getId() });
+      if (thread && !thread.title) await controller.generateThreadTitle({ threadId: live.thread.getId() });
+    } catch (error) {
+      console.error('Thread title failed:', (error as Error).message);
+    }
     const messages = await controller.queryThreadMessages({ threadId: live.thread.getId(), perPage: 200, page: 0 });
     mkdirSync(dirname(config.transcriptPath), { recursive: true, mode: 0o700 });
     writeFileSync(config.transcriptPath, `${JSON.stringify(messages, null, 2)}\n`, { mode: 0o600 });
     await boot.observability?.flush();
   } finally {
     signals.stopPolling();
+    boot.stopNotificationDispatch?.();
+    await boot.releaseThreadClaims?.();
+    boot.threadScheduler?.stop();
     await boot.mcpManager?.disconnect();
     await controller.getMastra()?.shutdown();
   }

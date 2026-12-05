@@ -16,6 +16,10 @@ export const PROXY_PROVIDER_NAME = 'CommandCode';
 export const DEFAULT_PROXY_URL = 'http://127.0.0.1:4477/v1';
 export const UNIT_WRAPPER = '/usr/local/sbin/card-machine-run';
 
+// The SDK rewrites a settings file whose `preferences.previewLines` is not a number, which would
+// break the hash taken when the run generated it, so write the SDK's own default here.
+export const SDK_PREVIEW_LINES = 2;
+
 export type UnitRole = 'root' | 'owner' | 'verifier' | 'janitor';
 
 export interface ProviderEntry {
@@ -34,7 +38,7 @@ export interface GeneratedSettings {
     observerModelOverride?: string;
     reflectorModelOverride?: string;
   };
-  preferences?: { subagentsEnabled: boolean };
+  preferences?: { subagentsEnabled: boolean; previewLines: number };
   observability?: { localTracing: boolean };
   initialState?: Record<string, unknown>;
 }
@@ -61,6 +65,7 @@ export function generatedSettings(input: SettingsInput): GeneratedSettings {
         models: input.models ?? [],
       },
     ],
+    preferences: { subagentsEnabled: true, previewLines: SDK_PREVIEW_LINES },
   };
   if (input.roleModel) {
     const modeDefaults: ModeDefaults = {};
@@ -70,7 +75,6 @@ export function generatedSettings(input: SettingsInput): GeneratedSettings {
       observerModelOverride: input.roleModel,
       reflectorModelOverride: input.roleModel,
     };
-    settings.preferences = { subagentsEnabled: true };
     settings.observability = { localTracing: true };
   }
   if (input.initialState) settings.initialState = input.initialState;

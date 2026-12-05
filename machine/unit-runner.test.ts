@@ -89,6 +89,24 @@ test('a settings file hashes to the bytes the host generated, and only those', (
   assert.equal(settingsHashMatches(join(root, 'gone.json'), hash), false);
 });
 
+test('loading the generated settings leaves them byte for byte the same', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-settings-load-'));
+  const appData = mkdtempSync(join(tmpdir(), 'card-settings-app-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(appData, { recursive: true, force: true });
+  });
+  process.env.MASTRA_APP_DATA_DIR = appData;
+  const { loadSettings } = await import('@mastra/code-sdk/onboarding/settings');
+
+  const { path } = settingsForUnit(root, 'card-run-1-owner-1', ['deepseek/deepseek-v4.1-flash'], new ProxyTokens());
+  const hash = settingsHash(path);
+
+  const settings = loadSettings(path);
+  assert.equal(settings.customProviders[0]?.name, 'CommandCode');
+  assert.equal(settingsHashMatches(path, hash), true);
+});
+
 test('unit names carry only what the sudoers wrapper accepts', () => {
   assert.equal(unitName('run-1', 'owner', '2'), 'card-run-1-owner-2');
   assert.equal(isUnitName('card-run-1-owner-2'), true);
