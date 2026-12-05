@@ -24,6 +24,7 @@ import { Memory } from '@mastra/memory';
 import { resolveModel } from '@mastra/code-sdk/agents/model';
 import { z } from 'zod';
 import { assertSettingsUnchanged } from './agent-host.ts';
+import { probeUnit } from './unit-runner.ts';
 import { RUN_TOOLS_SERVER_NAME, unixSocketFetch } from './run-tools.ts';
 
 export const ROOT_AUDIT_CRON = '0 * * * *';
@@ -160,7 +161,10 @@ interface TrailRow {
 const SETTLED_STATUSES = ['merged', 'awaiting-operator', 'stopped'];
 
 /** Read the run's records and decide how close the standing goal is to done. */
-export function measureProgress(runDirectory: string): RootProgress {
+export function measureProgress(
+  runDirectory: string,
+  isLive: (unit: string) => boolean = () => true,
+): RootProgress {
   let settled = false;
   const trailPath = join(runDirectory, 'trail.jsonl');
   if (existsSync(trailPath)) {
@@ -191,7 +195,11 @@ export function measureProgress(runDirectory: string): RootProgress {
     }
   }
   let live = false;
-  for (const action of latest.values()) if (action === 'started') live = true;
+  for (const [unit, action] of latest) {
+    // A unit that finished normally leaves its last row at `started`; only its real state says
+    // whether the work is still live, so the host asks probeUnit rather than trusting the row.
+    if (action === 'started' && isLive(unit)) live = true;
+  }
   return { live, settled };
 }
 
@@ -395,6 +403,43 @@ export const ROOT_INSTRUCTIONS = [
 export interface RootDeps {
   resolveModel?: typeof resolveModel;
   now?: () => Date;
+  probeUnit?: typeof probeUnit;
+}
+
+export interface RootThreadStore {
+  getThreadById(input: { threadId: string }): Promise<{ id: string } | null>;
+  createThread(input: { threadId: string; resourceId: string; title: string }): Promise<{ id: string }>;
+  recall(input: { threadId: string; perPage: number }): Promise<{ messages: unknown[] }>;
+}
+
+export interface OpenedRootThread {
+  thread: { id: string };
+  created: boolean;
+  hasMessages: boolean;
+}
+
+/** One thread per run, reused across restarts, with whether it already holds a turn. */
+export async function openRootThread(
+  memory: RootThreadStore,
+  input: { runId: string; resourceId: string },
+): Promise<OpenedRootThread> {
+  const threadId = rootThreadId(input.runId);
+  const existing = await memory.getThreadById({ threadId });
+  const thread =
+    existing ??
+    (await memory.createThread({
+      threadId,
+      resourceId: input.resourceId,
+      title: `Run ${input.runId}`,
+    }));
+  const hasMessages =
+    existing !== null && (await memory.recall({ threadId: thread.id, perPage: 1 })).messages.length > 0;
+  return { thread, created: existing === null, hasMessages };
+}
+
+/** A run's first turn opens the prompt; a restart resumes instead, unless the first turn left none. */
+export function needsOpeningPrompt(input: { hasMessages: boolean; recovered: number }): boolean {
+  return !input.hasMessages && input.recovered === 0;
 }
 
 export interface RootRun {
@@ -433,7 +478,9 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     name: 'Root standing goal',
     description: 'Done only when every piece of the card is merged, parked at an operator gate, or stopped.',
   }).generateScore(({ run }) => {
-    const progress = measureProgress(config.runDirectory);
+    const progress = measureProgress(config.runDirectory, unit =>
+      (deps.probeUnit ?? probeUnit)({ unit, runDirectory: config.runDirectory }).active,
+    );
     const value = rootGoalScore(progress);
     void run;
     return value;
@@ -486,15 +533,8 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     defaultOptions: { maxSteps: config.maxSteps ?? 24 },
   });
 
-  const threadId = rootThreadId(config.runId);
-  const existingThread = await memory.getThreadById({ threadId });
-  const thread =
-    existingThread ??
-    (await memory.createThread({
-      threadId,
-      resourceId: config.agentId,
-      title: `Run ${config.runId}`,
-    }));
+  const opened = await openRootThread(memory, { runId: config.runId, resourceId: config.agentId });
+  const thread = opened.thread;
   auditThread = { threadId: thread.id, resourceId: config.agentId };
   await baseAgent.setObjective(
     `Run the card in the prompt to done: every change merged, parked at a recorded operator gate, or stopped by an operator.`,
@@ -575,10 +615,7 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   // A restart resumes the persisted turn (or the recovered background work). Only a run's first
   // boot opens the prompt; replaying it on the same thread would duplicate its tool calls. A thread
   // with no messages means the first boot died before anything was persisted, so it still opens it.
-  const threadHasMessages =
-    existingThread !== undefined &&
-    (await memory.recall({ threadId: thread.id, perPage: 1 })).messages.length > 0;
-  if (!threadHasMessages && recovered.recovered === 0) {
+  if (needsOpeningPrompt({ hasMessages: opened.hasMessages, recovered: recovered.recovered })) {
     const prompt = readFileSync(config.promptPath, 'utf8');
     const streamed = await agent.stream(prompt, {
       memory: { thread: thread.id, resource: config.agentId },

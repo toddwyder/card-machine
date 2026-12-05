@@ -9,6 +9,8 @@ import {
   backgroundToolEntries,
   ensureAuditSchedule,
   measureProgress,
+  needsOpeningPrompt,
+  openRootThread,
   proxyTools,
   readRootHostConfig,
   rootGoalScore,
@@ -367,6 +369,69 @@ test('Root keeps one thread id and one audit row across restarts', async () => {
     'update:agent_root-hourly-audit:* * * * *',
   ]);
   assert.ok(root.length > 0);
+});
+
+test('Root keeps one thread and opens the prompt only when there is no turn to resume', async () => {
+  const threads = new Map<string, { id: string }>();
+  const messages: unknown[] = [];
+  const calls: string[] = [];
+  const memory = {
+    async getThreadById({ threadId }: { threadId: string }) {
+      calls.push(`get:${threadId}`);
+      return threads.get(threadId) ?? null;
+    },
+    async createThread({ threadId }: { threadId: string; resourceId: string; title: string }) {
+      calls.push(`create:${threadId}`);
+      const thread = { id: threadId };
+      threads.set(threadId, thread);
+      return thread;
+    },
+    async recall({ threadId }: { threadId: string; perPage: number }) {
+      calls.push(`recall:${threadId}`);
+      return { messages };
+    },
+  };
+
+  const first = await openRootThread(memory, { runId: 'run-boot', resourceId: 'card-run-boot-root' });
+  assert.equal(first.created, true);
+  assert.equal(first.thread.id, 'root-run-boot');
+  assert.equal(first.hasMessages, false);
+  assert.equal(needsOpeningPrompt({ hasMessages: first.hasMessages, recovered: 0 }), true);
+
+  // The first boot persisted a turn, so the restart reuses the thread and opens nothing.
+  messages.push({ role: 'user' });
+  const restart = await openRootThread(memory, { runId: 'run-boot', resourceId: 'card-run-boot-root' });
+  assert.equal(restart.created, false);
+  assert.equal(restart.thread.id, 'root-run-boot');
+  assert.equal(restart.hasMessages, true);
+  assert.equal(needsOpeningPrompt({ hasMessages: restart.hasMessages, recovered: 0 }), false);
+  assert.equal(needsOpeningPrompt({ hasMessages: true, recovered: 2 }), false);
+
+  // The first boot created the thread and died before any turn landed; the next boot opens it.
+  messages.length = 0;
+  const afterCrash = await openRootThread(memory, { runId: 'run-boot', resourceId: 'card-run-boot-root' });
+  assert.equal(afterCrash.created, false);
+  assert.equal(needsOpeningPrompt({ hasMessages: afterCrash.hasMessages, recovered: 0 }), true);
+
+  assert.deepEqual(threads.size, 1);
+  assert.deepEqual(calls, [
+    'get:root-run-boot',
+    'create:root-run-boot',
+    'get:root-run-boot',
+    'recall:root-run-boot',
+    'get:root-run-boot',
+    'recall:root-run-boot',
+  ]);
+});
+
+test('a unit whose process has finished is not counted as live just because its row says started', () => {
+  const { root } = tempRun();
+  const units = join(root, 'units.jsonl');
+  writeFileSync(units, `${JSON.stringify({ at: '2026-01-01T00:00:00.000Z', unit: 'card-run-test-owner-1', role: 'owner', lane: null, action: 'started' })}\n`);
+  assert.equal(measureProgress(root).live, true);
+  // A finished owner writes no terminal row, so the host asks the real unit state instead.
+  assert.equal(measureProgress(root, () => false).live, false);
+  assert.equal(measureProgress(root, () => false).settled, false);
 });
 
 test('only tools that opt into background execution get a static executor', () => {
