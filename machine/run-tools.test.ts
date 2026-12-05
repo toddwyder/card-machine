@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ToolLedger, createRunTools, type RunToolsConfig } from './run-tools.ts';
+import { MCPClient } from '@mastra/mcp';
+import { ToolLedger, createRunTools, startRunToolsServer, unixSocketFetch, type RunToolsConfig } from './run-tools.ts';
 import {
   measureProgress,
   proxyTools,
@@ -99,6 +100,48 @@ test('a restarted run-tools reads its ledger and does not start a second owner',
   assert.equal(firstFakes.started.length, 1);
   assert.equal(secondFakes.started.length, 0);
   assert.equal((replay as { unit: string }).unit, 'card-run-test-owner-1');
+});
+
+test('a call a dead run-tools reserved is not started twice when the owner is already live', async () => {
+  const { config } = tempRun();
+  // The first process reserved the call, started the unit, then died before recording a result.
+  const ledger = new ToolLedger(config.runDirectory);
+  ledger.reserve(ledger.key('call-6', 'owner:card-run-test-owner-1'));
+
+  const { started, deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const replay = await tools.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-6', brief: 'Card.' });
+
+  assert.equal(started.length, 0);
+  assert.deepEqual(replay, {
+    unit: 'card-run-test-owner-1',
+    role: 'owner',
+    lane: null,
+    started: true,
+    recovered: true,
+  });
+});
+
+test('an MCP client over the run-tools socket starts one owner through the proxy', async () => {
+  const { config } = tempRun();
+  const { started, deps } = fakes();
+  const server = await startRunToolsServer(config, deps);
+  const client = new MCPClient({
+    servers: {
+      'run-tools': { url: new URL('http://localhost/mcp'), fetch: unixSocketFetch(config.socketPath) },
+    },
+  });
+  try {
+    const toolsets = await client.listToolsets();
+    const tools = proxyTools((toolsets['run-tools'] ?? {}) as never);
+    const first = await tools.spawn_owner.execute!({ brief: 'Card.' }, { agent: { toolCallId: 'call-7' } } as never);
+    const second = await tools.spawn_owner.execute!({ brief: 'Card.' }, { agent: { toolCallId: 'call-7' } } as never);
+    assert.equal(started.length, 1);
+    assert.deepEqual(second, first);
+  } finally {
+    await client.disconnect();
+    await server.close();
+  }
 });
 
 test('one forwarded id starts one verifier lane, and a second lane is a second call', async () => {

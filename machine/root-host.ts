@@ -378,28 +378,28 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   });
 
   let mastraRef: Mastra | null = null;
+  let auditThread = { threadId: '', resourceId: config.agentId };
+  const auditCron = config.auditCron ?? ROOT_AUDIT_CRON;
   const scheduleTool = createTool({
     id: 'manage_audit_schedule',
-    description: 'Arm or disarm Root’s hourly audit of the owners and lanes.',
+    description: 'Arm or disarm Root’s hourly audit of the owners and lanes. The run’s own thread is used.',
     inputSchema: z.object({
       action: z.enum(['arm', 'disarm']),
       scheduleId: z.string().optional(),
-      threadId: z.string(),
-      resourceId: z.string(),
     }),
     execute: async input => {
       if (!mastraRef) throw new Error('The audit schedule is only available once Root is running.');
       if (input.action === 'arm') {
         const schedule = await mastraRef.schedules.create({
           agentId: config.agentId,
-          cron: config.auditCron ?? ROOT_AUDIT_CRON,
+          cron: auditCron,
           prompt: ROOT_AUDIT_PROMPT,
-          threadId: input.threadId,
-          resourceId: input.resourceId,
+          threadId: auditThread.threadId,
+          resourceId: auditThread.resourceId,
           ifIdle: { behavior: 'wake' },
           name: 'root-hourly-audit',
         });
-        return { armed: true, scheduleId: schedule.id, cron: config.auditCron ?? ROOT_AUDIT_CRON };
+        return { armed: true, scheduleId: schedule.id, cron: auditCron };
       }
       if (!input.scheduleId) throw new Error('Disarming the audit needs its scheduleId.');
       await mastraRef.schedules.delete(input.scheduleId);
@@ -408,13 +408,14 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   });
 
   const model = (deps.resolveModel ?? resolveModel)(config.model);
+  const rootTools = { ...proxyTools(serverTools), manage_audit_schedule: scheduleTool };
   const baseAgent = new Agent({
     id: config.agentId,
     name: `Card root ${config.runId}`,
     instructions: ROOT_INSTRUCTIONS,
     model,
     memory,
-    tools: { ...proxyTools(serverTools), manage_audit_schedule: scheduleTool },
+    tools: rootTools,
     signals: [new TaskSignalProvider()],
     goal: {
       judge: config.model,
@@ -428,6 +429,7 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     resourceId: config.agentId,
     title: `Run ${config.runId}`,
   });
+  auditThread = { threadId: thread.id, resourceId: config.agentId };
   await baseAgent.setObjective(
     `Run the card in the prompt to done: every change merged, parked at a recorded operator gate, or stopped by an operator.`,
     { threadId: thread.id, resourceId: config.agentId },
@@ -452,6 +454,31 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   });
   mastraRef = mastra;
 
+  // Mastra only auto-registers static executors for tools mounted on Mastra itself, not for agent
+  // tools. Register Root's tools by name so a background task picked up by a restarted worker can
+  // dispatch them; otherwise a crash leaves the task with no executor.
+  for (const [name, tool] of Object.entries(rootTools)) {
+    const execute = tool.execute as (args: unknown, context?: { abortSignal?: AbortSignal }) => unknown;
+    mastra.backgroundTaskManager?.registerStaticExecutor(name, {
+      execute: async (args, options) =>
+        execute(args, {
+          toolCallId: '',
+          messages: [],
+          abortSignal: options?.abortSignal,
+        } as never),
+    });
+  }
+
+  await mastra.schedules.create({
+    agentId: config.agentId,
+    cron: auditCron,
+    prompt: ROOT_AUDIT_PROMPT,
+    threadId: thread.id,
+    resourceId: config.agentId,
+    ifIdle: { behavior: 'wake' },
+    name: 'root-hourly-audit',
+  });
+
   const prompt = readFileSync(config.promptPath, 'utf8');
   const controller = new AbortController();
   let finished = false;
@@ -463,6 +490,14 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
       resolve();
     };
   });
+
+  // Register before the stream starts, so a kill during Root's turn still aborts it and runs cleanup.
+  const onSignal = () => {
+    controller.abort();
+    finish();
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
 
   const signal = new RootSignals(config, async () => {
     controller.abort();
@@ -484,15 +519,16 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     if (!finished) throw error;
   } finally {
     streamed.cleanup();
+    signal.stopPolling();
+    await client.disconnect();
+    await mastra.shutdown();
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
   }
 
   const stop = async () => {
     finish();
-    signal.stopPolling();
-    await client.disconnect();
-    await mastra.shutdown();
   };
-  process.once('SIGTERM', () => void stop());
 
   await stopped;
   return { mastra, threadId: thread.id, stop };

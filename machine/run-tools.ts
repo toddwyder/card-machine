@@ -176,6 +176,7 @@ export function loadRunToolsConfig(path: string): RunToolsConfig {
 /** The dedupe table: append-only JSONL so a restart replays every completed tool result. */
 export class ToolLedger {
   private readonly results = new Map<string, unknown>();
+  private readonly pending = new Set<string>();
   private readonly path: string;
 
   constructor(runDirectory: string) {
@@ -183,8 +184,14 @@ export class ToolLedger {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     for (const row of readJsonLines(this.path)) {
       if (typeof row !== 'object' || row === null) continue;
-      const record = row as { key?: unknown; result?: unknown };
-      if (typeof record.key === 'string') this.results.set(record.key, record.result);
+      const record = row as { key?: unknown; result?: unknown; pending?: unknown };
+      if (typeof record.key !== 'string') continue;
+      if (record.pending === true) {
+        this.pending.add(record.key);
+        continue;
+      }
+      this.pending.delete(record.key);
+      this.results.set(record.key, record.result);
     }
   }
 
@@ -197,8 +204,19 @@ export class ToolLedger {
     return { found: true, result: this.results.get(key) };
   }
 
+  /** True when a previous process reserved this call but died before it recorded a result. */
+  isPending(key: string): boolean {
+    return this.pending.has(key);
+  }
+
+  reserve(key: string): void {
+    this.pending.add(key);
+    appendFileSync(this.path, `${JSON.stringify({ key, pending: true })}\n`, { mode: 0o600 });
+  }
+
   remember(key: string, result: unknown): void {
     this.results.set(key, result);
+    this.pending.delete(key);
     appendFileSync(this.path, `${JSON.stringify({ key, result })}\n`, { mode: 0o600 });
   }
 }
@@ -234,11 +252,26 @@ export function createRunTools(
   const deps: RunToolDeps = { ...defaultDeps, ...overrides };
   const ledger = new ToolLedger(config.runDirectory);
 
-  const once = async <T>(input: Record<string, unknown>, domainKey: string, action: () => Promise<T> | T): Promise<T> => {
+  const once = async <T>(
+    input: Record<string, unknown>,
+    domainKey: string,
+    action: () => Promise<T> | T,
+    onPending?: () => Promise<T | undefined> | T | undefined,
+  ): Promise<T> => {
     const toolCallId = needString(input, 'toolCallId');
     const key = ledger.key(toolCallId, domainKey);
     const existing = ledger.get(key);
     if (existing.found) return existing.result as T;
+    if (ledger.isPending(key)) {
+      // A previous process died after reserving this call. Let the tool decide whether its side
+      // effect already happened before running it again; a start that is already live is not.
+      const recovered = onPending ? await onPending() : undefined;
+      if (recovered !== undefined) {
+        ledger.remember(key, recovered);
+        return recovered;
+      }
+    }
+    ledger.reserve(key);
     const result = await action();
     ledger.remember(key, result);
     return result;
@@ -297,6 +330,10 @@ export function createRunTools(
         action: 'started',
       });
       return { unit, role, lane: lane ?? null, started: true };
+    }, () => {
+      const probe = deps.probeUnit({ unit, runDirectory: config.runDirectory });
+      if (!probe.active) return undefined;
+      return { unit, role, lane: lane ?? null, started: true, recovered: true };
     });
   };
 
@@ -550,8 +587,11 @@ export function createRunTools(
 }
 
 /** Start the run-tools MCP server on a Unix socket only card-root can open. */
-export async function startRunToolsServer(config: RunToolsConfig): Promise<{ close: () => Promise<void> }> {
-  const runTools = createRunTools(config);
+export async function startRunToolsServer(
+  config: RunToolsConfig,
+  overrides: Partial<RunToolDeps> = {},
+): Promise<{ close: () => Promise<void> }> {
+  const runTools = createRunTools(config, overrides);
   mkdirSync(dirname(config.socketPath), { recursive: true, mode: 0o750 });
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const path = (req.url ?? '/').split('?')[0];
