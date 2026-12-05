@@ -1,0 +1,33 @@
+// The server Doctor: what the box itself has to get right before the machine can run a card.
+// These are not checkout checks — they read homes and skill folders on this machine — so they
+// run here, on the box, rather than in CI.
+//
+// Run from a checkout as ubuntu: pnpm run server:doctor
+//
+// The login check runs as its own process: it re-enters itself through `sudo -n` so it can read
+// every home, including `/root` and the homes other users own. Called in-process it would only see
+// the homes whoever ran the Doctor can open, and say the box is clean while it is not.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkHostSkills } from '../../checks/host-skills.ts';
+
+const LOGIN_CHECK = fileURLToPath(new URL('../../checks/no-human-login.ts', import.meta.url));
+
+const skillFindings = checkHostSkills();
+for (const finding of skillFindings) console.error(`${finding.path}: ${finding.message}`);
+
+const login = spawnSync(process.execPath, [LOGIN_CHECK], { stdio: 'inherit' });
+
+// 0 is clean and 1 is findings; anything else means the check itself did not run, which is not a
+// clean box either.
+const loginPassed = login.status === 0;
+if (login.status !== 0 && login.status !== 1) {
+  console.error(`Server Doctor: the login check did not finish (status ${String(login.status)}).`);
+}
+
+if (skillFindings.length === 0 && loginPassed && login.status === 0) {
+  console.log('Server Doctor: no duplicate skills, and no server user holds a GitHub login.');
+} else {
+  console.error(`Server Doctor: ${String(skillFindings.length)} skill findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`);
+  process.exitCode = 1;
+}

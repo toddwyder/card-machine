@@ -9,7 +9,7 @@ Match `git diff --name-only origin/main...HEAD` to the current surfaces below. C
 | Single role-model reader | `machine/models.ts`, `scripts/check-role-models.ts` | [Models](models-and-harness.md) |
 | Linear attachment and GitHub branch lookup | `machine/pull-request-lookup.ts` | [PR lookup](card-pipeline.md) |
 | CI and reachability guards | `checks/`, `.dependency-cruiser.ts`, `machine/guards/`, `scripts/check-before-push.ts`, `.github/workflows/ci.yml` | [CI guards](ci-guards.md) |
-| Main-only deployment | `.github/workflows/deploy-mission-control.yml`, `scripts/server/card-machine-run-view.service` | [Deployment](event-workflows-and-migration.md) |
+| Main-only deployment | `.github/workflows/deploy-mission-control.yml`, `scripts/server/units/card-machine-run-view.service` | [Deployment](event-workflows-and-migration.md) |
 | No whole-server cleanup | `checks/no-sweeps.ts`, `scripts/server/julia-scratch-tmpfiles.conf` | [Cleanup boundary](server-room-and-cleanup.md) |
 | Existing trace inspection utility | `.agents/skills/verify-card-machine/scripts/call-models.ts` | [Trace inspection](traces-and-helpers.md) |
 

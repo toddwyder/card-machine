@@ -14,7 +14,12 @@
     "check:no-self-hosted-pr": "node checks/no-self-hosted-pr.ts",
     "check:no-sweeps": "node checks/no-sweeps.ts",
     "check:lockfiles": "node checks/lockfiles.ts",
+    "check:units": "node checks/units.ts",
+    "check:no-secrets": "node checks/no-secrets.ts",
     "check:julia-reach": "node scripts/check-no-julia-reach.ts",
+    "server:doctor": "node scripts/server/doctor.ts",
+    "server:provision": "node scripts/server/provision-host.ts",
+    "server:units": "node scripts/server/install-units.ts",
     "test:e2e": "e2e run"
   },
   "dependencies": {
