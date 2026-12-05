@@ -162,6 +162,18 @@ test('a token inside an installed dependency tree is not read', t => {
   assert.deepEqual(checkNoHumanLogin([h]), []);
 });
 
+test('a token deep in a file bigger than any buffer is still read', t => {
+  const root = fixture(t);
+  const h = home(root, 'ubuntu');
+  const filler = 'x'.repeat(1_000_000);
+  const lines = ['{"text":"a transcript that ran long"}\n', ...Array.from({ length: 6 }, () => `${filler}\n`)];
+  lines.push(`{"text":"${fakeToken('github_pat_')}"}\n`);
+  writeFileSync(join(h, 'rollout.jsonl'), lines.join(''));
+  const findings = checkNoHumanLogin([h]);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.message.includes('github_pat_'));
+});
+
 test('the box itself holds no login', () => {
   assert.deepEqual(checkNoHumanLogin(), []);
 });

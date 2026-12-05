@@ -11,7 +11,7 @@
 // It runs in the server Doctor rather than CI: the box's homes are not in the checkout,
 // so a CI run would either see nothing or fail on the runner user it never controls.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -75,10 +75,6 @@ export const SKIPPED_PATHS = [
   '.claude/plugins',
   '.vscode-server/extensions',
 ];
-
-// A token prefix found this deep in a file is still a token in reach, but reading whole
-// database files and disk images is not worth the minutes it costs.
-export const MAXIMUM_FILE_BYTES = 4_000_000;
 
 export interface Finding {
   path: string;
@@ -228,24 +224,43 @@ function filesInHome(home: string, relative = ''): string[] {
   return found;
 }
 
-// A file read as text, or null when it is bigger than a token file ever is, or is a binary
-// (databases, images, disk images) whose bytes mean nothing here.
-function readTextFile(path: string): string | null {
-  let size = 0;
+// The first line of a text file that matches, read a chunk at a time so that a file's size never
+// decides whether its contents are read: a session transcript can be any size, and a token on its
+// last line is as much in reach as one on its first. A binary file (databases, images, disk
+// images) is skipped, because its bytes mean nothing here.
+const READ_CHUNK_BYTES = 1_000_000;
+
+function findLine(path: string, matches: (line: string) => string | null): string | null {
+  let descriptor: number;
   try {
-    size = statSync(path).size;
+    descriptor = openSync(path, 'r');
   } catch {
     return null;
   }
-  if (size > MAXIMUM_FILE_BYTES) return null;
-  let bytes: Buffer;
   try {
-    bytes = readFileSync(path);
+    const head = Buffer.alloc(4096);
+    const headBytes = readSync(descriptor, head, 0, head.length, 0);
+    if (head.subarray(0, headBytes).includes(0)) return null;
+    const chunk = Buffer.alloc(READ_CHUNK_BYTES);
+    let carried = '';
+    for (;;) {
+      const bytes = readSync(descriptor, chunk, 0, chunk.length, null);
+      const text = carried + chunk.subarray(0, bytes).toString('utf8');
+      const lines = text.split('\n');
+      carried = bytes === 0 ? '' : lines.pop() ?? '';
+      for (const line of lines) {
+        const hit = matches(line);
+        if (hit) return hit;
+      }
+      if (bytes === 0) {
+        return carried === '' ? null : matches(carried);
+      }
+    }
   } catch {
     return null;
+  } finally {
+    closeSync(descriptor);
   }
-  if (bytes.subarray(0, 4096).includes(0)) return null;
-  return bytes.toString('utf8');
 }
 
 // Pure over the directories it is handed, so a test can point it at a fixture.
@@ -264,38 +279,20 @@ export function checkNoHumanLogin(homes: string[] = hostHomes()): Finding[] {
       if (existsSync(path)) report(path, `${NO_HUMAN_LOGIN_MESSAGE}: ${file} stores a login`);
     }
 
-    const linesOf = new Map<string, string[]>();
-    const read = (path: string): string[] => {
-      const cached = linesOf.get(path);
-      if (cached) return cached;
-      const text = readTextFile(path);
-      const lines = text === null ? [] : text.split('\n');
-      linesOf.set(path, lines);
-      return lines;
-    };
-
     for (const path of scannedFiles(home)) {
-      for (const line of read(path)) {
+      const hit = findLine(path, line => {
         const variable = assignedToken(line);
-        if (variable) {
-          report(path, `${NO_HUMAN_LOGIN_MESSAGE}: ${path} hands ${variable} to every command`);
-          break;
-        }
+        if (variable) return `${NO_HUMAN_LOGIN_MESSAGE}: ${path} hands ${variable} to every command`;
         const helper = credentialHelper(line);
-        if (helper) {
-          report(path, `${NO_HUMAN_LOGIN_MESSAGE}: ${path} keeps git's password through the ${helper} helper`);
-          break;
-        }
-      }
+        if (helper) return `${NO_HUMAN_LOGIN_MESSAGE}: ${path} keeps git's password through the ${helper} helper`;
+        return null;
+      });
+      if (hit) report(path, hit);
     }
 
     for (const path of filesInHome(home)) {
-      for (const line of read(path)) {
-        const prefix = tokenPrefix(line);
-        if (!prefix) continue;
-        report(path, `${NO_HUMAN_LOGIN_MESSAGE}: ${path} holds a ${prefix} token`);
-        break;
-      }
+      const prefix = findLine(path, tokenPrefix);
+      if (prefix) report(path, `${NO_HUMAN_LOGIN_MESSAGE}: ${path} holds a ${prefix} token`);
     }
   }
   return findings;
