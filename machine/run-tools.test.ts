@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -123,6 +123,17 @@ test('a call a dead run-tools reserved is not started twice when the owner is al
     started: true,
     recovered: true,
   });
+  // The recovered process writes the start row the dead one never got to, so the scorer sees a live
+  // owner instead of reporting the run as idle.
+  const rows = readFileSync(join(config.runDirectory, 'units.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as { unit: string; action: string; recovered?: boolean });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].unit, 'card-run-test-owner-1');
+  assert.equal(rows[0].action, 'started');
+  assert.equal(rows[0].recovered, true);
+  assert.equal(measureProgress(config.runDirectory).live, true);
 });
 
 test('a recovered turn that re-issues the same start under a new id does not start a second owner', async () => {
@@ -156,6 +167,8 @@ test('an MCP client over the run-tools socket starts one owner through the proxy
   try {
     const toolsets = await client.listToolsets();
     const tools = proxyTools((toolsets['run-tools'] ?? {}) as never);
+    // card-root reaches this socket through its group, so the listener must set the mode itself.
+    assert.equal(statSync(config.socketPath).mode & 0o777, 0o660);
     const first = await tools.spawn_owner.execute!({ brief: 'Card.' }, { agent: { toolCallId: 'call-7' } } as never);
     const second = await tools.spawn_owner.execute!({ brief: 'Card.' }, { agent: { toolCallId: 'call-7' } } as never);
     assert.equal(started.length, 1);

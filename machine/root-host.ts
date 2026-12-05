@@ -573,8 +573,12 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   const recovered = await mastra.recoverAllDurableAgents();
 
   // A restart resumes the persisted turn (or the recovered background work). Only a run's first
-  // boot opens the prompt; replaying it on the same thread would duplicate its tool calls.
-  if (!existingThread && recovered.recovered === 0) {
+  // boot opens the prompt; replaying it on the same thread would duplicate its tool calls. A thread
+  // with no messages means the first boot died before anything was persisted, so it still opens it.
+  const threadHasMessages =
+    existingThread !== undefined &&
+    (await memory.recall({ threadId: thread.id, perPage: 1 })).messages.length > 0;
+  if (!threadHasMessages && recovered.recovered === 0) {
     const prompt = readFileSync(config.promptPath, 'utf8');
     const streamed = await agent.stream(prompt, {
       memory: { thread: thread.id, resource: config.agentId },

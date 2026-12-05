@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -355,6 +356,16 @@ export function createRunTools(
     }, () => {
       const probe = deps.probeUnit({ unit, runDirectory: config.runDirectory });
       if (!probe.active) return undefined;
+      // The previous process died before it wrote the unit's start row. Write it now: the scorer
+      // reads it to know a unit is live, and the replay guard will look for it next time.
+      appendJsonLine(join(config.runDirectory, 'units.jsonl'), {
+        at: deps.now().toISOString(),
+        unit,
+        role,
+        lane: lane ?? null,
+        action: 'started',
+        recovered: true,
+      });
       return { unit, role, lane: lane ?? null, started: true, recovered: true };
     });
   };
@@ -633,6 +644,8 @@ export async function startRunToolsServer(
     server.once('error', reject);
     server.listen(config.socketPath, () => resolve());
   });
+  // The socket is for the root user's group only; the mode is not guaranteed by listen().
+  chmodSync(config.socketPath, 0o660);
   return {
     close: async () => {
       await runTools.server.close();
