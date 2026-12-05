@@ -142,6 +142,20 @@ function readJsonLines(path: string): unknown[] {
   return rows;
 }
 
+/**
+ * Whether this run already started this exact unit. A recovered durable turn can re-issue a tool
+ * call with a fresh Mastra call id, so the ledger key alone cannot see that it is the same start;
+ * the unit's own start row can.
+ */
+export function unitWasStarted(runDirectory: string, unit: string): boolean {
+  const rows = readJsonLines(join(runDirectory, 'units.jsonl'));
+  return rows.some(row => {
+    if (typeof row !== 'object' || row === null) return false;
+    const record = row as Record<string, unknown>;
+    return record.unit === unit && (record.action === 'started' || record.action === 'restarted');
+  });
+}
+
 export function loadRunToolsConfig(path: string): RunToolsConfig {
   const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<RunToolsConfig>;
   for (const key of [
@@ -287,6 +301,14 @@ export function createRunTools(
     const unit = unitName(config.runId, role, suffix);
     const domainKey = `${role}:${unit}`;
     return once(input, domainKey, () => {
+      // A recovered turn can re-issue this start under a new Mastra call id. The unit's own start
+      // row plus a live probe is what proves it already happened.
+      if (
+        unitWasStarted(config.runDirectory, unit) &&
+        deps.probeUnit({ unit, runDirectory: config.runDirectory }).active
+      ) {
+        return { unit, role, lane: lane ?? null, started: true, recovered: true };
+      }
       const settings = settingsForUnit(config.runDirectory, unit, [config.models[role]]);
       const promptPath = join(config.runDirectory, 'agents', unit, 'prompt.txt');
       const transcriptPath = join(config.runDirectory, 'agents', unit, 'transcript.json');

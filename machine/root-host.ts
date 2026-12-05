@@ -27,6 +27,7 @@ import { assertSettingsUnchanged } from './agent-host.ts';
 import { RUN_TOOLS_SERVER_NAME, unixSocketFetch } from './run-tools.ts';
 
 export const ROOT_AUDIT_CRON = '0 * * * *';
+export const ROOT_AUDIT_NAME = 'root-hourly-audit';
 export const ROOT_AUDIT_PROMPT =
   'Hourly audit: re-read autopilot-full.md. Check every owner and lane by its real side effects. Signal owners whose trail or head is missing, replace stuck agents, and post ketchup only if something changed. If nothing changed, stay quiet.';
 
@@ -74,6 +75,67 @@ export interface RootProgress {
   live: boolean;
   /** Every piece of work is merged, parked at an operator gate, or stopped by an operator. */
   settled: boolean;
+}
+
+/** The one thread this run's Root always uses, so a restart resumes instead of starting over. */
+export function rootThreadId(runId: string): string {
+  return `root-${runId}`;
+}
+
+interface AuditSchedule {
+  id: string;
+  cron?: string;
+}
+
+/** The slice of Mastra's schedule service the audit uses; store states it reads and writes. */
+export interface AuditSchedules {
+  list(filter: { agentId: string; name: string }): Promise<AuditSchedule[]>;
+  create(input: {
+    agentId: string;
+    cron: string;
+    prompt: string;
+    threadId: string;
+    resourceId: string;
+    ifIdle: { behavior: 'wake' };
+    name: string;
+  }): Promise<AuditSchedule>;
+  update(id: string, patch: { cron: string }): Promise<unknown>;
+}
+
+/**
+ * Keep one audit row per run. Boot and `manage_audit_schedule` both go through this, so a restart
+ * finds the row it already made instead of adding a second one.
+ */
+export async function ensureAuditSchedule(
+  schedules: AuditSchedules,
+  input: { agentId: string; cron: string; prompt: string; threadId: string; resourceId: string },
+): Promise<string> {
+  const existing = await schedules.list({ agentId: input.agentId, name: ROOT_AUDIT_NAME });
+  if (existing.length > 0) {
+    if (existing[0].cron !== input.cron) await schedules.update(existing[0].id, { cron: input.cron });
+    return existing[0].id;
+  }
+  const created = await schedules.create({
+    agentId: input.agentId,
+    cron: input.cron,
+    prompt: input.prompt,
+    threadId: input.threadId,
+    resourceId: input.resourceId,
+    ifIdle: { behavior: 'wake' },
+    name: ROOT_AUDIT_NAME,
+  });
+  return created.id;
+}
+
+/**
+ * Only tools that opt into background execution get a static executor. A proxy tool needs the
+ * forwarded Mastra tool-call id, which a cross-process executor never receives, so proxies stay in
+ * the foreground and the ledger's reservation row is what makes them crash-safe.
+ */
+export function backgroundToolEntries<T extends { background?: { enabled?: boolean } }>(
+  tools: Record<string, T>,
+): Array<[string, T]> {
+  return Object.entries(tools).filter(([, tool]) => tool.background?.enabled === true);
 }
 
 /**
@@ -390,21 +452,20 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     execute: async input => {
       if (!mastraRef) throw new Error('The audit schedule is only available once Root is running.');
       if (input.action === 'arm') {
-        const schedule = await mastraRef.schedules.create({
+        const scheduleId = await ensureAuditSchedule(mastraRef.schedules, {
           agentId: config.agentId,
           cron: auditCron,
           prompt: ROOT_AUDIT_PROMPT,
           threadId: auditThread.threadId,
           resourceId: auditThread.resourceId,
-          ifIdle: { behavior: 'wake' },
-          name: 'root-hourly-audit',
         });
-        return { armed: true, scheduleId: schedule.id, cron: auditCron };
+        return { armed: true, scheduleId, cron: auditCron };
       }
       if (!input.scheduleId) throw new Error('Disarming the audit needs its scheduleId.');
       await mastraRef.schedules.delete(input.scheduleId);
       return { armed: false, scheduleId: input.scheduleId };
     },
+    background: { enabled: true, maxRetries: 2 },
   });
 
   const model = (deps.resolveModel ?? resolveModel)(config.model);
@@ -425,10 +486,15 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     defaultOptions: { maxSteps: config.maxSteps ?? 24 },
   });
 
-  const thread = await memory.createThread({
-    resourceId: config.agentId,
-    title: `Run ${config.runId}`,
-  });
+  const threadId = rootThreadId(config.runId);
+  const existingThread = await memory.getThreadById({ threadId });
+  const thread =
+    existingThread ??
+    (await memory.createThread({
+      threadId,
+      resourceId: config.agentId,
+      title: `Run ${config.runId}`,
+    }));
   auditThread = { threadId: thread.id, resourceId: config.agentId };
   await baseAgent.setObjective(
     `Run the card in the prompt to done: every change merged, parked at a recorded operator gate, or stopped by an operator.`,
@@ -455,9 +521,9 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   mastraRef = mastra;
 
   // Mastra only auto-registers static executors for tools mounted on Mastra itself, not for agent
-  // tools. Register Root's tools by name so a background task picked up by a restarted worker can
-  // dispatch them; otherwise a crash leaves the task with no executor.
-  for (const [name, tool] of Object.entries(rootTools)) {
+  // tools. Register the tools that opted into background execution by name, so a background task
+  // picked up by a restarted worker can dispatch them; otherwise a crash leaves it with no executor.
+  for (const [name, tool] of backgroundToolEntries(rootTools)) {
     const execute = tool.execute as (args: unknown, context?: { abortSignal?: AbortSignal }) => unknown;
     mastra.backgroundTaskManager?.registerStaticExecutor(name, {
       execute: async (args, options) =>
@@ -469,17 +535,14 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
     });
   }
 
-  await mastra.schedules.create({
+  await ensureAuditSchedule(mastra.schedules, {
     agentId: config.agentId,
     cron: auditCron,
     prompt: ROOT_AUDIT_PROMPT,
     threadId: thread.id,
     resourceId: config.agentId,
-    ifIdle: { behavior: 'wake' },
-    name: 'root-hourly-audit',
   });
 
-  const prompt = readFileSync(config.promptPath, 'utf8');
   const controller = new AbortController();
   let finished = false;
   let finish: () => void = () => {};
@@ -507,23 +570,23 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   await signal.startPolling();
 
   await mastra.startWorkers();
-  await mastra.recoverAllDurableAgents();
+  const recovered = await mastra.recoverAllDurableAgents();
 
-  const streamed = await agent.stream(prompt, {
-    memory: { thread: thread.id, resource: config.agentId },
-    abortSignal: controller.signal,
-  });
-  try {
-    await streamed.output.text;
-  } catch (error) {
-    if (!finished) throw error;
-  } finally {
-    streamed.cleanup();
-    signal.stopPolling();
-    await client.disconnect();
-    await mastra.shutdown();
-    process.off('SIGTERM', onSignal);
-    process.off('SIGINT', onSignal);
+  // A restart resumes the persisted turn (or the recovered background work). Only a run's first
+  // boot opens the prompt; replaying it on the same thread would duplicate its tool calls.
+  if (!existingThread && recovered.recovered === 0) {
+    const prompt = readFileSync(config.promptPath, 'utf8');
+    const streamed = await agent.stream(prompt, {
+      memory: { thread: thread.id, resource: config.agentId },
+      abortSignal: controller.signal,
+    });
+    try {
+      await streamed.output.text;
+    } catch (error) {
+      if (!finished) throw error;
+    } finally {
+      streamed.cleanup();
+    }
   }
 
   const stop = async () => {
@@ -531,6 +594,12 @@ export async function startRoot(config: RootHostConfig, deps: RootDeps = {}): Pr
   };
 
   await stopped;
+
+  signal.stopPolling();
+  await client.disconnect();
+  await mastra.shutdown();
+  process.off('SIGTERM', onSignal);
+  process.off('SIGINT', onSignal);
   return { mastra, threadId: thread.id, stop };
 }
 

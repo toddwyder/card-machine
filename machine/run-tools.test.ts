@@ -6,10 +6,13 @@ import { test } from 'node:test';
 import { MCPClient } from '@mastra/mcp';
 import { ToolLedger, createRunTools, startRunToolsServer, unixSocketFetch, type RunToolsConfig } from './run-tools.ts';
 import {
+  backgroundToolEntries,
+  ensureAuditSchedule,
   measureProgress,
   proxyTools,
   readRootHostConfig,
   rootGoalScore,
+  rootThreadId,
   withForwardedId,
 } from './root-host.ts';
 
@@ -113,6 +116,25 @@ test('a call a dead run-tools reserved is not started twice when the owner is al
   const replay = await tools.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-6', brief: 'Card.' });
 
   assert.equal(started.length, 0);
+  assert.deepEqual(replay, {
+    unit: 'card-run-test-owner-1',
+    role: 'owner',
+    lane: null,
+    started: true,
+    recovered: true,
+  });
+});
+
+test('a recovered turn that re-issues the same start under a new id does not start a second owner', async () => {
+  const { config } = tempRun();
+  const { started, deps } = fakes();
+  const tools = createRunTools(config, deps);
+  const spawn = tools.definitions.find(t => t.name === 'spawn_owner')!;
+  const first = await spawn.run({ toolCallId: 'call-10', brief: 'Card.' });
+  const replay = await spawn.run({ toolCallId: 'call-11', brief: 'Card.' });
+
+  assert.equal(started.length, 1);
+  assert.deepEqual(first, { unit: 'card-run-test-owner-1', role: 'owner', lane: null, started: true });
   assert.deepEqual(replay, {
     unit: 'card-run-test-owner-1',
     role: 'owner',
@@ -278,4 +300,68 @@ test('a root host config needs every path and the model line', () => {
   assert.equal(readRootHostConfig(path).agentId, 'card-run-test-root');
   writeFileSync(path, JSON.stringify({ ...good, model: '' }));
   assert.throws(() => readRootHostConfig(path), says('non-empty "model"'));
+});
+
+test('Root keeps one thread id and one audit row across restarts', async () => {
+  const { root } = tempRun();
+  assert.equal(rootThreadId('run-test'), rootThreadId('run-test'));
+  assert.equal(rootThreadId('run-test'), 'root-run-test');
+  assert.notEqual(rootThreadId('run-test'), rootThreadId('run-other'));
+
+  const rows: Array<{ id: string; cron: string }> = [];
+  const calls: string[] = [];
+  const schedules = {
+    list: async (filter: { agentId: string; name: string }) => {
+      calls.push(`list:${filter.name}`);
+      if (filter.name !== 'root-hourly-audit') return [];
+      return rows.map(row => ({ ...row }));
+    },
+    create: async (input: { cron: string }) => {
+      calls.push(`create:${input.cron}`);
+      const row = { id: 'agent_root-hourly-audit', cron: input.cron };
+      rows.push(row);
+      return row;
+    },
+    update: async (id: string, patch: { cron: string }) => {
+      calls.push(`update:${id}:${patch.cron}`);
+      const row = rows.find(candidate => candidate.id === id);
+      if (row) row.cron = patch.cron;
+      return row;
+    },
+  };
+  const audit = {
+    agentId: 'card-run-test-root',
+    cron: '0 * * * *',
+    prompt: 'Hourly audit.',
+    threadId: 'root-run-test',
+    resourceId: 'card-run-test-root',
+  };
+
+  const first = await ensureAuditSchedule(schedules, audit);
+  const second = await ensureAuditSchedule(schedules, audit);
+  const third = await ensureAuditSchedule(schedules, { ...audit, cron: '* * * * *' });
+
+  assert.equal(first, 'agent_root-hourly-audit');
+  assert.equal(second, first);
+  assert.equal(third, first);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].cron, '* * * * *');
+  assert.deepEqual(calls, [
+    'list:root-hourly-audit',
+    'create:0 * * * *',
+    'list:root-hourly-audit',
+    'list:root-hourly-audit',
+    'update:agent_root-hourly-audit:* * * * *',
+  ]);
+  assert.ok(root.length > 0);
+});
+
+test('only tools that opt into background execution get a static executor', () => {
+  const proxy = { background: undefined, id: 'proxy' };
+  const schedule = { background: { enabled: true }, id: 'schedule' };
+  const foreground = { background: { enabled: false }, id: 'foreground' };
+  assert.deepEqual(
+    backgroundToolEntries({ proxy, schedule, foreground }).map(([name]) => name),
+    ['schedule'],
+  );
 });
