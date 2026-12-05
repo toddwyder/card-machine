@@ -22,9 +22,12 @@ export const BLOCKING_FINDING_KINDS = [
   'wrong-shipped-doc',
 ] as const;
 
+// The verifier app holds only these grants. Asking for anything else — issues:write included —
+// is refused by GitHub with a 422, so the lane comments are posted through the pull request's
+// issue thread with the pull_requests grant it does hold. GitHub still posts them as
+// todd-card-verifier[bot].
 export const VERIFIER_TOKEN_PERMISSIONS = Object.freeze({
   checks: 'write',
-  issues: 'write',
   pull_requests: 'write',
   metadata: 'read',
 });

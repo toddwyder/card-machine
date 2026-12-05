@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   decideVerdict,
   endsWithVerifierName,
@@ -414,6 +415,43 @@ test('an allowed verdict posts the required check from the verifier app and one 
   const comments = calls.filter(call => call.url.includes('/comments'));
   assert.equal(comments.length, 3);
   assert.ok(comments.every(call => call.authorization === 'Bearer verifier-token'));
+});
+
+test('the production token asks only for the grants the verifier app holds', async () => {
+  const calls: { url: string; body?: { permissions?: Record<string, string> } }[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith('/app/installations')) {
+      return new Response(
+        JSON.stringify([{ id: 7, account: { login: 'toddwyder' } }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/access_tokens')) {
+      return new Response(JSON.stringify({ token: 'minted', expires_at: '' }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ id: 1 }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const decision = decideVerdict(input());
+  await publishVerdict({
+    decision,
+    input: input(),
+    credentials: {
+      appId: 1,
+      privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    },
+    fetchImpl,
+  });
+  const mint = calls.find(call => call.url.includes('/access_tokens'));
+  assert.deepEqual(mint?.body?.permissions, {
+    checks: 'write',
+    pull_requests: 'write',
+    metadata: 'read',
+  });
 });
 
 test('laneReportText is the recorded result, unedited', () => {
