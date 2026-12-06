@@ -33,7 +33,14 @@ jobs:
           git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
           previous=$(git rev-parse HEAD)
-          node scripts/server/deploy-checkout.ts --sha "$GITHUB_SHA"
+          # The mover is read out of the commit being deployed, not out of this checkout. The step
+          # that moves the checkout cannot be a file in the tree it is about to move: on a first
+          # deploy the file exists only in the target commit, and on any later one the checkout still
+          # holds the previous commit's copy. `git show` reads the blob without touching the tree.
+          mover="$(mktemp --tmpdir card-deploy-mover-XXXXXX.ts)"
+          trap 'rm -f "$mover"' EXIT
+          git show "$GITHUB_SHA:scripts/server/deploy-checkout.ts" > "$mover"
+          node "$mover" --sha "$GITHUB_SHA"
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
 

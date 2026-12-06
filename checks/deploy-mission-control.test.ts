@@ -84,7 +84,13 @@ test('the self-hosted deploy runs only on main and selects the triggering SHA', 
   assert.ok(workflow.includes("if: github.ref == 'refs/heads/main'"), 'the deploy runs on main');
   // The move is a tested module rather than two lines of shell: it has to save a dirty checkout's
   // work instead of failing, and `scripts/server/deploy-checkout.test.ts` proves that on a fixture.
-  assert.ok(workflow.includes('node scripts/server/deploy-checkout.ts --sha "$GITHUB_SHA"'), 'the deploy moves the checkout to the triggering commit');
+  // The module is read out of the commit being deployed, never run from the working tree: the step
+  // that moves the checkout cannot live in the tree it is moving. Running it from the tree failed
+  // the deploy of the very commit that introduced it (run 47614043455, "Cannot find module
+  // /home/ubuntu/card-machine/scripts/server/deploy-checkout.ts").
+  assert.ok(workflow.includes('git show "$GITHUB_SHA:scripts/server/deploy-checkout.ts" > "$mover"'), 'the deploy reads the mover from the triggering commit');
+  assert.ok(workflow.includes('node "$mover" --sha "$GITHUB_SHA"'), 'the deploy moves the checkout to the triggering commit');
+  assert.ok(!workflow.includes('node scripts/server/deploy-checkout.ts'), 'the deploy never runs the mover out of the tree it is about to move');
   assert.ok(workflow.includes('git -c credential.helper= -c http.extraHeader= fetch'), 'the deploy fetches without credentials');
   assert.ok(!workflow.includes('pull_request'), 'the deploy never runs for a pull request');
 });
