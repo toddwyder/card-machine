@@ -21,6 +21,7 @@ ExecStart=/usr/local/bin/node index.ts
 Restart=always
 RestartSec=5
 MemoryMax=1G
+KillMode=control-group
 
 [Install]
 WantedBy=default.target
@@ -115,6 +116,25 @@ test('a unit with no memory cap, or an infinite one, fails', t => {
 
   f.write('card-machine-mastra.service', GOOD_SERVICE.replace('MemoryMax=1G', 'MemoryMax=infinity'));
   assert.ok(checkUnits(f.root).some(finding => finding.message.includes('MemoryMax is infinity')));
+});
+
+test('a unit whose KillMode leaves children behind fails, because the unit can look up while dead', t => {
+  const f = fixture(t);
+  f.writeAll();
+  // The runner's installer base unit carries exactly this, and it is how its listener outlived the
+  // unit on 6 Dec: the unit went on answering `active` while every new listener hit a session
+  // conflict, so the runner took no jobs for 14.5 hours and nothing said so.
+  f.write('card-machine-run-view.service', GOOD_SERVICE.replace('KillMode=control-group', 'KillMode=process'));
+  const findings = checkUnits(f.root);
+  assert.equal(findings.length, 1);
+  assert.ok(findings[0]!.message.includes('KillMode is process'), findings[0]!.message);
+
+  f.write('card-machine-run-view.service', GOOD_SERVICE.replace('KillMode=control-group\n', ''));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('KillMode is missing')));
+
+  // mixed takes the cgroup on stop and leaves only the main process on a reload, which is enough.
+  f.write('card-machine-run-view.service', GOOD_SERVICE.replace('KillMode=control-group', 'KillMode=mixed'));
+  assert.deepEqual(checkUnits(f.root), []);
 });
 
 test('a service with no ExecStart fails, and a drop-in is not asked for one', t => {

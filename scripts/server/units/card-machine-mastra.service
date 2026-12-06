@@ -31,6 +31,9 @@ ExecStart=/usr/local/bin/node machine/mastra-server.ts
 Restart=always
 RestartSec=5
 MemoryMax=2G
+# See the runner's override.conf: a unit has to take its children with it, and the default only
+# when the unit says nothing is not something a person can read or a check can hold.
+KillMode=control-group
 TimeoutStopSec=30
 
 [Install]

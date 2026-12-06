@@ -21,6 +21,17 @@ export const UNIT_MESSAGE =
 export const START_LIMIT_MESSAGE =
   'a server unit has to stop a crash loop instead of cycling for ever: StartLimitIntervalSec=60 and StartLimitBurst=5, never StartLimitIntervalSec=0';
 
+// A unit that signals only its main process leaves its children running after a stop or a forced
+// kill. On 6 Dec the GitHub runner's installer base unit carried KillMode=process, so the listener
+// that holds the runner's GitHub session outlived the unit; the unit still answered `active` while
+// every new listener died with "A session for this runner already exists", and the runner took no
+// jobs for 14.5 hours. The whole cgroup has to be signalled, or nothing guarantees a child dies
+// with the unit that owns it.
+export const KILL_MODE_MESSAGE =
+  'a server unit has to take its children with it: KillMode=control-group (or mixed), never KillMode=process';
+
+export const KILL_MODES_THAT_TAKE_CHILDREN = ['control-group', 'mixed'];
+
 export const REQUIRED_UNITS = [
   'card-machine-run-view.service',
   'card-machine-mastra.service',
@@ -115,6 +126,12 @@ function checkOne(root: string, path: string): Finding[] {
   const memoryMax = valueOf(entries, 'Service', 'MemoryMax');
   if (!memoryMax) add(`[Service] MemoryMax is missing; ${UNIT_MESSAGE}`);
   else if (memoryMax === 'infinity') add(`[Service] MemoryMax is infinity, which caps nothing; ${UNIT_MESSAGE}`);
+
+  const killMode = valueOf(entries, 'Service', 'KillMode');
+  if (!killMode) add(`[Service] KillMode is missing; ${KILL_MODE_MESSAGE}`);
+  else if (!KILL_MODES_THAT_TAKE_CHILDREN.includes(killMode)) {
+    add(`[Service] KillMode is ${killMode}, which signals only the main process, so a child outlives the unit; ${KILL_MODE_MESSAGE}`);
+  }
 
   for (const entry of entries) {
     if (entry.section !== 'Service' || entry.key !== 'LoadCredentialEncrypted') continue;
