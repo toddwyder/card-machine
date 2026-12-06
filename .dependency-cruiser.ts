@@ -57,6 +57,9 @@ const SERVER_SERVICES = [
   '^machine/agent-host\\.ts$',
   '^machine/mastra-server\\.ts$',
   '^machine/unit-runner\\.ts$',
+  // Named by path from the failure recorder unit's ExecStart, the way the units name the proxy,
+  // so it is a start of a live path rather than a module something imports.
+  '^scripts/server/units/card-service-failed\\.ts$',
 ];
 
 const WORK_THAT_RUNS_ON_A_CHECKOUT = [

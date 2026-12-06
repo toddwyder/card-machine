@@ -32,8 +32,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh record.sh %i
-MemoryMax=64M
+ExecStart=/usr/local/bin/node /usr/local/lib/card-service-failed.ts %i
+MemoryMax=128M
 `;
 
 function fixture(t: { after: (fn: () => void) => void }) {
@@ -184,7 +184,7 @@ test('a failure recorder that restarts itself, or runs unbounded, fails', t => {
   f.write(RECORDER_UNIT, GOOD_RECORDER.replace('Type=oneshot', 'Type=simple'));
   assert.ok(checkUnits(f.root).some(finding => finding.message.includes('Type is simple')));
 
-  f.write(RECORDER_UNIT, GOOD_RECORDER.replace('MemoryMax=64M\n', ''));
+  f.write(RECORDER_UNIT, GOOD_RECORDER.replace('MemoryMax=128M\n', ''));
   assert.ok(checkUnits(f.root).some(finding => finding.message.includes('MemoryMax is missing, so a broken recorder is unbounded')));
 
   f.write(RECORDER_UNIT, GOOD_RECORDER.replace('Type=oneshot', 'Type=oneshot\nRestart=always'));

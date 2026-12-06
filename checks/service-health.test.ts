@@ -14,7 +14,6 @@ import {
 } from './service-health.ts';
 
 const NOW = '2026-12-06T01:00:00Z';
-const HOUR_AGO = '2026-12-06T00:00:00Z';
 const DAY_AGO = '2026-12-05T01:00:00Z';
 
 function snapshot(overrides: Partial<HealthSnapshot> = {}): HealthSnapshot {
@@ -47,7 +46,7 @@ test('a unit that is cycling is named by the record its OnFailure handler wrote'
   const findings = serviceHealthFindings(snapshot({ failures: failures(FAILURE_BURST) }));
   assert.equal(findings.length, 1);
   assert.equal(findings[0]!.path, 'card-machine-mastra.service');
-  assert.match(findings[0]!.message, /wrote it down 3 times in the last 60 minutes/);
+  assert.ok(findings[0]!.message.includes('wrote it down 3 times in the last 60 minutes'), findings[0]!.message);
 });
 
 test('failures older than the window are history, not a loop', () => {
@@ -64,8 +63,8 @@ test('a unit that is not running is named even when nothing was recorded', () =>
     }),
   );
   assert.equal(findings.length, 1);
-  assert.match(findings[0]!.message, /activating\/auto-restart/);
-  assert.match(findings[0]!.message, /last result exit-code/);
+  assert.ok(findings[0]!.message.includes('activating/auto-restart'), findings[0]!.message);
+  assert.ok(findings[0]!.message.includes('last result exit-code'), findings[0]!.message);
 });
 
 test('a failure recorded for some other unit does not fail this one', () => {
@@ -76,7 +75,7 @@ test('a failure recorded for some other unit does not fail this one', () => {
 test('reading no unit at all is a finding, never a silent pass', () => {
   const findings = serviceHealthFindings(snapshot({ units: [] }));
   assert.equal(findings.length, 1);
-  assert.match(findings[0]!.message, /no unit was read at all/);
+  assert.ok(findings[0]!.message.includes('no unit was read at all'), findings[0]!.message);
 });
 
 test('the recorder line is read by its shape, and a line that is not one is skipped', () => {

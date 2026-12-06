@@ -4,10 +4,12 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh /usr/local/lib/card-service-failed.sh %i
+ExecStart=/usr/local/bin/node /usr/local/lib/card-service-failed.ts %i
 StandardOutput=journal
 StandardError=journal
-MemoryMax=64M
+# Node peaks at about 70 MB resident just to start and call systemctl, so 64M left no room for
+# the line that makes the failure visible. 128M does.
+MemoryMax=128M
 
 # A recorder is not a service: it runs once, writes the line and exits. The unit it
 # reports on keeps restarting itself, so `checks/units.ts` holds this one to the

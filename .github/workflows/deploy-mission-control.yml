@@ -84,7 +84,7 @@ jobs:
           sudo install -m 0644 scripts/server/units/card-machine-mastra.service /etc/systemd/system/card-machine-mastra.service
           # The recorder a unit's OnFailure= names: systemd silently does nothing when that unit is
           # missing, which would leave a crash loop as invisible as it was on 5 Dec.
-          sudo install -m 0755 scripts/server/units/card-service-failed.sh /usr/local/lib/card-service-failed.sh
+          sudo install -m 0755 scripts/server/units/card-service-failed.ts /usr/local/lib/card-service-failed.ts
           sudo install -m 0644 scripts/server/units/card-service-failed@.service /etc/systemd/system/card-service-failed@.service
           sudo systemctl daemon-reload
           sudo systemctl enable card-machine-mastra.service
