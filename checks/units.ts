@@ -1,7 +1,11 @@
-// The server keeps its own services alive. A killed runner, mission control or mastra
-// server has to come back without a person: systemd restarts it, never gives up, and
-// caps its memory so one runaway process cannot take the box. The units are checked in
-// so CI can hold them to that, and the installer on the box copies these files.
+// The server keeps its own services alive, and stops a broken one. A killed runner, mission
+// control or mastra server has to come back without a person, so systemd restarts it and caps
+// its memory so one runaway process cannot take the box. A service that fails on every start is
+// a different thing: restarted every five seconds for ever, it never reaches `failed` and looks
+// up the whole time. On 5 Dec the proxy could not bind its port for 25 hours and restarted
+// 10,450 times. So the units carry systemd's own start limit as well: a few starts inside a
+// minute come back, a crash loop is stopped and left in `failed` where anyone can see it. The
+// units are checked in so CI can hold them to that, and the installer on the box copies them.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,13 +13,22 @@ import { fileURLToPath } from 'node:url';
 export const UNITS_DIRECTORY = 'scripts/server/units';
 
 export const UNIT_MESSAGE =
-  'a server unit has to come back by itself: Restart=always, RestartSec=5, StartLimitIntervalSec=0 and a MemoryMax';
+  'a server unit has to come back by itself: Restart=always, RestartSec=5 and a MemoryMax';
+
+// A crash loop is stopped by systemd's own start limit rather than by a check that watches it.
+// The window has to be longer than a few restarts apart, or the limit can never be reached:
+// with RestartSec=5, systemd's default 10 s window holds at most three starts.
+export const START_LIMIT_MESSAGE =
+  'a server unit has to stop a crash loop instead of cycling for ever: StartLimitIntervalSec=60 and StartLimitBurst=5, never StartLimitIntervalSec=0';
 
 export const REQUIRED_UNITS = [
   'card-machine-run-view.service',
   'card-machine-mastra.service',
   'actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf',
 ];
+
+export const START_LIMIT_INTERVAL_SEC = '60';
+export const START_LIMIT_BURST = '5';
 
 export interface UnitEntry {
   section: string;
@@ -78,8 +91,20 @@ function checkOne(root: string, path: string): Finding[] {
   const add = (message: string) => findings.push({ path: name, message });
   const dropIn = name.includes('.service.d/');
 
+  // `StartLimitIntervalSec=0` turns the limit off, which is how a unit that can never start
+  // cycles for ever and still answers `systemctl is-active`. The pair only trips when the
+  // window is longer than a few restarts apart, so both halves are checked by value.
   const limit = valueOf(entries, 'Unit', 'StartLimitIntervalSec');
-  if (limit !== '0') add(`[Unit] StartLimitIntervalSec is ${limit ?? 'missing'}; ${UNIT_MESSAGE}`);
+  if (limit === '0') {
+    add(`[Unit] StartLimitIntervalSec is 0, which turns systemd's start limit off, so a crash loop never reaches failed; ${START_LIMIT_MESSAGE}`);
+  } else if (limit !== START_LIMIT_INTERVAL_SEC) {
+    add(`[Unit] StartLimitIntervalSec is ${limit ?? 'missing'}; ${START_LIMIT_MESSAGE}`);
+  }
+
+  const burst = valueOf(entries, 'Unit', 'StartLimitBurst');
+  if (burst !== START_LIMIT_BURST) {
+    add(`[Unit] StartLimitBurst is ${burst ?? 'missing'}; ${START_LIMIT_MESSAGE}`);
+  }
 
   const restart = valueOf(entries, 'Service', 'Restart');
   if (restart !== 'always') add(`[Service] Restart is ${restart ?? 'missing'}; ${UNIT_MESSAGE}`);
@@ -137,7 +162,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  console.log('Every server unit restarts itself, never gives up and carries a memory cap.');
+  console.log('Every server unit restarts itself, stops a crash loop instead of cycling, and carries a memory cap.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
