@@ -169,18 +169,10 @@ export function admitModelsText(text = ''): Admission {
     }
   }
 
-  for (const root of ROOT_ROLES) {
-    const rootModel = resolveRoleModel(roles, root);
-    if (!rootModel) continue;
-    for (const builder of BUILDER_ROLES) {
-      const builderModel = resolveRoleModel(roles, builder);
-      if (!builderModel) continue;
-      if (rootModel === builderModel) {
-        refusals.push(`"${root}" and "${builder}" name the same model; the root and a builder have to differ.`);
-      }
-    }
-  }
-
+  // The root line is deliberately not compared to a builder line. Todd's 4 Dec 22:53
+  // decision runs Root on the same DeepSeek line as the builders until the machine works,
+  // so refusing that pairing would refuse the file the box actually runs on. Verifiers
+  // still have to differ from builders: that separation is the one the verdict depends on.
   for (const verifier of VERIFIER_ROLES) {
     const verifierModel = resolveRoleModel(roles, verifier);
     if (!verifierModel) continue;

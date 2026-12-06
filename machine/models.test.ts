@@ -141,11 +141,14 @@ test('admission refuses a builder line equal to the verifier line', () => {
   assert.ok(result.refusals.some((r) => r.includes('"bug-fix"') && r.includes('"swarm workers"')));
 });
 
-test('admission refuses the root line equal to a builder line', () => {
+test('admission accepts the root line equal to a builder line', () => {
+  // Todd's 4 Dec 22:53 decision: Root runs on the builders' DeepSeek line until the machine
+  // works. The file the box runs on is exactly this shape, so refusing it would refuse the
+  // box. The verifier separation below is the one that still has to hold.
   const text = SEPARATE_ROLES.replace('judgment and prose: openai/m-root', 'judgment and prose: commandcode/m-build');
   const result = admitModelsText(text);
-  assert.equal(result.accepted, false);
-  assert.ok(result.refusals.some((r) => r.includes('"judgment and prose"') && r.includes('"feature"')));
+  assert.deepEqual(result.refusals, []);
+  assert.equal(result.accepted, true);
 });
 
 test('admission refuses Gemini on every seat that runs inside Mastra', () => {
