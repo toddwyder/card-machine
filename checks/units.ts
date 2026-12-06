@@ -17,6 +17,19 @@ export const REQUIRED_UNITS = [
   'actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf',
 ];
 
+// A unit that fails on every start is restarted by systemd every five seconds and stays
+// invisible: `Restart=always` with `StartLimitIntervalSec=0` means it never reaches
+// `failed`. Each long-lived unit names this recorder in `OnFailure=`, and the recorder
+// writes the failure where a person reads it.
+export const FAILURE_UNIT = 'card-service-failed@';
+
+export const FAILURE_MESSAGE =
+  'a long-lived unit names OnFailure=card-service-failed@%N.service, so a crash loop is written down instead of hidden by its restarts';
+
+// The recorder is not a service. It runs once, writes a line and exits, so the four
+// restart rules would be wrong for it; it is held to one-shot rules of its own.
+export const RECORDER_UNIT = 'card-service-failed@.service';
+
 export interface UnitEntry {
   section: string;
   key: string;
@@ -77,6 +90,12 @@ function checkOne(root: string, path: string): Finding[] {
   const findings: Finding[] = [];
   const add = (message: string) => findings.push({ path: name, message });
   const dropIn = name.includes('.service.d/');
+  const recorder = name.endsWith(RECORDER_UNIT);
+
+  if (recorder) {
+    checkRecorder(entries, add);
+    return findings;
+  }
 
   const limit = valueOf(entries, 'Unit', 'StartLimitIntervalSec');
   if (limit !== '0') add(`[Unit] StartLimitIntervalSec is ${limit ?? 'missing'}; ${UNIT_MESSAGE}`);
@@ -90,6 +109,16 @@ function checkOne(root: string, path: string): Finding[] {
   const memoryMax = valueOf(entries, 'Service', 'MemoryMax');
   if (!memoryMax) add(`[Service] MemoryMax is missing; ${UNIT_MESSAGE}`);
   else if (memoryMax === 'infinity') add(`[Service] MemoryMax is infinity, which caps nothing; ${UNIT_MESSAGE}`);
+
+  // Self-healing is only half the rule. Silence is the other half: a unit that fails on
+  // every start comes back every five seconds and never reaches `failed`, so nothing on
+  // the box would ever say so. `OnFailure=` is the one systemd event that survives that,
+  // and it fires in the same manager as the unit, so both managers install the recorder
+  // template and every watched unit names it.
+  const onFailure = valueOf(entries, 'Unit', 'OnFailure');
+  if (onFailure !== `${FAILURE_UNIT}%N.service`) {
+    add(`[Unit] OnFailure is ${onFailure ?? 'missing'}; ${FAILURE_MESSAGE}`);
+  }
 
   for (const entry of entries) {
     if (entry.section !== 'Service' || entry.key !== 'LoadCredentialEncrypted') continue;
@@ -113,12 +142,28 @@ function checkOne(root: string, path: string): Finding[] {
   return findings;
 }
 
+// A recorder runs once and exits. It must not be able to loop on its own, and it must
+// still cap itself, so a broken recorder cannot become the next unnoticed crash loop.
+function checkRecorder(entries: UnitEntry[], add: (message: string) => void): void {
+  const type = valueOf(entries, 'Service', 'Type');
+  if (type !== 'oneshot') add(`[Service] Type is ${type ?? 'missing'}; a failure recorder runs once and exits, so it is Type=oneshot`);
+  const restarts = valueOf(entries, 'Service', 'Restart');
+  if (restarts && restarts !== 'no') add(`[Service] Restart is ${restarts}; a failure recorder runs once and exits, so it does not restart`);
+  const execStart = valueOf(entries, 'Service', 'ExecStart');
+  if (!execStart) add('[Service] ExecStart is missing, so the recorder records nothing');
+  const memoryMax = valueOf(entries, 'Service', 'MemoryMax');
+  if (!memoryMax) add('[Service] MemoryMax is missing, so a broken recorder is unbounded');
+}
+
 export function checkUnits(root = process.cwd()): Finding[] {
   const directory = join(root, UNITS_DIRECTORY);
   const findings: Finding[] = [];
-  for (const required of REQUIRED_UNITS) {
+  for (const required of [...REQUIRED_UNITS, RECORDER_UNIT]) {
     if (!existsSync(join(root, UNITS_DIRECTORY, required))) {
-      findings.push({ path: `${UNITS_DIRECTORY}/${required}`, message: `the server unit is missing; ${UNIT_MESSAGE}` });
+      findings.push({
+        path: `${UNITS_DIRECTORY}/${required}`,
+        message: required === RECORDER_UNIT ? 'the failure recorder is missing, so a crash loop is silent again' : `the server unit is missing; ${UNIT_MESSAGE}`,
+      });
     }
   }
   if (!existsSync(directory) || !statSync(directory).isDirectory()) return findings;
@@ -137,7 +182,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  console.log('Every server unit restarts itself, never gives up and carries a memory cap.');
+  console.log('Every server unit restarts itself, never gives up, carries a memory cap, and writes down a failure.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

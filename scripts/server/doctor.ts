@@ -10,11 +10,15 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkHostSkills } from '../../checks/host-skills.ts';
+import { readServiceHealth } from '../../checks/service-health.ts';
 
 const LOGIN_CHECK = fileURLToPath(new URL('../../checks/no-human-login.ts', import.meta.url));
 
 const skillFindings = checkHostSkills();
 for (const finding of skillFindings) console.error(`${finding.path}: ${finding.message}`);
+
+const health = readServiceHealth();
+for (const finding of health.findings) console.error(`${finding.path}: ${finding.message}`);
 
 const login = spawnSync(process.execPath, [LOGIN_CHECK], { stdio: 'inherit' });
 
@@ -25,9 +29,12 @@ if (login.status !== 0 && login.status !== 1) {
   console.error(`Server Doctor: the login check did not finish (status ${String(login.status)}).`);
 }
 
-if (skillFindings.length === 0 && loginPassed && login.status === 0) {
-  console.log('Server Doctor: no duplicate skills, and no server user holds a GitHub login.');
+const clean = skillFindings.length === 0 && health.findings.length === 0 && loginPassed && login.status === 0;
+if (clean) {
+  console.log('Server Doctor: no duplicate skills, every long-lived service is up and not cycling, and no server user holds a GitHub login.');
 } else {
-  console.error(`Server Doctor: ${String(skillFindings.length)} skill findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`);
+  console.error(
+    `Server Doctor: ${String(skillFindings.length)} skill findings, ${String(health.findings.length)} service findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`,
+  );
   process.exitCode = 1;
 }

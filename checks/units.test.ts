@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { REQUIRED_UNITS, UNITS_DIRECTORY, checkUnits, parseUnitText, valueOf } from './units.ts';
+import { RECORDER_UNIT, REQUIRED_UNITS, UNITS_DIRECTORY, checkUnits, parseUnitText, valueOf } from './units.ts';
 
 const repoRoot = join(import.meta.dirname, '..');
 const cli = join(import.meta.dirname, 'units.ts');
@@ -13,6 +13,7 @@ const cli = join(import.meta.dirname, 'units.ts');
 const GOOD_SERVICE = `[Unit]
 Description=test service
 StartLimitIntervalSec=0
+OnFailure=card-service-failed@%N.service
 
 [Service]
 Type=simple
@@ -25,6 +26,16 @@ MemoryMax=1G
 WantedBy=default.target
 `;
 
+const GOOD_RECORDER = `[Unit]
+Description=record a failure
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh record.sh %i
+MemoryMax=64M
+`;
+
 function fixture(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'units-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -33,6 +44,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
     writeFileSync(join(root, UNITS_DIRECTORY, file), content);
   };
   const writeAll = () => {
+    write(RECORDER_UNIT, GOOD_RECORDER);
     write('card-machine-run-view.service', GOOD_SERVICE);
     write('card-machine-mastra.service', GOOD_SERVICE);
     write(
@@ -142,6 +154,41 @@ test('a credential named without its .cred suffix fails, because systemd would l
     ),
   );
   assert.deepEqual(checkUnits(f.root), []);
+});
+
+test('a unit that keeps its failures to itself fails, because its restarts hide them', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('OnFailure=card-service-failed@%N.service\n', ''));
+  const findings = checkUnits(f.root);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0]!.path, `${UNITS_DIRECTORY}/card-machine-mastra.service`);
+  assert.ok(findings[0]!.message.includes('OnFailure is missing'), findings[0]!.message);
+
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('OnFailure=card-service-failed@%N.service', 'OnFailure=notify@%n.service'));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('OnFailure is notify@%n.service')));
+});
+
+test('a missing failure recorder fails, because nothing would write a crash loop down', t => {
+  const f = fixture(t);
+  f.writeAll();
+  rmSync(join(f.root, UNITS_DIRECTORY, RECORDER_UNIT));
+  const findings = checkUnits(f.root);
+  assert.equal(findings.length, 1, JSON.stringify(findings));
+  assert.ok(findings[0]!.message.includes('the failure recorder is missing'), findings[0]!.message);
+});
+
+test('a failure recorder that restarts itself, or runs unbounded, fails', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.write(RECORDER_UNIT, GOOD_RECORDER.replace('Type=oneshot', 'Type=simple'));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('Type is simple')));
+
+  f.write(RECORDER_UNIT, GOOD_RECORDER.replace('MemoryMax=64M\n', ''));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('MemoryMax is missing, so a broken recorder is unbounded')));
+
+  f.write(RECORDER_UNIT, GOOD_RECORDER.replace('Type=oneshot', 'Type=oneshot\nRestart=always'));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('Restart is always')));
 });
 
 test('the checked-in units give every credential a file systemd will find', () => {

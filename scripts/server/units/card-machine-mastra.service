@@ -2,6 +2,7 @@
 Description=card-machine mastra server
 After=network-online.target
 StartLimitIntervalSec=0
+OnFailure=card-service-failed@%N.service
 
 [Service]
 Type=simple

@@ -1,6 +1,7 @@
 [Unit]
 Description=Julia Run view (mission control) for the current machine run
 StartLimitIntervalSec=0
+OnFailure=card-service-failed@%N.service
 
 [Service]
 Type=simple

@@ -1,0 +1,17 @@
+[Unit]
+Description=Record that %i failed, so a crash loop cannot stay invisible
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/card-service-failed.sh %i
+StandardOutput=journal
+StandardError=journal
+MemoryMax=64M
+
+# A recorder is not a service: it runs once, writes the line and exits. The unit it
+# reports on keeps restarting itself, so `checks/units.ts` holds this one to the
+# one-shot shape (Type=oneshot) instead of the four restart rules.
+#
+# It deliberately carries no [Install]: nothing starts it at boot, and it is not
+# WantedBy anything. Only OnFailure= calls it.

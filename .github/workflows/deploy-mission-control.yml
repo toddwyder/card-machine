@@ -62,6 +62,10 @@ jobs:
         run: |
           set -euo pipefail
           install -m 0644 /home/ubuntu/card-machine/scripts/server/units/card-machine-run-view.service "$HOME/.config/systemd/user/card-machine-run-view.service"
+          # Mission control's OnFailure= names the recorder, and OnFailure= only starts a unit in
+          # the same manager, so the user manager needs its own copy of the template. Without it
+          # systemd silently does nothing and a crash loop there stays invisible.
+          install -m 0644 /home/ubuntu/card-machine/scripts/server/units/card-service-failed@.service "$HOME/.config/systemd/user/card-service-failed@.service"
           systemctl --user daemon-reload
 
       - name: Restart mission control
@@ -78,10 +82,46 @@ jobs:
             exit 0
           fi
           sudo install -m 0644 scripts/server/units/card-machine-mastra.service /etc/systemd/system/card-machine-mastra.service
+          # The recorder a unit's OnFailure= names: systemd silently does nothing when that unit is
+          # missing, which would leave a crash loop as invisible as it was on 5 Dec.
+          sudo install -m 0755 scripts/server/units/card-service-failed.sh /usr/local/lib/card-service-failed.sh
+          sudo install -m 0644 scripts/server/units/card-service-failed@.service /etc/systemd/system/card-service-failed@.service
           sudo systemctl daemon-reload
           sudo systemctl enable card-machine-mastra.service
           sudo systemctl restart card-machine-mastra.service
-          sudo systemctl is-active --quiet card-machine-mastra.service
+          # A simple unit is 'active' the moment systemd forks it, before it has bound its port;
+          # when the bind fails half a second later the unit is still 'active' to anyone who asks
+          # straight away. That check passed on 5 Dec while this unit had never once started.
+          # So ask the port, then ask whether the unit is the process behind it, twice, a few
+          # seconds apart: a unit that is cycling can be sampled during the half second it is up.
+          curl -sS --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null \
+            -w 'proxy answered %{http_code}\n' http://127.0.0.1:4477/v1/models
+          # Each field on its own: `systemctl show` prints them in its own order, so one string
+          # comparison over several fields cannot say which one was wrong.
+          for attempt in 1 2 3; do
+            sleep 2
+            active="$(sudo systemctl show card-machine-mastra.service -p ActiveState --value)"
+            sub="$(sudo systemctl show card-machine-mastra.service -p SubState --value)"
+            main_pid="$(sudo systemctl show card-machine-mastra.service -p MainPID --value)"
+            restarts="$(sudo systemctl show card-machine-mastra.service -p NRestarts --value)"
+            echo "sample $attempt: ActiveState=$active SubState=$sub MainPID=$main_pid NRestarts=$restarts"
+            if [ "$active" != 'active' ] || [ "$sub" != 'running' ]; then
+              sudo journalctl -u card-machine-mastra.service -n 30 --no-pager
+              echo "The proxy unit is $active/$sub, not active/running"
+              exit 1
+            fi
+            if [ "$main_pid" = '0' ]; then
+              sudo journalctl -u card-machine-mastra.service -n 30 --no-pager
+              echo 'The proxy unit is running no process, so nothing is answering for it'
+              exit 1
+            fi
+            status="$active/$sub/$main_pid/$restarts"
+            if [ -n "${first_status:-}" ] && [ "$status" != "$first_status" ]; then
+              echo 'The proxy unit changed while it was being checked, so it is cycling'
+              exit 1
+            fi
+            first_status="$status"
+          done
 
       - name: Verify the served build and record its commit
         env:

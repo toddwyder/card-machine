@@ -15,6 +15,9 @@ const SYSTEMD = '/etc/systemd/system';
 const RUNNER_UNIT = 'actions.runner.toddwyder-card-machine.card-machine-vps.service';
 const MASTRA_UNIT = 'card-machine-mastra.service';
 const RUN_VIEW_UNIT = 'card-machine-run-view.service';
+const RECORDER_UNIT = 'card-service-failed@.service';
+const RECORDER_SCRIPT = 'card-service-failed.sh';
+const RECORDER_SCRIPT_PATH = '/usr/local/lib/card-service-failed.sh';
 const USER_UNIT_DIRECTORY = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd/user');
 
 const say = (line: string): void => {
@@ -44,10 +47,23 @@ const installRunnerOverride = (): void => {
 
 const installRunView = (): void => {
   run('install', ['-D', '-m', '0644', join(UNITS, RUN_VIEW_UNIT), join(USER_UNIT_DIRECTORY, RUN_VIEW_UNIT)]);
+  // OnFailure= only starts a unit in the unit's own manager, so the user manager needs the
+  // recorder template too; the script it runs is the root-owned copy, which ubuntu can execute
+  // and cannot write.
+  run('install', ['-D', '-m', '0644', join(UNITS, RECORDER_UNIT), join(USER_UNIT_DIRECTORY, RECORDER_UNIT)]);
   run('systemctl', ['--user', 'daemon-reload']);
   run('systemctl', ['--user', 'enable', RUN_VIEW_UNIT]);
   run('systemctl', ['--user', 'restart', RUN_VIEW_UNIT]);
   say(`installed and restarted ${RUN_VIEW_UNIT}`);
+};
+
+// The recorder a crashed unit's OnFailure= names. systemd silently does nothing when that unit is
+// missing, and the script runs as root, so it is installed root-owned outside the checkout rather
+// than executed from a tree ubuntu can write.
+const installRecorder = (): void => {
+  run('sudo', ['install', '-m', '0755', join(UNITS, RECORDER_SCRIPT), RECORDER_SCRIPT_PATH]);
+  run('sudo', ['install', '-m', '0644', join(UNITS, RECORDER_UNIT), join(SYSTEMD, RECORDER_UNIT)]);
+  say(`installed ${RECORDER_UNIT} and ${RECORDER_SCRIPT_PATH}`);
 };
 
 // The unit starts from the installed checkout, so the file it names is looked for there: this
@@ -69,6 +85,7 @@ const installMastra = (): void => {
 };
 
 const main = (): void => {
+  installRecorder();
   installRunnerOverride();
   installRunView();
   installMastra();
