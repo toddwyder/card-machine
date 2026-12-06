@@ -1,7 +1,12 @@
 [Unit]
 Description=card-machine mastra server
 After=network-online.target
-StartLimitIntervalSec=0
+# Restart=always brings back a kill. This limit is the other half: a unit that fails on every
+# start is restarted every RestartSec for ever and never reaches `failed`. Five starts in a
+# minute is a crash loop, not a deploy, so systemd stops it and says "Start request repeated
+# too quickly". One kill is one start, so a single kill still comes back.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple

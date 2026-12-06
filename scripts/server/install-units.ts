@@ -15,6 +15,10 @@ const SYSTEMD = '/etc/systemd/system';
 const RUNNER_UNIT = 'actions.runner.toddwyder-card-machine.card-machine-vps.service';
 const MASTRA_UNIT = 'card-machine-mastra.service';
 const RUN_VIEW_UNIT = 'card-machine-run-view.service';
+// The failure recorder this box used to carry. systemd's own start limit replaced it, so the
+// installer removes it rather than leaving a root-run script nobody needs.
+const SUPERSEDED_RECORDER_UNIT = 'card-service-failed@.service';
+const SUPERSEDED_RECORDER_SCRIPT = '/usr/local/lib/card-service-failed.ts';
 const USER_UNIT_DIRECTORY = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd/user');
 
 const say = (line: string): void => {
@@ -44,10 +48,22 @@ const installRunnerOverride = (): void => {
 
 const installRunView = (): void => {
   run('install', ['-D', '-m', '0644', join(UNITS, RUN_VIEW_UNIT), join(USER_UNIT_DIRECTORY, RUN_VIEW_UNIT)]);
+  const superseded = join(USER_UNIT_DIRECTORY, SUPERSEDED_RECORDER_UNIT);
+  if (existsSync(superseded)) run('rm', ['-f', superseded]);
   run('systemctl', ['--user', 'daemon-reload']);
   run('systemctl', ['--user', 'enable', RUN_VIEW_UNIT]);
   run('systemctl', ['--user', 'restart', RUN_VIEW_UNIT]);
   say(`installed and restarted ${RUN_VIEW_UNIT}`);
+};
+
+// systemd's own start limit replaced the failure recorder, so remove the copy an older install
+// left on this box. A root-owned script left lying around is a thing that can be started again
+// by accident; the units no longer name it.
+const removeSupersededRecorder = (): void => {
+  const unit = join(SYSTEMD, SUPERSEDED_RECORDER_UNIT);
+  if (existsSync(unit)) run('sudo', ['rm', '-f', unit]);
+  if (existsSync(SUPERSEDED_RECORDER_SCRIPT)) run('sudo', ['rm', '-f', SUPERSEDED_RECORDER_SCRIPT]);
+  say('removed the superseded failure recorder, which the start limit replaced');
 };
 
 // The unit starts from the installed checkout, so the file it names is looked for there: this
@@ -69,6 +85,7 @@ const installMastra = (): void => {
 };
 
 const main = (): void => {
+  removeSupersededRecorder();
   installRunnerOverride();
   installRunView();
   installMastra();

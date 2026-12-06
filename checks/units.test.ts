@@ -12,7 +12,8 @@ const cli = join(import.meta.dirname, 'units.ts');
 
 const GOOD_SERVICE = `[Unit]
 Description=test service
-StartLimitIntervalSec=0
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -59,7 +60,7 @@ Environment=B=2
   assert.equal(entries.filter(entry => entry.key === 'Environment').length, 2);
 });
 
-test('every checked-in server unit restarts itself and caps its memory', () => {
+test('every checked-in server unit restarts itself, stops a loop, and caps its memory', () => {
   assert.deepEqual(checkUnits(repoRoot), []);
 });
 
@@ -68,14 +69,32 @@ test('the three server units this machine runs are checked in', () => {
   assert.deepEqual(checkUnits(repoRoot).filter(finding => finding.message.includes('is missing')), []);
 });
 
-test('a unit that gives up after repeated failures fails', t => {
+// The 5 Dec blind spot itself: with the limit off, a unit that can never start is restarted for
+// ever and never reaches `failed`, so nothing on the box ever says so.
+test('a unit that turns the start limit off fails, because a crash loop is then invisible', t => {
   const f = fixture(t);
   f.writeAll();
-  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitIntervalSec=0', 'StartLimitIntervalSec=30'));
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitIntervalSec=60', 'StartLimitIntervalSec=0'));
   const findings = checkUnits(f.root);
   assert.equal(findings.length, 1);
   assert.equal(findings[0]!.path, `${UNITS_DIRECTORY}/card-machine-mastra.service`);
-  assert.ok(findings[0]!.message.includes('StartLimitIntervalSec'), findings[0]!.message);
+  assert.ok(findings[0]!.message.includes('turns systemd'), findings[0]!.message);
+});
+
+test('a start limit too short, or a burst that cannot be reached, fails', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitIntervalSec=60\n', ''));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('StartLimitIntervalSec is missing')));
+
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitIntervalSec=60', 'StartLimitIntervalSec=30'));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('StartLimitIntervalSec is 30')));
+
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitBurst=5\n', ''));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('StartLimitBurst is missing')));
+
+  f.write('card-machine-mastra.service', GOOD_SERVICE.replace('StartLimitBurst=5', 'StartLimitBurst=2'));
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('StartLimitBurst is 2')));
 });
 
 test('a unit that does not restart, or waits ten seconds, fails', t => {

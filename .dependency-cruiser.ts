@@ -39,6 +39,7 @@ const CI = [
   '^checks/no-sweeps\\.ts$',
   '^checks/lockfiles\\.ts$',
   '^checks/units\\.ts$',
+  '^checks/service-health\\.ts$',
   '^checks/no-secrets\\.ts$',
   '^scripts/test-owners\\.ts$',
   '^scripts/check-language-rule\\.ts$',
