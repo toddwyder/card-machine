@@ -33,7 +33,7 @@ jobs:
           git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
           previous=$(git rev-parse HEAD)
-          git checkout --detach "$GITHUB_SHA"
+          node scripts/server/deploy-checkout.ts --sha "$GITHUB_SHA"
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
 

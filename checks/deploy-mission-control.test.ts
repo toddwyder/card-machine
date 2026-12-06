@@ -82,7 +82,9 @@ test('a moved checkout cannot be recorded under the triggering commit', t => {
 
 test('the self-hosted deploy runs only on main and selects the triggering SHA', () => {
   assert.ok(workflow.includes("if: github.ref == 'refs/heads/main'"), 'the deploy runs on main');
-  assert.ok(workflow.includes('git checkout --detach "$GITHUB_SHA"'), 'the deploy checks out the triggering commit');
+  // The move is a tested module rather than two lines of shell: it has to save a dirty checkout's
+  // work instead of failing, and `scripts/server/deploy-checkout.test.ts` proves that on a fixture.
+  assert.ok(workflow.includes('node scripts/server/deploy-checkout.ts --sha "$GITHUB_SHA"'), 'the deploy moves the checkout to the triggering commit');
   assert.ok(workflow.includes('git -c credential.helper= -c http.extraHeader= fetch'), 'the deploy fetches without credentials');
   assert.ok(!workflow.includes('pull_request'), 'the deploy never runs for a pull request');
 });

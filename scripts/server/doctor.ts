@@ -10,6 +10,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkHostSkills } from '../../checks/host-skills.ts';
+import { readLeftovers } from '../../checks/leftovers.ts';
 import { readServiceHealth } from '../../checks/service-health.ts';
 
 const LOGIN_CHECK = fileURLToPath(new URL('../../checks/no-human-login.ts', import.meta.url));
@@ -20,6 +21,11 @@ for (const finding of skillFindings) console.error(`${finding.path}: ${finding.m
 const health = readServiceHealth();
 for (const finding of health.findings) console.error(`${finding.path}: ${finding.message}`);
 
+// A hand-run unit or an empty slice is an experiment someone forgot. It is not a checkout problem,
+// so it is read here, and it is the one finding a merge left behind for two hours on 6 Dec.
+const leftovers = readLeftovers();
+for (const finding of leftovers.findings) console.error(`${finding.path}: ${finding.message}`);
+
 const login = spawnSync(process.execPath, [LOGIN_CHECK], { stdio: 'inherit' });
 
 // 0 is clean and 1 is findings; anything else means the check itself did not run, which is not a
@@ -29,12 +35,12 @@ if (login.status !== 0 && login.status !== 1) {
   console.error(`Server Doctor: the login check did not finish (status ${String(login.status)}).`);
 }
 
-const clean = skillFindings.length === 0 && health.findings.length === 0 && loginPassed && login.status === 0;
+const clean = skillFindings.length === 0 && health.findings.length === 0 && leftovers.findings.length === 0 && loginPassed && login.status === 0;
 if (clean) {
-  console.log('Server Doctor: no duplicate skills, every long-lived service is up and carries a start limit that stops a crash loop, and no server user holds a GitHub login.');
+  console.log('Server Doctor: no duplicate skills, every long-lived service is up and carries a start limit that stops a crash loop, neither systemd manager holds a hand-run unit or an empty slice, and no server user holds a GitHub login.');
 } else {
   console.error(
-    `Server Doctor: ${String(skillFindings.length)} skill findings, ${String(health.findings.length)} service findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`,
+    `Server Doctor: ${String(skillFindings.length)} skill findings, ${String(health.findings.length)} service findings, ${String(leftovers.findings.length)} leftover findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`,
   );
   process.exitCode = 1;
 }
