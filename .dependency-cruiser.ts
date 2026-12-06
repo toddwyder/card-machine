@@ -67,6 +67,8 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/server/doctor\\.ts$',
   '^scripts/server/provision-host\\.ts$',
   '^scripts/server/install-units\\.ts$',
+  // The deploy's first step, named by path from .github/workflows/deploy-mission-control.yml.
+  '^scripts/server/deploy-checkout\\.ts$',
   // The route check, run by hand or as the last step of a card run, named rather than imported.
   '^checks/gemini-route\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.
