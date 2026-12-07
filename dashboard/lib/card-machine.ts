@@ -10,6 +10,7 @@ import { request as httpRequest } from 'node:http';
 export const DEFAULT_CARD_RUN_SOCKET = '/run/card-machine/mastra.sock';
 export const START_ROUTE = '/workflows/cardRun/start';
 export const RUN_ROUTE = '/workflow-runs/';
+export const RESUME_SUFFIX = '/resume';
 
 export interface CardMachineReply {
   status: number;
@@ -75,4 +76,20 @@ export function startBody(body: unknown): Record<string, unknown> | string {
     return { [key]: values };
   }
   return 'Start needs a card identifier (JUL-438).';
+}
+
+/** The one answer a run is waiting for, checked for shape only. */
+export function resumeBody(body: unknown): Record<string, unknown> | string {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return 'An answer needs the run and the token from the approval message.';
+  }
+  const asked = body as Record<string, unknown>;
+  const run = typeof asked.run === 'string' ? asked.run.trim() : '';
+  const token = typeof asked.token === 'string' ? asked.token.trim() : '';
+  const decision = typeof asked.decision === 'string' ? asked.decision.trim() : '';
+  if (run === '') return 'An answer needs the run it belongs to.';
+  if (token === '') return 'An answer needs the token from the approval message.';
+  if (decision !== 'approve' && decision !== 'reject') return 'An answer is approve or reject.';
+  const note = typeof asked.note === 'string' ? asked.note.trim() : '';
+  return note === '' ? { run, token, decision } : { run, token, decision, note };
 }

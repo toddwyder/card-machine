@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { LibSQLStore } from '@mastra/libsql';
 import { Mastra } from '@mastra/core/mastra';
 
+import type { ApprovalRequest } from './approval.ts';
 import {
   admissionRefusal,
   cardRunWorkflows,
@@ -172,22 +173,41 @@ interface Harness {
   deps: Partial<CardRunDeps>;
   stopped: string[];
   started: string[];
+  moves: { identifier: string; stateName?: string; stateId?: string }[];
+  comments: { identifier: string; body: string }[];
+  approvals: ApprovalRequest[];
+  reverts: { repo: string; mergeSha: string; mergePullRequest: string }[];
+  firstStatus: string;
 }
 
-function harness(options: { pullRequests?: string[]; settleRoot?: boolean; breakCopy?: boolean } = {}): Harness {
+function harness(options: {
+  pullRequests?: string[];
+  settleRoot?: boolean;
+  breakCopy?: boolean;
+  revertFails?: string;
+} = {}): Harness {
   const root = scratch();
   const stopped: string[] = [];
   const started: string[] = [];
+  const moves: Harness['moves'] = [];
+  const comments: Harness['comments'] = [];
+  const approvals: ApprovalRequest[] = [];
+  const reverts: Harness['reverts'] = [];
   const started_ = options.settleRoot ?? true;
   // The models file is its own fixture: the workflow reads it for the admission digest, so a test
   // that trusted the host's own file would pass here and fail on a runner.
   const modelsFile = join(root, 'pstack-models.md');
   writeFileSync(modelsFile, MODELS);
-  return {
+  const h: Harness = {
     root,
     modelsFile,
     stopped,
     started,
+    moves,
+    comments,
+    approvals,
+    reverts,
+    firstStatus: '',
     deps: {
       now: () => new Date('2026-12-07T20:51:09Z'),
       readModels: () => accept(),
@@ -226,15 +246,38 @@ function harness(options: { pullRequests?: string[]; settleRoot?: boolean; break
       },
       fetchRevision: async () => MERGE,
       rootCommand: () => ['node', 'machine/root-host.ts'],
+      readCard: async () => ({ stateId: 'state-ready', stateName: 'Ready' }),
+      moveCard: async (identifier, target) => {
+        moves.push({ identifier, ...target });
+        return { stateId: target.stateId ?? 'state-moved', stateName: target.stateName ?? 'Ready' };
+      },
+      commentCard: async (identifier, body) => {
+        comments.push({ identifier, body });
+      },
+      sendApproval: async ({ request }) => {
+        approvals.push(request);
+        return { channel: 'run-log', destinations: ['approval-request.md'] };
+      },
+      revertMerge: async input => {
+        reverts.push(input);
+        if (options.revertFails) throw new Error(options.revertFails);
+        return { pullRequest: 'https://github.com/toddwyder/card-machine/pull/151' };
+      },
+      liveAddressFor: () => 'https://ovh.tail91f394.ts.net/control',
     },
   };
+  return h;
 }
 
 function message(result: { status: string; error?: Error }): string {
   return result.status === 'failed' ? String(result.error?.message ?? '') : '';
 }
 
-async function runOnce(h: Harness, cards = ['JUL-438']) {
+async function runOnce(
+  h: Harness,
+  cards = ['JUL-438'],
+  answer: { decision: string; note?: string } | null = { decision: 'approve' },
+) {
   const workflows = cardRunWorkflows(
     { runsRoot: join(h.root, 'runs'), evidenceRoot: join(h.root, 'evidence'), pstackFile: h.modelsFile, rootPollMs: 1, deployPollMs: 1 },
     h.deps,
@@ -245,7 +288,14 @@ async function runOnce(h: Harness, cards = ['JUL-438']) {
     logger: false,
   });
   const run = await mastra.getWorkflow('cardRun').createRun({ runId: `test-${Math.random().toString(36).slice(2, 10)}` });
-  const result = await run.start({ inputData: { cards } });
+  const started = await run.start({ inputData: { cards } });
+  h.firstStatus = started.status;
+  // The run ends when the request goes out; an answer is what finishes it, so the harness gives
+  // one by default and the tests that care pass null to look at the suspended run itself.
+  const result =
+    answer && started.status === 'suspended'
+      ? await run.resume({ step: 'awaitApproval', resumeData: answer })
+      : started;
   await mastra.shutdown();
   return result;
 }
@@ -254,6 +304,7 @@ describe('the card run', () => {
   it('takes a card from admission to a checked evidence copy, then stops its own units', async () => {
     const h = harness();
     const result = await runOnce(h);
+    assert.equal(h.firstStatus, 'suspended', 'the run ends when the approval request goes out');
     assert.equal(result.status, 'success', JSON.stringify(result).slice(0, 600));
 
     const runDirectory = join(h.root, 'runs', '20261207-2051-jul-438');
@@ -277,6 +328,58 @@ describe('the card run', () => {
     // Units are stopped by the run's own name, and the run directory stays.
     assert.deepEqual(h.stopped, ['card-20261207-2051-jul-438-root']);
     assert.ok(existsSync(runDirectory));
+
+    // The card went to In Progress at takeover, to UAT once the change was live, and Complete on
+    // the answer. The request carried the live address and both one-time links.
+    assert.deepEqual(
+      h.moves.map(move => move.stateName ?? move.stateId),
+      ['In Progress', 'UAT', 'Complete'],
+    );
+    assert.equal(h.approvals.length, 1);
+    assert.equal(h.approvals[0].card, 'JUL-438');
+    assert.equal(h.approvals[0].liveAddress, 'https://ovh.tail91f394.ts.net/control');
+    assert.ok(h.approvals[0].approveUrl.includes('answer=approve'), h.approvals[0].approveUrl);
+    assert.ok(h.approvals[0].rejectUrl.includes('answer=reject'), h.approvals[0].rejectUrl);
+    assert.ok(h.comments.some(comment => comment.body.startsWith('Approved 20261207-2051-jul-438')), h.comments[0]?.body);
+    assert.ok(existsSync(join(runDirectory, 'store', 'approval.json')));
+  });
+
+  it('records the card’s starting state in the admission, before it is moved', async () => {
+    const h = harness();
+    await runOnce(h, ['JUL-438'], null);
+    const admission = JSON.parse(readFileSync(join(h.root, 'runs', '20261207-2051-jul-438', 'admission.json'), 'utf8'));
+    assert.equal(admission.cards[0].startingStateId, 'state-ready');
+    assert.equal(admission.cards[0].startingStateName, 'Ready');
+  });
+
+  it('puts the note on the card, reverts the merge, and returns it on rejection', async () => {
+    const h = harness();
+    const result = await runOnce(h, ['JUL-438'], { decision: 'reject', note: 'The second column is wrong.' });
+    assert.equal(result.status, 'success', JSON.stringify(result).slice(0, 600));
+
+    assert.ok(h.comments.some(comment => comment.body.includes('The second column is wrong.')), h.comments[0]?.body);
+    assert.deepEqual(h.reverts, [
+      { repo: 'card-machine', mergeSha: MERGE, mergePullRequest: '' },
+    ]);
+    assert.ok(h.comments.some(comment => comment.body.includes('https://github.com/toddwyder/card-machine/pull/151')));
+    assert.deepEqual(h.moves.map(move => move.stateName ?? move.stateId), ['In Progress', 'UAT', 'state-ready']);
+  });
+
+  it('stops the run and tells him when the revert cannot be made', async () => {
+    const h = harness({ revertFails: 'Pull request is not mergeable.' });
+    const result = await runOnce(h, ['JUL-438'], { decision: 'reject' });
+    assert.equal(result.status, 'failed');
+    assert.ok(message(result).includes('not mergeable'), message(result));
+    assert.ok(h.comments.some(comment => comment.body.includes('could not be made')), h.comments[0]?.body);
+    assert.deepEqual(h.moves.map(move => move.stateName ?? move.stateId), ['In Progress', 'UAT']);
+  });
+
+  it('refuses an answer that is neither approve nor reject', async () => {
+    const h = harness();
+    const result = await runOnce(h, ['JUL-438'], { decision: 'maybe' });
+    assert.equal(result.status, 'failed');
+    assert.ok(message(result).includes('neither') === false, message(result));
+    assert.ok(message(result).includes('approve'), message(result));
   });
 
   it('refuses a card with two open pull requests before writing anything', async () => {

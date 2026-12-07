@@ -1,6 +1,9 @@
 // One card run, as a stock Mastra workflow. Mission control starts it; nothing else can.
 //
-// The graph is `prepare → startRoot → [root loop] → readMerged → [deploy loop] → cleanup`.
+// The graph is `prepare → startRoot → [root loop] → readMerged → [deploy loop] → cleanup →
+// awaitApproval`. The run ends when the approval request goes out, not when a person answers: the
+// request is delivered, the run suspends, and an answer later finishes it (Approve) or undoes the
+// merge as a revert pull request (Reject).
 // Everything a step touches outside this process — the models file, Linear, systemd, the live
 // deploy — arrives through the `CardRunDeps` seam, so the workflow's tests drive every branch
 // without a box underneath them.
@@ -16,8 +19,21 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 
+import {
+  approvalMessage,
+  approvalTokenHash,
+  approvalUrls,
+  mintApprovalToken,
+  readApprovalChannel,
+  readHandoff,
+  writeApprovalRecord,
+  type ApprovalRequest,
+  type ApprovalSent,
+} from './approval.ts';
+import { commentOnCard, moveCard, readCardNow } from './linear-card.ts';
 import { admitModelsFile, pstackModelsFile, resolveRoleModel, type Admission } from './models.ts';
 import { cardOpenPullRequests } from './pull-request-lookup.ts';
+import { revertMerge } from './revert.ts';
 import {
   listRunUnits,
   probeUnit,
@@ -58,6 +74,9 @@ export interface CardOnRun {
   repo: string;
   /** Open pull requests attached to the card at takeover. One at most. */
   pullRequests: string[];
+  /** The card's state when the run took it over; Reject puts it back here. */
+  startingStateId?: string;
+  startingStateName?: string;
 }
 
 export interface AdmissionBinding {
@@ -89,6 +108,12 @@ export interface CardRunDeps {
   probeUnit: (input: { unit: string; runDirectory: string }) => UnitProbe;
   fetchRevision: () => Promise<string>;
   rootCommand: () => string[];
+  readCard: (identifier: string) => Promise<{ stateId: string; stateName: string }>;
+  moveCard: (identifier: string, target: { stateName?: string; stateId?: string }) => Promise<{ stateId: string; stateName: string }>;
+  commentCard: (identifier: string, body: string) => Promise<void>;
+  sendApproval: (input: { request: ApprovalRequest; runDirectory: string }) => Promise<ApprovalSent>;
+  revertMerge: (input: { repo: string; mergeSha: string; mergePullRequest: string }) => Promise<{ pullRequest: string }>;
+  liveAddressFor: (repo: string) => string;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,6 +281,17 @@ export function repoSlugMap(): Record<string, string> {
   return byTeam;
 }
 
+/** Each repository's live address, from `repos.json`: where Todd goes to see the change. */
+export function repoAddressMap(): Record<string, string> {
+  const file = join(HERE, 'repos.json');
+  const parsed = JSON.parse(readFileSync(file, 'utf8')) as { repos: { slug: string; liveAddress?: string }[] };
+  const bySlug: Record<string, string> = {};
+  for (const repo of parsed.repos) {
+    if (repo.liveAddress) bySlug[repo.slug] = repo.liveAddress;
+  }
+  return bySlug;
+}
+
 /** The Linear key the mastra service carries as a systemd credential. */
 export function readLinearKey(environment = process.env): string | null {
   const directory = environment.CREDENTIALS_DIRECTORY;
@@ -275,6 +311,12 @@ export function readLinearKey(environment = process.env): string | null {
 
 export function defaultDeps(): CardRunDeps {
   const byTeam = repoSlugMap();
+  const bySlug = repoAddressMap();
+  const linearKey = (): string => {
+    const apiKey = readLinearKey();
+    if (!apiKey) throw new Error('The Linear key is missing: no linear-token credential and no LINEAR_API_KEY.');
+    return apiKey;
+  };
   return {
     now: () => new Date(),
     readModels: file => admitModelsFile(file),
@@ -309,6 +351,26 @@ export function defaultDeps(): CardRunDeps {
       return typeof body.revision === 'string' ? body.revision : 'unknown';
     },
     rootCommand: () => [process.execPath, resolve(HERE, 'root-host.ts')],
+    readCard: identifier => readCardNow(identifier, { apiKey: linearKey() }),
+    moveCard: (identifier, target) => moveCard(identifier, target, { apiKey: linearKey() }),
+    commentCard: (identifier, body) => commentOnCard(identifier, body, { apiKey: linearKey() }),
+    sendApproval: async ({ request, runDirectory }) => {
+      const channel = readApprovalChannel();
+      const message = approvalMessage(request);
+      if (channel.name === 'run-log') {
+        const path = join(runDirectory, 'store', 'approval-request.md');
+        mkdirSync(dirname(path), { recursive: true, mode: 0o750 });
+        writeFileSync(path, message, 'utf8');
+        return { channel: 'run-log', destinations: [path] };
+      }
+      const directory = channel.directory as string;
+      mkdirSync(directory, { recursive: true, mode: 0o750 });
+      const path = join(directory, `${request.runId}-approval.md`);
+      writeFileSync(path, message, 'utf8');
+      return { channel: 'file', destinations: [path] };
+    },
+    revertMerge: input => revertMerge(input),
+    liveAddressFor: repo => bySlug[repo] ?? '',
   };
 }
 
@@ -325,6 +387,8 @@ const cardSchema = z.object({
   identifier: z.string(),
   repo: z.string(),
   pullRequests: z.array(z.string()),
+  startingStateId: z.string().optional(),
+  startingStateName: z.string().optional(),
 });
 
 const preparedSchema = z.object({
@@ -367,6 +431,13 @@ const cleanedSchema = mergedSchema.extend({
   manifest: z.array(z.object({ path: z.string(), sha256: z.string() })),
 });
 
+/** The run after a person answered: which answer, and the revert pull request when he rejected. */
+const answeredSchema = cleanedSchema.extend({
+  decision: z.string(),
+  note: z.string(),
+  revertPullRequest: z.string(),
+});
+
 export interface CardRunOutput {
   runId: string;
   evidenceDirectory: string;
@@ -404,7 +475,13 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
       for (const identifier of inputData.cards) {
         const repo = deps.repoFor(identifier);
         const pullRequests = repo ? await deps.findPullRequests(identifier) : [];
-        cards.push({ identifier, repo: repo ?? '', pullRequests });
+        const card: CardOnRun = { identifier, repo: repo ?? '', pullRequests };
+        if (repo) {
+          const state = await deps.readCard(identifier);
+          card.startingStateId = state.stateId;
+          card.startingStateName = state.stateName;
+        }
+        cards.push(card);
       }
 
       const refusal = admissionRefusal(cards, admission);
@@ -429,7 +506,18 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
 
       deps.mkdirp(runDirectory, 0o750);
       for (const name of ['store', 'verdicts', 'agents']) deps.mkdirp(join(runDirectory, name), 0o750);
+
       deps.writeFile(join(runDirectory, MACHINE_MARKER), `${JSON.stringify(machineMarker(runId, [rootUnit], at), null, 2)}\n`);
+      for (const card of cards) {
+        if (card.repo === '') continue;
+        try {
+          await deps.moveCard(card.identifier, { stateName: 'In Progress' });
+        } catch (error) {
+          // No admission was written, so the card is not held: Start can take it again.
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new Error(`The run could not move ${card.identifier} to In Progress: ${reason}`);
+        }
+      }
       deps.writeFile(join(runDirectory, 'admission.json'), `${JSON.stringify(binding, null, 2)}\n`);
       deps.writeFile(join(runDirectory, 'kickoff.md'), `${kickoff(cards, playbook)}\n`);
 
@@ -608,10 +696,102 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
     },
   });
 
+  // -- awaitApproval ---------------------------------------------------------------------------
+  // The run's measurable end: the request goes out, then the run suspends with no time limit.
+  // Approve completes the card; Reject puts the note on the card, opens the revert pull request,
+  // and returns the card to the state it was in when the run took it over.
+  const awaitApproval = createStep({
+    id: 'awaitApproval',
+    description: 'Send the approval request and wait for the answer, then finish or undo the change.',
+    inputSchema: cleanedSchema,
+    outputSchema: answeredSchema,
+    suspendSchema: z.object({
+      approveUrl: z.string(),
+      rejectUrl: z.string(),
+      channel: z.string(),
+    }),
+    resumeSchema: z.object({
+      decision: z.string(),
+      note: z.string().optional(),
+    }),
+    execute: async ({ inputData, resumeData, suspend }) => {
+      const card = inputData.cards[0];
+      if (!card) throw new Error(`Run ${inputData.runId} has no card to ask about.`);
+
+      if (resumeData) {
+        const decision = resumeData.decision;
+        if (decision !== 'approve' && decision !== 'reject') {
+          throw new Error(`An approval answer is "approve" or "reject", not "${decision}".`);
+        }
+        if (decision === 'approve') {
+          await deps.moveCard(card.identifier, { stateName: 'Complete' });
+          await deps.commentCard(
+            card.identifier,
+            `Approved ${inputData.runId}: ${inputData.repo} at ${inputData.mergeSha} is live at ${deps.liveAddressFor(inputData.repo)}.`,
+          );
+          return { ...inputData, decision, note: resumeData.note ?? '', revertPullRequest: '' };
+        }
+
+        const note = resumeData.note?.trim() || 'no note given';
+        await deps.commentCard(card.identifier, `Rejected ${inputData.runId}: ${note}`);
+        let revertPullRequest = '';
+        try {
+          const reverted = await deps.revertMerge({
+            repo: inputData.repo,
+            mergeSha: inputData.mergeSha,
+            mergePullRequest: card.pullRequests[0] ?? '',
+          });
+          revertPullRequest = reverted.pullRequest;
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          await deps.commentCard(card.identifier, `The revert could not be made for ${inputData.mergeSha}: ${reason}`);
+          throw error;
+        }
+        await deps.moveCard(
+          card.identifier,
+          card.startingStateId ? { stateId: card.startingStateId } : { stateName: card.startingStateName ?? 'Ready' },
+        );
+        await deps.commentCard(card.identifier, `The revert is open for review: ${revertPullRequest}`);
+        return { ...inputData, decision, note, revertPullRequest };
+      }
+
+      const liveAddress = deps.liveAddressFor(inputData.repo);
+      if (liveAddress === '') {
+        throw new Error(`The run has no live address for ${inputData.repo}; repos.json names none.`);
+      }
+      const token = mintApprovalToken();
+      const urls = approvalUrls(liveAddress, inputData.runId, token);
+      const request: ApprovalRequest = {
+        runId: inputData.runId,
+        card: card.identifier,
+        repo: inputData.repo,
+        pullRequest: card.pullRequests[0] ?? '',
+        mergeSha: inputData.mergeSha,
+        liveAddress,
+        handoff: readHandoff(inputData.runDirectory),
+        approveUrl: urls.approveUrl,
+        rejectUrl: urls.rejectUrl,
+      };
+      const sent = await deps.sendApproval({ request, runDirectory: inputData.runDirectory });
+      writeApprovalRecord(inputData.runDirectory, {
+        runId: inputData.runId,
+        card: card.identifier,
+        tokenHash: approvalTokenHash(token),
+        sentAt: deps.now().toISOString(),
+        channel: sent.channel,
+        destinations: sent.destinations,
+      });
+      await deps.moveCard(card.identifier, { stateName: 'UAT' });
+
+      await suspend({ approveUrl: urls.approveUrl, rejectUrl: urls.rejectUrl, channel: sent.channel });
+      return { ...inputData, decision: '', note: '', revertPullRequest: '' };
+    },
+  });
+
   const run = createWorkflow({
     id: 'cardRun',
     inputSchema: runInputSchema,
-    outputSchema: cleanedSchema,
+    outputSchema: answeredSchema,
   })
     .then(prepare)
     .then(startRootStep)
@@ -632,6 +812,7 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
     })
     .then(confirmDeploy)
     .then(cleanup)
+    .then(awaitApproval)
     .commit();
 
   return { cardRun: run, rootLoop, deployLoop };

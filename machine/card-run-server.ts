@@ -6,13 +6,15 @@
 // a run, and only mission control can read a run's status back. No port is bound and no token is
 // handed to the dashboard.
 //
-// The socket speaks three requests and nothing else:
-//   POST /workflows/cardRun/start  {cardId} | {cardIds} | {cards} -> {runId, reused}
-//   GET  /workflow-runs/<runId>                                    -> {runId, status, result}
-//   anything else                                                  -> 404
+// The socket speaks four requests and nothing else:
+//   POST /workflows/cardRun/start      {cardId} | {cardIds} | {cards} -> {runId, reused}
+//   POST /workflow-runs/<runId>/resume {token, decision, note?}       -> {runId, answered}
+//   GET  /workflow-runs/<runId>                                       -> {runId, status, result}
+//   anything else                                                     -> 404
 //
 // A second Start for a card that already has a live run returns that run instead of starting a
 // second one: the admission taken at takeover is what the owner's force-with-lease is pinned to.
+// A run waiting for an answer counts as live, so a second Start reaches the same suspended run.
 
 import { chmodSync, chownSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -21,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
 
+import { claimApproval } from './approval.ts';
 import {
   CARD_EVIDENCE_ROOT,
   CARD_RUNS_ROOT,
@@ -37,7 +40,10 @@ export const DEFAULT_CARD_RUN_SOCKET = '/run/card-machine/mastra.sock';
 export const VIEW_GROUP = 'card-view';
 export const START_ROUTE = '/workflows/cardRun/start';
 export const RUN_ROUTE = '/workflow-runs/';
+export const RESUME_SUFFIX = '/resume';
 const BODY_LIMIT = 64 * 1024;
+/** Statuses a run can be in and still be the answer to a Start for its cards. */
+const LIVE_STATUSES = ['running', 'waiting', 'suspended', 'paused', 'pending'];
 
 export interface CardRunServerOptions {
   socketPath?: string;
@@ -122,14 +128,16 @@ function readAdmission(path: string): CardOnRun[] | null {
   }
 }
 
-/** The live run that already holds every one of these cards, if there is one. */
+/**
+ * The live run that already holds every one of these cards, if there is one. The run directory is
+ * the record of what a run took over, and the store says whether it is still going: a run waiting
+ * for an answer is still the run for its cards, so it must come back rather than start a second.
+ */
 async function liveRunFor(
   mastra: Mastra,
   runsRoot: string,
   cards: string[],
 ): Promise<string | null> {
-  const active = await mastra.getWorkflow('cardRun').listActiveWorkflowRuns();
-  const live = new Set(active.runs.map(run => run.runId));
   let directories: string[] = [];
   try {
     directories = readdirSync(runsRoot);
@@ -137,11 +145,12 @@ async function liveRunFor(
     return null;
   }
   for (const runId of directories) {
-    if (!live.has(runId)) continue;
     const admission = readAdmission(join(runDirectoryFor(runId, runsRoot), 'admission.json'));
     if (!admission) continue;
     const held = new Set(admission.map(card => card.identifier));
-    if (cards.every(card => held.has(card))) return runId;
+    if (!cards.every(card => held.has(card))) continue;
+    const state = await mastra.getWorkflow('cardRun').getWorkflowRunById(runId);
+    if (state && LIVE_STATUSES.includes(String(state.status))) return runId;
   }
   return null;
 }
@@ -190,6 +199,34 @@ export async function answerCardRun(
   raw: string,
 ): Promise<CardRunReply> {
   const runsRoot = options.runsRoot ?? CARD_RUNS_ROOT;
+
+  if (method === 'POST' && path.startsWith(RUN_ROUTE)) {
+    const rest = path.slice(RUN_ROUTE.length);
+    const cut = rest.lastIndexOf(RESUME_SUFFIX);
+    const runId = cut === -1 ? '' : rest.slice(0, cut);
+    if (runId === '' || runId.includes('/') || rest.slice(cut) !== RESUME_SUFFIX) {
+      return { status: 404, body: { error: 'not found' } };
+    }
+    const body = parseBody(raw);
+    if (!body) return refusal('A resume needs a JSON object.');
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const decision = typeof body.decision === 'string' ? body.decision.trim() : '';
+    const note = typeof body.note === 'string' ? body.note : undefined;
+    if (token === '') return refusal('A resume needs the token from the approval request.');
+    const runDirectory = runDirectoryFor(runId, runsRoot);
+    try {
+      claimApproval(runDirectory, token, decision, (options.now ?? (() => new Date()))());
+    } catch (error) {
+      return { status: 409, body: { error: error instanceof Error ? error.message : String(error) } };
+    }
+    try {
+      const run = await mastra.getWorkflow('cardRun').createRun({ runId });
+      await run.resumeAsync({ step: 'awaitApproval', resumeData: { decision, note } });
+    } catch (error) {
+      return { status: 500, body: { error: error instanceof Error ? error.message : String(error) } };
+    }
+    return { status: 202, body: { runId, answered: decision } };
+  }
 
   if (method === 'GET' && path.startsWith(RUN_ROUTE)) {
     const runId = path.slice(RUN_ROUTE.length);

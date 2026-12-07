@@ -13,8 +13,11 @@ import type { IConfiguration } from 'dependency-cruiser';
 
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
+  '^dashboard/app/api/approve/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
   '^dashboard/app/start-card\\.tsx$',
+  '^dashboard/app/approve/page\\.tsx$',
+  '^dashboard/app/approve/answer-card\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
 ];
