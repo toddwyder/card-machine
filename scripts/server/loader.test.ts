@@ -10,12 +10,12 @@
 // at a console.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { HANDSHAKE_ANSWER, PAYLOAD, answers, choosePayload, payloadPath } from './loader.ts';
+import { HANDSHAKE_ANSWER, PAYLOAD, answers, choosePayload, invokedAs, payloadPath } from './loader.ts';
 
 const GOOD = `export {};\nconsole.log('${HANDSHAKE_ANSWER}');\n`;
 const SILENT = `export {};\n`;
@@ -128,4 +128,15 @@ test('with no release it can run, the loader says why instead of running a file'
     () => choosePayload(process.execPath, () => ({ status: 1, stdout: '' }), [box.directories[0]!, box.directories[1]!], box.real, box.stats, `${box.releases}/`),
     (error: Error) => error.message.includes('no release this box can run the deploy tool from'),
   );
+});
+
+// The installed file is run as root, so an entry check that misses its own invocation is the worst
+// failure in this repository: a deploy that does nothing and exits 0. node reports import.meta.filename
+// with symlinks resolved, so a copy reached through a symlink must still be recognised.
+test('the entry check sees through a symlink to this file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'loader-entry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const throughLink = join(root, 'host.ts');
+  symlinkSync(join(import.meta.dirname, 'loader.ts'), throughLink);
+  assert.equal(invokedAs(['/usr/local/bin/node', throughLink]), realpathSync(join(import.meta.dirname, 'loader.ts')));
 });

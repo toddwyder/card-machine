@@ -164,6 +164,20 @@ const main = (argv: string[]): number => {
   return 0;
 };
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
+// Same guard as the other two entry points, and for the same reason: import.meta.filename carries
+// symlinks resolved and argv[1] is whatever the caller typed, so a copy reached through a symlink
+// would do nothing and exit 0. This file is the one root runs, so a silent no-op here is a deploy
+// that reports success and changes nothing.
+export const invokedAs = (argv: string[] = process.argv): string => {
+  const entry = argv[1];
+  if (entry === undefined) return '';
+  try {
+    return realpathSync(entry);
+  } catch {
+    return entry;
+  }
+};
+
+if (invokedAs() === import.meta.filename) {
   process.exitCode = main(process.argv.slice(2));
 }
