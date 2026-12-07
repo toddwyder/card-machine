@@ -1,0 +1,37 @@
+# Executor for the verifier account: the only account with a tool that can post the verdict.
+#
+# One Executor instance per Unix account, because Executor mints one bearer token per instance and has
+# no per-caller identity. "Only the checker posts the verdict" cannot be a policy inside one instance;
+# it has to be file ownership, so the tool that posts lives in this account and no other.
+#
+# Installed and enabled by scripts/server/executors.ts during a deploy, and only once the binary and
+# this account's token are both in place: systemd refuses to start a unit whose LoadCredential= file
+# is missing, so enabling it early would be a unit that fails on every start.
+
+[Unit]
+Description=Executor for the card machine verifier account
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=card-executor-verifier
+Group=card-executor-verifier
+WorkingDirectory=/var/lib/card-executor/verifier
+Environment=HOME=/var/lib/card-executor/verifier
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=EXECUTOR_DATA_DIR=/var/lib/card-executor/verifier
+LoadCredential=op-sa-token:/etc/card-machine/executor/verifier/op-sa-token
+ExecStart=/usr/local/bin/executor daemon run --host 127.0.0.1 --port 4789
+Restart=always
+RestartSec=5
+MemoryMax=1G
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/var/lib/card-executor/verifier
+
+[Install]
+WantedBy=multi-user.target
