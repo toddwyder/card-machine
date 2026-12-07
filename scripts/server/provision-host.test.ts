@@ -23,6 +23,16 @@ import {
   WRAPPER,
 } from './provision-host.ts';
 
+// Counting occurrences without a regex: the wrapper is shell and its guards are text.
+const countOf = (text: string, needle: string): number => text.split(needle).length - 1;
+
+// A printed name is `card-` and then only the characters a unit name is made of.
+const isCardName = (line: string): boolean => {
+  const name = line.endsWith('.service') ? line.slice(0, -'.service'.length) : line;
+  if (!name.startsWith('card-') || name.length === 5) return false;
+  return name.split('').every(character => UNIT_CHARS.includes(character) || character === '-');
+};
+
 const installed = (root: string) => {
   const file = join(root, 'card-machine-run');
   writeFileSync(file, WRAPPER, { mode: 0o755 });
@@ -37,9 +47,10 @@ test('list accepts a run pattern and the names a real unit has', (t) => {
 
   for (const pattern of ['card-run1-*', 'card-machine*', 'card-run1-owner-1', 'card-a*']) {
     const result = wrapper(['list', pattern]);
-    assert.doesNotMatch(result.stderr, /not a card pattern/, `list refused ${pattern}`);
+    assert.ok(!result.stderr.includes('not a card pattern'), `list refused ${pattern}`);
     for (const line of result.stdout.split('\n').filter(Boolean)) {
-      assert.match(line, /^card-[a-z0-9-]+(\.service)?/, `list printed a name it should not: ${line}`);
+      const name = line.split(' ')[0] ?? '';
+      assert.ok(isCardName(name), `list printed a name it should not: ${line}`);
     }
   }
 });
@@ -52,13 +63,13 @@ test('list still refuses what is not a card pattern', (t) => {
   for (const pattern of ['machine*', 'card-X', 'card-a.b', 'card-a_b', 'card-a b', 'card-a;id', 'card-$(id)']) {
     const result = wrapper(['list', pattern]);
     assert.equal(result.status, 64, `list accepted ${pattern}`);
-    assert.match(result.stderr, /not a card pattern/);
+    assert.ok(result.stderr.includes('not a card pattern'), result.stderr);
   }
 
   // A bare prefix asks to list every card unit. It is a read, and it is the same set `card-*`
   // names, so it is allowed on purpose now that the dash is a literal again.
   const bare = wrapper(['list', 'card-']);
-  assert.doesNotMatch(bare.stderr, /not a card pattern/);
+  assert.ok(!bare.stderr.includes('not a card pattern'), bare.stderr);
 });
 
 test('stop refuses a star, a second name and a name outside card-', (t) => {
@@ -94,7 +105,7 @@ test('the wrapper text itself carries the guards, not a stray bracket expression
   assert.ok(WRAPPER.includes(`${UNIT_PATTERN_CASE}) refuse`), 'list does not use the shared guard');
   // A hand-edited literal next to the constants would be the one that runs. The wrapper has exactly
   // three bracket expressions: the two guards, and the digits-only check on --max-seconds.
-  assert.equal(WRAPPER.match(/\[\^?!/g)?.length, 3, 'the wrapper has a bracket expression outside the guards');
+  assert.equal(countOf(WRAPPER, '[!'), 3, 'the wrapper has a bracket expression outside the guards');
 });
 
 // The incident this guard comes from: the harness ran `stop card-machine-mastra`, the name passed the
@@ -116,11 +127,11 @@ test('a reserved name is refused before anything is started or stopped', (t) => 
     const result = wrapper(args);
     assert.equal(result.status, 64, `${args.join(' ')} was not refused`);
   }
-  assert.match(wrapper(['stop', `${RESERVED_NAME_PREFIX}mastra`]).stderr, /live service/);
+  assert.ok(wrapper(['stop', `${RESERVED_NAME_PREFIX}mastra`]).stderr.includes('live service'));
 
   // list only reads, so the machine can still see what is running; nothing about it can stop a unit.
   const listed = wrapper(['list', 'card-machine-*']);
-  assert.doesNotMatch(listed.stderr, /live service/);
+  assert.ok(!listed.stderr.includes('live service'), listed.stderr);
 });
 
 test('a name that resolves to an installed unit file is refused, whatever it is called', (t) => {
@@ -138,11 +149,11 @@ test('a name that resolves to an installed unit file is refused, whatever it is 
 
   const refused = wrapper(['stop', 'card-run9-owner-1']);
   assert.equal(refused.status, 64, 'an installed unit was not refused');
-  assert.match(refused.stderr, /live service/);
+  assert.ok(refused.stderr.includes('live service'), refused.stderr);
 
   // A transient unit has no file anywhere, so it is still the wrapper's to start.
   const allowed = wrapper(['start', 'owner', 'card-run9-owner-2', '--', '/bin/true']);
-  assert.doesNotMatch(allowed.stderr, /live service/);
+  assert.ok(!allowed.stderr.includes('live service'), allowed.stderr);
 });
 
 test('the wrapper refuses a live unit even though its name is a valid card name', () => {
@@ -150,5 +161,5 @@ test('the wrapper refuses a live unit even though its name is a valid card name'
   for (const directory of UNIT_FILE_DIRECTORIES) assert.ok(WRAPPER.includes(directory), directory);
   // Every verb that names a unit has to ask the question: start and run start something as a
   // service name, stop is the one the incident used.
-  assert.equal(WRAPPER.match(/if live_unit "\$unit"; then refuse/g)?.length, 3);
+  assert.equal(countOf(WRAPPER, 'if live_unit "$unit"; then refuse'), 3);
 });

@@ -56,8 +56,11 @@ const refuse = (reason: string): never => {
   throw new Refusal(reason);
 };
 
+const HEX_DIGITS = '0123456789abcdef';
+
 // A sha from the log, and nothing else: it becomes a directory name and two git arguments.
-export const isCommitSha = (value: string): boolean => /^[0-9a-f]{40}$/.test(value);
+export const isCommitSha = (value: string): boolean =>
+  value.length === 40 && value.split('').every(character => HEX_DIGITS.includes(character));
 
 export const isLiveUnit = (value: string): boolean => LIVE_UNITS.includes(value);
 
@@ -123,6 +126,13 @@ const installUnit = (sha: string, unit: string): void => {
 // The two questions the deploy has to answer after it restarts: is the proxy answering as the commit
 // that was published, and is mission control serving the build that was built. Both are asked over
 // HTTP, because a unit that is `active` may be a unit that never bound its port.
+//
+// The pause between attempts is `sleep`, not a timer: this file is a command that runs to completion,
+// and the machine keeps no timer it does not need. Nothing else runs while it waits.
+const pause = (): void => {
+  execFileSync('sleep', ['1']);
+};
+
 const waitFor = async <T>(attempts: number, attempt: () => Promise<T>): Promise<T> => {
   let lastError: unknown;
   for (let index = 0; index < attempts; index += 1) {
@@ -130,7 +140,7 @@ const waitFor = async <T>(attempts: number, attempt: () => Promise<T>): Promise<
       return await attempt();
     } catch (error) {
       lastError = error;
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      pause();
     }
   }
   throw lastError;

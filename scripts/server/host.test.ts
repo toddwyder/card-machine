@@ -36,7 +36,10 @@ test('a release is named by a full commit sha and by nothing else', () => {
   assert.equal(isCommitSha(''), false);
   assert.equal(isCommitSha('refs/heads/main'), false);
   assert.equal(releaseDirectory('b'.repeat(40)), join('/srv/card-machine/releases', 'b'.repeat(40)));
-  assert.throws(() => releaseDirectory('origin/main'), /not a commit sha/);
+  assert.throws(
+    () => releaseDirectory('origin/main'),
+    (error: Error) => error.message.includes('not a commit sha'),
+  );
 });
 
 // Two names, both literals, both in the unit files this repository ships. A third is not this file's
@@ -53,13 +56,13 @@ test('the units this tool acts on are the two it ships, and no others', () => {
 test('restart refuses a unit outside the list before anything is restarted', () => {
   const result = host('restart', 'sshd.service');
   assert.equal(result.status, 64);
-  assert.match(result.stderr, /not a unit this file restarts/);
+  assert.ok(result.stderr.includes('not a unit this file restarts'), result.stderr);
 });
 
 test('status refuses a unit outside the list, and a bare name for one inside it', () => {
   const foreign = host('status', 'sshd.service');
   assert.equal(foreign.status, 64);
-  assert.match(foreign.stderr, /not a unit this file reads/);
+  assert.ok(foreign.stderr.includes('not a unit this file reads'), foreign.stderr);
 
   // The names in the rule carry `.service`; `status card-machine-mastra` is a different string and is
   // refused rather than guessed at.
