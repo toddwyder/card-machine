@@ -115,7 +115,7 @@ export function ownersOf(codeowners: string, path: string): string[] {
 }
 
 /** Relative module specifiers in a source file, without matching any pattern. */
-export function importsOf(source: string, fileName: string): string[] {
+export function importsOf(source: string): string[] {
   const found: string[] = [];
   for (const imported of ts.preProcessFile(source, true, true).importedFiles) {
     if (!imported.fileName.startsWith('.')) continue;
@@ -147,7 +147,7 @@ export function closureOf(root: string, entry: string): string[] {
     if (seen.has(file)) return;
     seen.add(file);
     const source = readFileSync(join(root, file), 'utf8');
-    for (const specifier of importsOf(source, file)) {
+    for (const specifier of importsOf(source)) {
       const resolved = resolveImport(root, file, specifier);
       if (!resolved) continue;
       walk(normalise(resolved.slice(root.length + 1)));
