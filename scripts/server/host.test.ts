@@ -7,12 +7,12 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
+import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, exportTree, installSelf, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
 
@@ -167,4 +167,71 @@ test('a first deploy with nothing to return to still removes only what it is not
 
   assert.deepEqual(gone, [sha2]);
   assert.ok(!removed.some(path => path.endsWith('not-a-sha')), 'a directory this file did not name is not its to delete');
+});
+
+// The deploy is the only root process on this box, and since the lockdown nothing else can install a
+// newer one: ubuntu holds one sudoers rule, six literal argument lists, none of which writes a file.
+// A tool installed only by hand is a tool main can never fix — the release prune was merged,
+// deployed, and did not run, because the installed copy predated it. So the deploy installs its own
+// copy, from the commit it published, and only after that copy has answered a question.
+// Written as a module, because the real tool is one: node decides a file is a module by its syntax,
+// and a module it cannot type by its extension is a file it refuses to read.
+const toolThatAnswers = (unit: string): string =>
+  `export {};\nconsole.log('FragmentPath=/etc/systemd/system/${unit} ActiveState=active');\n`;
+
+const toolThatDoesNot = `export {};\nprocess.exitCode = 1;\n`;
+
+const mirrorWith = (root: string, versions: string[]): { mirror: string; shas: string[] } => {
+  const work = join(root, 'work');
+  execFileSync('git', ['init', '--quiet', work], { encoding: 'utf8', env: GIT_ENV });
+  git(work, ['config', 'user.email', 'test@example.com']);
+  git(work, ['config', 'user.name', 'test']);
+  const shas = versions.map((body, index) => {
+    mkdirSync(join(work, 'scripts', 'server'), { recursive: true });
+    writeFileSync(join(work, 'scripts', 'server', 'host.ts'), body);
+    git(work, ['add', '.']);
+    git(work, ['commit', '--quiet', '-m', `tool ${String(index)}`]);
+    return git(work, ['rev-parse', 'HEAD']);
+  });
+  const mirror = join(root, 'mirror.git');
+  execFileSync('git', ['clone', '--quiet', '--bare', work, mirror], { encoding: 'utf8', env: GIT_ENV });
+  return { mirror, shas };
+};
+
+test('a deploy installs its own copy from the commit it published', () => {
+  const root = mkdtempSync(join(tmpdir(), 'card-host-self-'));
+  try {
+    const { mirror, shas } = mirrorWith(root, [toolThatAnswers(PROXY_UNIT)]);
+    const destination = join(root, 'installed', 'host.ts');
+    mkdirSync(join(root, 'installed'), { recursive: true });
+
+    assert.equal(installSelf(shas[0]!, destination, mirror), true);
+    assert.ok(
+      readFileSync(destination, 'utf8').includes('FragmentPath=/etc/systemd/system/card-machine-mastra.service'),
+      'what is installed is what the commit contains',
+    );
+    assert.equal(existsSync(`${destination}.next.ts`), false, 'nothing is left beside it');
+    assert.equal(installSelf(shas[0]!, destination, mirror), false, 'the same copy is not installed twice');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A tool that cannot answer is a box with no deploy: it is refused, and the copy already on the box
+// keeps working, so the next deploy can still run and the one after it can try again.
+test('a copy that cannot answer leaves the tool that works in place', () => {
+  const root = mkdtempSync(join(tmpdir(), 'card-host-broken-'));
+  try {
+    const { mirror, shas } = mirrorWith(root, [toolThatAnswers(PROXY_UNIT), toolThatDoesNot]);
+    const destination = join(root, 'installed', 'host.ts');
+    mkdirSync(join(root, 'installed'), { recursive: true });
+    installSelf(shas[0]!, destination, mirror);
+    const working = readFileSync(destination, 'utf8');
+
+    assert.throws(() => installSelf(shas[1]!, destination, mirror), (error: Error) => error.message.includes('cannot answer'));
+    assert.equal(readFileSync(destination, 'utf8'), working, 'the working tool is untouched');
+    assert.equal(existsSync(`${destination}.next.ts`), false, 'the copy that failed is removed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
