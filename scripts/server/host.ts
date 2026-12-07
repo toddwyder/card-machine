@@ -32,6 +32,10 @@ export const SERVICE_USER = 'card-machine';
 export const VIEW_USER = 'card-view';
 export const VIEW_HOME = '/home/card-view';
 export const SYSTEMD = '/etc/systemd/system';
+// By full path, every time: a child may be given its own PATH, and a name looked up in it is a name
+// this file does not control. The first deploy of the release path died here — `spawn runuser
+// ENOENT` — having built the whole release and stopped one step short of publishing it.
+export const RUNUSER = '/usr/sbin/runuser';
 // Where this file is installed, and the one name the sudoers rule may match. Both live here so the
 // provisoner, the tool and the lockdown agree on them.
 export const HOST_TOOL = '/usr/local/sbin/card-machine-host';
@@ -70,7 +74,7 @@ export const releaseDirectory = (sha: string): string => {
 };
 
 const run = (command: string, args: string[], options: { user?: string; cwd?: string; env?: Record<string, string> } = {}): string => {
-  const result = execFileSync(options.user ? 'runuser' : command, options.user ? ['-u', options.user, '--', command, ...args] : args, {
+  const result = execFileSync(options.user ? RUNUSER : command, options.user ? ['-u', options.user, '--', command, ...args] : args, {
     cwd: options.cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -173,7 +177,7 @@ const smokeReleaseProxy = async (release: string, sha: string): Promise<void> =>
   // `runuser` rather than spawn's `user` option: uid switching here has to look like every other
   // step in this file, and it is the only one this box allows. It also means the child is a group:
   // killing just `runuser` would leave node holding the port, which is the incident this class is.
-  const child = spawn('runuser', ['-u', SERVICE_USER, '--', '/usr/local/bin/node', join(release, 'machine', 'mastra-server.ts')], {
+  const child = spawn(RUNUSER, ['-u', SERVICE_USER, '--', '/usr/local/bin/node', join(release, 'machine', 'mastra-server.ts')], {
     cwd: release,
     detached: true,
     env: {
@@ -211,7 +215,7 @@ const OPERATOR_RUN_VIEW_UNIT = '/home/ubuntu/.config/systemd/user/card-machine-r
 const OPERATOR_RUNTIME = '/run/user/1000';
 
 const operatorRunView = (verb: string): void => {
-  execFileSync('runuser', ['-u', 'ubuntu', '--', 'env', `XDG_RUNTIME_DIR=${OPERATOR_RUNTIME}`, 'systemctl', '--user', verb, 'card-machine-run-view.service'], {
+  execFileSync(RUNUSER, ['-u', 'ubuntu', '--', 'env', `XDG_RUNTIME_DIR=${OPERATOR_RUNTIME}`, 'systemctl', '--user', verb, 'card-machine-run-view.service'], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 };

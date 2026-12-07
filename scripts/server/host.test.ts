@@ -7,12 +7,12 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, releaseDirectory, USAGE } from './host.ts';
+import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, releaseDirectory, USAGE } from './host.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
 
@@ -84,6 +84,22 @@ test('a verb with no argument, or one with too many, is refused with the usage',
   const unknown = host('systemctl-stop-everything');
   assert.equal(unknown.status, 64);
   assert.ok(unknown.stderr.includes(USAGE.split('\n')[0]), 'a refusal says what the tool does do');
+});
+
+// The second live deploy built a whole release and then died on `spawn runuser ENOENT`: the smoke
+// child is handed its own PATH, and `runuser` is in /usr/sbin, which that PATH does not carry. A name
+// looked up in a PATH is a name this file does not control, so every external binary it runs is named
+// by full path. This is the check that keeps it that way.
+test('the uid switch is named by full path, not looked up in a PATH it hands its own child', () => {
+  assert.ok(RUNUSER.startsWith('/'), `RUNUSER is a path, not a name: ${RUNUSER}`);
+  accessSync(RUNUSER, constants.X_OK);
+
+  const source = readFileSync(join(import.meta.dirname, 'host.ts'), 'utf8');
+  const code = source
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!code.includes("'runuser'"), 'a bare `runuser` is resolved in whatever PATH the child is given');
 });
 
 // The first live deploy died in `git archive` with ENOBUFS: the tree was larger than the megabyte
