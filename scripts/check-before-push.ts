@@ -22,6 +22,7 @@ const CHECKS: Check[] = [
   { name: 'Every dependency owner records its resolution in pnpm-lock.yaml', command: 'node', args: ['checks/lockfiles.ts'] },
   { name: 'No Command Code key is checked in', command: 'node', args: ['checks/no-secrets.ts'] },
   { name: 'Every server unit comes back by itself', command: 'node', args: ['checks/units.ts'] },
+  { name: 'Every file root runs waits for the code owner', command: 'node', args: ['checks/trust-root.ts'] },
   { name: 'Every code file this branch touches is TypeScript', command: 'pnpm', args: ['run', 'check:language'] },
   { name: 'This branch adds no regular expressions', command: 'pnpm', args: ['run', 'check:no-regex'] },
   { name: 'This branch adds no timers', command: 'pnpm', args: ['run', 'check:no-timer'] },

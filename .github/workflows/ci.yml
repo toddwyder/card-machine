@@ -142,6 +142,8 @@ jobs:
         run: pnpm run check:types
       - name: Guard that every code file is reached from a live entry point
         run: pnpm run guard:reach
+      - name: Check every file root runs waits for the code owner
+        run: pnpm run check:trust-root
       - name: Check machine code and workflows sweep nothing
         run: pnpm run check:no-sweeps
 

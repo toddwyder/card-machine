@@ -1,6 +1,12 @@
 # The trust root. A change here can loosen a check the machine relies on, so it
 # needs the code owner's approval. Todd's account is the code owner; the advisor
-# gives that approval on his behalf, per the trust-root rule in DESIGN.md.
+# gives that approval on his behalf, per the trust-root rule in
+# docs/agents/trust-root.md.
+#
+# /scripts/server/ is here in full because `card-machine-host deploy` runs the merged
+# main as root: a file under it decides what root does, so a diff to one has to wait
+# for the code owner the way /machine/verdict.ts does. checks/trust-root.ts fails CI
+# when a file root runs is not named below.
 /machine/verdict.ts @toddwyder
 /machine/agent-host.ts @toddwyder
 /machine/unit-runner.ts @toddwyder
@@ -11,6 +17,5 @@
 /rulesets/ @toddwyder
 /CODEOWNERS @toddwyder
 /checks/ @toddwyder
-/scripts/server/units/ @toddwyder
-/scripts/server/sudoers* @toddwyder
+/scripts/server/ @toddwyder
 /scripts/check-no-regex.ts @toddwyder
