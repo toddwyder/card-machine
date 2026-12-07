@@ -71,7 +71,7 @@ const run = (command: string, args: string[], options: { user?: string; cwd?: st
     cwd: options.cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...(options.env ?? {}) },
+    env: options.env ? { ...process.env, ...options.env } : process.env,
   });
   return result.trim();
 };
