@@ -18,12 +18,25 @@ jobs:
     runs-on: [self-hosted, card-machine]
     env:
       HOME: /home/ubuntu
-      PATH: /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+      PATH: /usr/local/bin:/usr/bin:/bin
       NODE_ENV: production
     steps:
-      - name: Fetch main anonymously and select the triggering commit
-        id: source
+      # This job no longer builds or installs anything. It asks the one privileged tool on the box to
+      # publish origin/main, and that tool fetches, builds as the service user, locks the tree to root
+      # and restarts the units. The job cannot write what a service runs, so a compromised job cannot
+      # replace a service: the worst it can do is ask for a deploy of main again.
+      - name: Publish origin/main and restart the services
+        id: deploy
+        run: |
+          set -euo pipefail
+          sudo -n /usr/local/sbin/card-machine-host deploy | tee /tmp/card-deploy.json
+          node -e 'const r=require("/tmp/card-deploy.json");for(const k of ["sha","buildId","proxyRevision","servedBuildId","proxyMainPid","viewMainPid"])console.log(`${k}=${r[k]}`)' >> "$GITHUB_OUTPUT"
+
+      # The operator's checkout still follows main, so the tree they read is the tree that is serving.
+      # It is a convenience copy now, not the thing that runs: nothing here is privileged.
+      - name: Move the operator checkout to the deployed commit
         env:
+          DEPLOYED_SHA: ${{ steps.deploy.outputs.sha }}
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_TERMINAL_PROMPT: '0'
@@ -31,142 +44,32 @@ jobs:
           set -euo pipefail
           cd /home/ubuntu/card-machine
           git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          git merge-base --is-ancestor "$DEPLOYED_SHA" FETCH_HEAD
           previous=$(git rev-parse HEAD)
-          # The mover is read out of the commit being deployed, not out of this checkout. The step
-          # that moves the checkout cannot be a file in the tree it is about to move: on a first
-          # deploy the file exists only in the target commit, and on any later one the checkout still
-          # holds the previous commit's copy. `git show` reads the blob without touching the tree.
-          mover="$(mktemp --tmpdir card-deploy-mover-XXXXXX.ts)"
-          trap 'rm -f "$mover"' EXIT
-          git show "$GITHUB_SHA:scripts/server/deploy-checkout.ts" > "$mover"
-          node "$mover" --sha "$GITHUB_SHA"
-          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          node scripts/server/deploy-checkout.ts --sha "$DEPLOYED_SHA"
+          echo "checkout moved from $previous to $(git rev-parse HEAD)"
 
-      # This job never checks out, so pnpm/action-setup has no package.json to read
-      # packageManager from: the version has to be given here.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          version: 10.34.9
-          run_install: false
-
-      - name: Install the locked dependencies
-        run: |
-          set -euo pipefail
-          cd /home/ubuntu/card-machine
-          pnpm install --frozen-lockfile --prod=false
-          cd dashboard
-          pnpm install --frozen-lockfile --prod=false
-
-      - name: Build mission control
-        run: |
-          set -euo pipefail
-          cd /home/ubuntu/card-machine/dashboard
-          pnpm run build
-
-      - name: Install the mission control unit
-        run: |
-          set -euo pipefail
-          install -m 0644 /home/ubuntu/card-machine/scripts/server/units/card-machine-run-view.service "$HOME/.config/systemd/user/card-machine-run-view.service"
-          systemctl --user daemon-reload
-
-      - name: Restart mission control
-        run: systemctl --user restart card-machine-run-view.service
-
-      # The proxy is a system unit because it holds the Command Code key as a credential; it is
-      # installed from this checkout and started only once the file it runs is in it.
-      - name: Start the Command Code proxy
-        run: |
-          set -euo pipefail
-          cd /home/ubuntu/card-machine
-          if [ ! -f machine/mastra-server.ts ]; then
-            echo "machine/mastra-server.ts is not in this checkout; leaving the proxy unit alone"
-            exit 0
-          fi
-          sudo install -m 0644 scripts/server/units/card-machine-mastra.service /etc/systemd/system/card-machine-mastra.service
-          sudo systemctl daemon-reload
-          sudo systemctl enable card-machine-mastra.service
-          sudo systemctl restart card-machine-mastra.service
-          # A simple unit is 'active' the moment systemd forks it, before it has bound its port;
-          # when the bind fails half a second later the unit is still 'active' to anyone who asks
-          # straight away. That check passed on 5 Dec while this unit had never once started.
-          # So ask the port, then ask whether the unit is the process behind it, twice, a few
-          # seconds apart: a unit that is cycling can be sampled during the half second it is up.
-          curl -sS --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null \
-            -w 'proxy answered %{http_code}\n' http://127.0.0.1:4477/v1/models
-          # Each field on its own: `systemctl show` prints them in its own order, so one string
-          # comparison over several fields cannot say which one was wrong.
-          for attempt in 1 2 3; do
-            sleep 2
-            active="$(sudo systemctl show card-machine-mastra.service -p ActiveState --value)"
-            sub="$(sudo systemctl show card-machine-mastra.service -p SubState --value)"
-            main_pid="$(sudo systemctl show card-machine-mastra.service -p MainPID --value)"
-            restarts="$(sudo systemctl show card-machine-mastra.service -p NRestarts --value)"
-            echo "sample $attempt: ActiveState=$active SubState=$sub MainPID=$main_pid NRestarts=$restarts"
-            if [ "$active" != 'active' ] || [ "$sub" != 'running' ]; then
-              sudo journalctl -u card-machine-mastra.service -n 30 --no-pager
-              echo "The proxy unit is $active/$sub, not active/running"
-              exit 1
-            fi
-            if [ "$main_pid" = '0' ]; then
-              sudo journalctl -u card-machine-mastra.service -n 30 --no-pager
-              echo 'The proxy unit is running no process, so nothing is answering for it'
-              exit 1
-            fi
-            status="$active/$sub/$main_pid/$restarts"
-            if [ -n "${first_status:-}" ] && [ "$status" != "$first_status" ]; then
-              echo 'The proxy unit changed while it was being checked, so it is cycling'
-              exit 1
-            fi
-            first_status="$status"
-          done
-
-      - name: Verify the served build and record its commit
+      - name: Record what is serving
         env:
-          DEPLOY_HEAD: ${{ steps.source.outputs.head }}
-          DEPLOY_PREVIOUS: ${{ steps.source.outputs.previous }}
+          DEPLOYED_SHA: ${{ steps.deploy.outputs.sha }}
+          BUILD_ID: ${{ steps.deploy.outputs.buildId }}
+          PROXY_PID: ${{ steps.deploy.outputs.proxyMainPid }}
+          VIEW_PID: ${{ steps.deploy.outputs.viewMainPid }}
         run: |
           set -euo pipefail
           cd /home/ubuntu/card-machine
           node --input-type=module <<'NODE'
-          import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-          import { execFileSync } from 'node:child_process';
-          import { setTimeout } from 'node:timers/promises';
-
-          const expectedHead = process.env.DEPLOY_HEAD;
-          const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-          if (head !== expectedHead) throw new Error(`Checkout moved from ${expectedHead} to ${head}`);
-          const buildId = readFileSync('dashboard/.next/BUILD_ID', 'utf8').trim();
-          if (!buildId) throw new Error('The build produced no BUILD_ID');
-          let lastError;
-          for (let attempt = 0; attempt < 30; attempt += 1) {
-            try {
-              const response = await fetch('http://127.0.0.1:4314/control', {
-                headers: { RSC: '1', 'cache-control': 'no-cache' },
-                signal: AbortSignal.timeout(2000),
-              });
-              if (!response.ok || !response.headers.get('content-type')?.includes('text/x-component')) {
-                throw new Error(`Mission control returned ${response.status} without an RSC payload`);
-              }
-              const record = (await response.text()).split('\n').find(line => line.startsWith('0:{'));
-              const servedBuildId = record ? JSON.parse(record.slice(2)).b : undefined;
-              if (servedBuildId !== buildId) throw new Error(`Expected build ${buildId}; served ${servedBuildId}`);
-              const pid = execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', 'card-machine-run-view.service'], { encoding: 'utf8' }).trim();
-              if (!/^[1-9]\d*$/.test(pid)) throw new Error('Mission control has no running main process');
-              const result = {
-                commit: head, previous: process.env.DEPLOY_PREVIOUS, buildId,
-                pid: Number(pid), updatedAt: new Date().toISOString(), checkout: process.cwd(),
-              };
-              mkdirSync('.artifacts', { recursive: true });
-              writeFileSync('.artifacts/mission-control-build.json.tmp', `${JSON.stringify(result, null, 2)}\n`);
-              renameSync('.artifacts/mission-control-build.json.tmp', '.artifacts/mission-control-build.json');
-              console.log(JSON.stringify(result));
-              process.exit(0);
-            } catch (error) {
-              lastError = error;
-              await setTimeout(1000);
-            }
-          }
-          throw lastError ?? new Error('Mission control did not serve the built commit');
+          import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+          const result = {
+            commit: process.env.DEPLOYED_SHA,
+            buildId: process.env.BUILD_ID,
+            proxyMainPid: Number(process.env.PROXY_PID),
+            viewMainPid: Number(process.env.VIEW_PID),
+            updatedAt: new Date().toISOString(),
+            release: `/srv/card-machine/releases/${process.env.DEPLOYED_SHA}`,
+          };
+          mkdirSync('.artifacts', { recursive: true });
+          writeFileSync('.artifacts/mission-control-build.json.tmp', `${JSON.stringify(result, null, 2)}\n`);
+          renameSync('.artifacts/mission-control-build.json.tmp', '.artifacts/mission-control-build.json');
+          console.log(JSON.stringify(result));
           NODE

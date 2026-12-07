@@ -1,0 +1,399 @@
+// The one privileged thing on this box, and the reason a live service can be replaced only by a
+// merge to main.
+//
+// Until now the proxy ran `machine/mastra-server.ts` out of /home/ubuntu/card-machine, which ubuntu
+// can write. So the deploy job did not need root to replace the serving code: it needed one write.
+// The same was true of mission control, whose `.next` output was built in that checkout. Removing
+// ubuntu's sudo would have closed none of that.
+//
+// So the code a service runs comes from here instead:
+//
+//   git fetch -> assert the sha is the tip of origin/main -> export that tree to a fresh directory
+//   -> build it as the service user -> lock the tree to root -> install the units -> restart
+//
+// Afterwards the running code is root-owned, the deploy job cannot write it, and the only input is a
+// commit on the public repository. ubuntu holds one sudoers rule, for this file, and nothing else.
+//
+// Installed as /usr/local/sbin/card-machine-host (root:root 0755) by scripts/server/provision-host.ts.
+// Run by .github/workflows/deploy-mission-control.yml as `sudo card-machine-host deploy`.
+//
+// Every verb takes a fixed shape. There is no shell in the path: the arguments are a list, the units
+// are named in this file, and a name outside that list is refused before anything runs.
+
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
+export const MIRROR = '/opt/card-machine/git/card-machine.git';
+export const RELEASES = '/srv/card-machine';
+export const CURRENT = join(RELEASES, 'current');
+export const SERVICE_USER = 'card-machine';
+export const VIEW_USER = 'card-view';
+export const VIEW_HOME = '/home/card-view';
+export const SYSTEMD = '/etc/systemd/system';
+// Where this file is installed, and the one name the sudoers rule may match. Both live here so the
+// provisoner, the tool and the lockdown agree on them.
+export const HOST_TOOL = '/usr/local/sbin/card-machine-host';
+export const LOCKDOWN_FILE = '/etc/sudoers.d/90-cloud-init-users';
+export const PROXY_UNIT = 'card-machine-mastra.service';
+export const VIEW_UNIT = 'card-machine-run-view.service';
+
+// The units this file may act on. A restart of one of these is a deploy; anything else is not this
+// file's business, and `restart sshd` or `restart some-new-thing` never reaches systemctl.
+export const LIVE_UNITS = [PROXY_UNIT, VIEW_UNIT];
+
+export const USAGE = `usage: card-machine-host deploy
+       card-machine-host restart <${LIVE_UNITS.join('|')}>
+       card-machine-host status <${LIVE_UNITS.join('|')}>
+       card-machine-host verify`;
+
+export class Refusal extends Error {
+  readonly status = 64;
+}
+
+const refuse = (reason: string): never => {
+  throw new Refusal(reason);
+};
+
+// A sha from the log, and nothing else: it becomes a directory name and two git arguments.
+export const isCommitSha = (value: string): boolean => /^[0-9a-f]{40}$/.test(value);
+
+export const isLiveUnit = (value: string): boolean => LIVE_UNITS.includes(value);
+
+export const releaseDirectory = (sha: string): string => {
+  if (!isCommitSha(sha)) refuse(`not a commit sha: ${sha}`);
+  return join(RELEASES, 'releases', sha);
+};
+
+const run = (command: string, args: string[], options: { user?: string; cwd?: string; env?: Record<string, string> } = {}): string => {
+  const result = execFileSync(options.user ? 'runuser' : command, options.user ? ['-u', options.user, '--', command, ...args] : args, {
+    cwd: options.cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...(options.env ?? {}) },
+  });
+  return result.trim();
+};
+
+// The checkout the deploy job works in is the operator's; it is not an input to what runs. The mirror
+// is root's, fetched from the public repository with no credentials, and only its origin/main is ever
+// read: a branch a builder pushed is not something a live service will run.
+export const fetchMainTip = (): string => {
+  if (!existsSync(MIRROR)) {
+    mkdirSync(join(MIRROR, '..'), { recursive: true });
+    run('git', ['init', '--bare', '--quiet', MIRROR]);
+  }
+  run('git', ['--git-dir', MIRROR, 'config', 'remote.origin.url', REPOSITORY_URL]);
+  run('git', ['--git-dir', MIRROR, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']);
+  run('git', ['--git-dir', MIRROR, 'fetch', '--quiet', '--prune', 'origin']);
+  const sha = run('git', ['--git-dir', MIRROR, 'rev-parse', 'refs/remotes/origin/main']);
+  if (!isCommitSha(sha)) refuse(`origin/main did not resolve to a commit: ${sha}`);
+  return sha;
+};
+
+// The tree, without the parts that are a build rather than source: .git is the mirror's, and
+// node_modules and .next are made in the release by the build step.
+export const exportTree = (sha: string, destination: string): void => {
+  mkdirSync(destination, { recursive: true });
+  const archive = execFileSync('git', ['--git-dir', MIRROR, 'archive', '--format=tar', sha], { stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('tar', ['-x', '-C', destination], { input: archive, stdio: ['pipe', 'ignore', 'pipe'] });
+};
+
+// A unit is started from a file whose content decides what runs as root and which keys it may read.
+// So the file is installed from the release, never handed in by the caller: the caller says "deploy",
+// and what gets installed is whatever the merged commit contains.
+export const unitFileOf = (sha: string, unit: string): string => {
+  if (!isLiveUnit(unit)) refuse(`not a unit this file installs: ${unit}`);
+  return join(releaseDirectory(sha), 'scripts', 'server', 'units', unit);
+};
+
+const installUnit = (sha: string, unit: string): void => {
+  const source = unitFileOf(sha, unit);
+  if (!existsSync(source)) refuse(`the release has no ${unit} at ${source}`);
+  const text = readFileSync(source, 'utf8');
+  if (!text.includes('[Service]')) refuse(`${unit} in the release has no [Service] section`);
+  const target = join(SYSTEMD, unit);
+  const temporary = `${target}.new`;
+  writeFileSync(temporary, text, { mode: 0o644 });
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, target);
+};
+
+// The two questions the deploy has to answer after it restarts: is the proxy answering as the commit
+// that was published, and is mission control serving the build that was built. Both are asked over
+// HTTP, because a unit that is `active` may be a unit that never bound its port.
+const waitFor = async <T>(attempts: number, attempt: () => Promise<T>): Promise<T> => {
+  let lastError: unknown;
+  for (let index = 0; index < attempts; index += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+  throw lastError;
+};
+
+const getJson = async (url: string, headers: Record<string, string> = {}): Promise<unknown> => {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(3000) });
+  if (!response.ok) throw new Error(`${url} answered ${String(response.status)}`);
+  return response.json();
+};
+
+const unitValue = (unit: string, property: string): string =>
+  run('systemctl', ['show', unit, `-p`, property, '--value']).trim();
+
+// A new proxy that cannot answer would take the operator's own session with it, because that session
+// is a model call through 4477. So the release proxy is started beside the live one on a port nobody
+// uses, asked the two questions that matter, and stopped before the live unit is touched. Its
+// credentials are the live unit's, read by systemd and handed to this child, so it is the same key
+// without a second copy on disk.
+const SMOKE_PORT = 4480;
+const PROXY_CREDENTIALS = '/run/credentials/card-machine-mastra.service';
+
+const smokeReleaseProxy = async (release: string, sha: string): Promise<void> => {
+  // `runuser` rather than spawn's `user` option: uid switching here has to look like every other
+  // step in this file, and it is the only one this box allows. It also means the child is a group:
+  // killing just `runuser` would leave node holding the port, which is the incident this class is.
+  const child = spawn('runuser', ['-u', SERVICE_USER, '--', '/usr/local/bin/node', join(release, 'machine', 'mastra-server.ts')], {
+    cwd: release,
+    detached: true,
+    env: {
+      PATH: '/usr/local/bin:/usr/bin:/bin',
+      HOME: '/home/card-machine',
+      NODE_ENV: 'production',
+      CREDENTIALS_DIRECTORY: PROXY_CREDENTIALS,
+      MASTRA_SERVER_HOST: '127.0.0.1',
+      MASTRA_SERVER_PORT: String(SMOKE_PORT),
+    },
+    stdio: 'ignore',
+  });
+  try {
+    const url = `http://127.0.0.1:${String(SMOKE_PORT)}`;
+    const revision = await waitFor(20, async () => String(((await getJson(`${url}/revision`)) as { revision?: string }).revision ?? ''));
+    if (revision !== sha) refuse(`the release proxy answers as ${revision}, built ${sha}`);
+    const handToken = readFileSync(join(PROXY_CREDENTIALS, 'hand-token'), 'utf8').trim();
+    // `/v1/models` costs no tokens upstream and is the same route an agent's first turn takes.
+    await waitFor(20, () => getJson(`${url}/v1/models`, { authorization: `Bearer ${handToken}` }));
+  } finally {
+    // The group, not the runner: see above. A signal to a group that has already gone is not an error.
+    try {
+      process.kill(-child.pid!, 'SIGKILL');
+    } catch {
+      // Nothing to stop.
+    }
+  }
+};
+
+// Mission control used to be a unit in the operator's own manager, and a user unit holds its port
+// exactly as firmly as a system one: the new system unit cannot bind 4314 until this is gone. The
+// deploy retires it after the build, so mission control serves for the length of the build, and it
+// keeps the file until the new unit has answered, so a deploy that fails puts it back.
+const OPERATOR_RUN_VIEW_UNIT = '/home/ubuntu/.config/systemd/user/card-machine-run-view.service';
+const OPERATOR_RUNTIME = '/run/user/1000';
+
+const operatorRunView = (verb: string): void => {
+  execFileSync('runuser', ['-u', 'ubuntu', '--', 'env', `XDG_RUNTIME_DIR=${OPERATOR_RUNTIME}`, 'systemctl', '--user', verb, 'card-machine-run-view.service'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+};
+
+// Stops the operator's copy so the port is free, but leaves the file: if the deploy does not get the
+// new unit answering, this puts mission control back exactly as it was.
+const retireOperatorRunView = (): boolean => {
+  if (!existsSync(OPERATOR_RUN_VIEW_UNIT)) return false;
+  operatorRunView('disable');
+  operatorRunView('stop');
+  return true;
+};
+
+const restoreOperatorRunView = (): void => {
+  operatorRunView('enable');
+  operatorRunView('start');
+};
+
+export interface DeployResult {
+  sha: string;
+  release: string;
+  buildId: string;
+  proxyMainPid: number;
+  viewMainPid: number;
+  proxyRevision: string;
+  servedBuildId: string;
+}
+
+// Mission control is a Next.js app, and the build id it serves is in the RSC payload of /control.
+const servedBuildId = async (): Promise<string> => {
+  const response = await fetch('http://127.0.0.1:4314/control', {
+    headers: { RSC: '1', 'cache-control': 'no-cache' },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!response.ok) throw new Error(`mission control answered ${String(response.status)}`);
+  const record = (await response.text()).split('\n').find(line => line.startsWith('0:{'));
+  if (!record) throw new Error('mission control served no build record');
+  const parsed = JSON.parse(record.slice(2)) as { b?: string };
+  if (!parsed.b) throw new Error('mission control served no build id');
+  return parsed.b;
+};
+
+export const deploy = async (): Promise<DeployResult> => {
+  const sha = fetchMainTip();
+  const release = releaseDirectory(sha);
+  const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
+  const fresh = !existsSync(buildIdFile);
+
+  if (fresh) {
+    rmSync(release, { recursive: true, force: true });
+    exportTree(sha, release);
+    // The build writes here, so for the length of the build the tree belongs to the service user.
+    run('chown', ['-R', `${VIEW_USER}:${VIEW_USER}`, release]);
+    try {
+      run('pnpm', ['install', '--frozen-lockfile', '--prod=false'], {
+        user: VIEW_USER,
+        cwd: release,
+        env: { HOME: VIEW_HOME, PNPM_HOME: join(VIEW_HOME, '.local', 'share', 'pnpm') },
+      });
+      run('pnpm', ['install', '--frozen-lockfile', '--prod=false'], {
+        user: VIEW_USER,
+        cwd: join(release, 'dashboard'),
+        env: { HOME: VIEW_HOME, PNPM_HOME: join(VIEW_HOME, '.local', 'share', 'pnpm') },
+      });
+      run('pnpm', ['run', 'build'], {
+        user: VIEW_USER,
+        cwd: join(release, 'dashboard'),
+        env: { HOME: VIEW_HOME, PNPM_HOME: join(VIEW_HOME, '.local', 'share', 'pnpm'), NODE_ENV: 'production' },
+      });
+    } catch (error) {
+      // A release that did not build is not what a service should run, and leaving it would make the
+      // next deploy skip the build because BUILD_ID was absent and nothing else checks.
+      rmSync(release, { recursive: true, force: true });
+      throw error;
+    }
+    if (!existsSync(buildIdFile)) refuse(`the build at ${sha} produced no BUILD_ID`);
+    // Locked to root: from here the service user runs this code and cannot change it. The one
+    // exception is Next's runtime cache, which it writes while serving.
+    run('chown', ['-R', 'root:root', release]);
+    run('chmod', ['-R', 'go-w', release]);
+    const cache = join(release, 'dashboard', '.next', 'cache');
+    mkdirSync(cache, { recursive: true });
+    run('chown', ['-R', `${VIEW_USER}:${VIEW_USER}`, cache]);
+  }
+
+  // The proxy is smoke-tested from the release before the live one is replaced: this process is
+  // reachable only through 4477, so a release that cannot answer would end the deploy session too.
+  await smokeReleaseProxy(release, sha);
+
+  // What the box served before this deploy, so a switch that does not work can be undone.
+  const previousRelease = existsSync(CURRENT) ? readlinkSync(CURRENT) : null;
+
+  // The symlink is swapped in one move, so a reader never sees a half-made release.
+  const next = `${CURRENT}.new`;
+  rmSync(next, { force: true });
+  symlinkSync(release, next);
+  renameSync(next, CURRENT);
+
+  for (const unit of LIVE_UNITS) installUnit(sha, unit);
+  run('systemctl', ['daemon-reload']);
+  // Mission control's port is held by the operator's copy until this runs, so it is retired here,
+  // after the build and before the switch. If the switch does not work, the copy is put back.
+  const retiredOperator = retireOperatorRunView();
+
+  const rollBack = (): void => {
+    if (previousRelease) {
+      const temporary = `${CURRENT}.rollback`;
+      rmSync(temporary, { force: true });
+      symlinkSync(previousRelease, temporary);
+      renameSync(temporary, CURRENT);
+    }
+    if (retiredOperator) restoreOperatorRunView();
+  };
+
+  try {
+    for (const unit of LIVE_UNITS) {
+      run('systemctl', ['enable', unit]);
+      run('systemctl', ['restart', unit]);
+    }
+
+    const buildId = readFileSync(buildIdFile, 'utf8').trim();
+    const result: DeployResult = {
+      sha,
+      release,
+      buildId,
+      proxyMainPid: Number(unitValue(PROXY_UNIT, 'MainPID')),
+      viewMainPid: Number(unitValue(VIEW_UNIT, 'MainPID')),
+      proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
+      servedBuildId: await waitFor(20, servedBuildId),
+    };
+    if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
+    if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
+    if (!(result.proxyMainPid > 0) || !(result.viewMainPid > 0)) refuse('a restarted unit has no main process');
+    // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
+    // nothing may be left that anything running as ubuntu could start.
+    if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
+    return result;
+  } catch (error) {
+    rollBack();
+    throw error;
+  }
+};
+
+const restart = (unit: string): void => {
+  if (!isLiveUnit(unit)) refuse(`not a unit this file restarts: ${unit}`);
+  run('systemctl', ['restart', unit]);
+};
+
+const status = (unit: string): string => {
+  if (!isLiveUnit(unit)) refuse(`not a unit this file reads: ${unit}`);
+  return ['ActiveState', 'SubState', 'MainPID', 'NRestarts', 'FragmentPath']
+    .map(property => `${property}=${unitValue(unit, property)}`)
+    .join(' ');
+};
+
+export const main = async (argv: string[]): Promise<number> => {
+  try {
+    const [verb, argument] = argv;
+    // Each verb takes what it takes and not one word more: a stray argument used to reach the deploy
+    // below, because three names were destructured and `deploy x` leaves the third undefined.
+    const takes = verb === 'restart' || verb === 'status' ? 1 : 0;
+    if (verb !== 'deploy' && verb !== 'verify' && takes === 0) refuse(USAGE);
+    if (argv.length !== takes + 1) refuse(`${verb} takes ${takes === 1 ? 'a unit' : 'no argument'}, and nothing else`);
+    if (verb === 'deploy') {
+      console.log(JSON.stringify(await deploy(), null, 2));
+      return 0;
+    }
+    if (verb === 'verify') {
+      // What is installed is what the current release contains, and it is root's file.
+      const sha = run('git', ['--git-dir', MIRROR, 'rev-parse', 'refs/remotes/origin/main']);
+      for (const unit of LIVE_UNITS) {
+        const installed = readFileSync(join(SYSTEMD, unit), 'utf8');
+        if (installed !== readFileSync(unitFileOf(sha, unit), 'utf8')) refuse(`${unit} on the box differs from ${sha}`);
+      }
+      console.log(`both units on the box match ${sha}`);
+      return 0;
+    }
+    if (verb === 'restart') {
+      if (!argument) refuse('restart takes a unit');
+      restart(argument);
+      console.log(`${argument}: ${status(argument)}`);
+      return 0;
+    }
+    if (verb === 'status') {
+      if (!argument) refuse('status takes a unit');
+      console.log(status(argument));
+      return 0;
+    }
+    return refuse(USAGE);
+  } catch (error) {
+    if (error instanceof Refusal) {
+      console.error(`card-machine-host: ${error.message}`);
+      return error.status;
+    }
+    throw error;
+  }
+};
+
+if (process.argv[1] && import.meta.filename === process.argv[1]) {
+  process.exit(await main(process.argv.slice(2)));
+}

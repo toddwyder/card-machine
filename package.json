@@ -20,6 +20,7 @@
     "server:doctor": "node scripts/server/doctor.ts",
     "server:provision": "node scripts/server/provision-host.ts",
     "server:units": "node scripts/server/install-units.ts",
+    "server:lockdown": "node scripts/server/lockdown.ts",
     "test:e2e": "e2e run"
   },
   "dependencies": {

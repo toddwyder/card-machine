@@ -42,11 +42,13 @@ export interface Finding {
   message: string;
 }
 
-// Units whose whole job is to stay up. Mission control is ubuntu's user unit; the proxy is a system
-// unit, because it holds the Command Code key as a credential.
+// Units whose whole job is to stay up. Both are system units now, and neither runs as a person:
+// the proxy runs as card-machine, which holds the keys, and mission control as card-view, which
+// holds nothing. Mission control moved out of the operator's user manager because a unit under it
+// could be restarted by any process running as ubuntu, with no privileged step at all.
 export const LONG_LIVED_UNITS: Array<{ name: string; scope: 'system' | 'user' }> = [
   { name: 'card-machine-mastra.service', scope: 'system' },
-  { name: 'card-machine-run-view.service', scope: 'user' },
+  { name: 'card-machine-run-view.service', scope: 'system' },
 ];
 
 // `NRestarts` counts every restart since the unit last started, so on its own it says nothing about

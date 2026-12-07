@@ -15,6 +15,26 @@ import { proxyTokens, type ProxyTokens, type UnitToken } from './proxy-tokens.ts
 export const PROXY_PROVIDER_NAME = 'CommandCode';
 export const DEFAULT_PROXY_URL = 'http://127.0.0.1:4477/v1';
 export const UNIT_WRAPPER = '/usr/local/sbin/card-machine-run';
+// The wrapper is not setuid, and the machine must reach it as its own user: one sudoers rule names
+// it, and `-n` makes a missing rule a failure instead of a prompt on a terminal nobody is watching.
+export const SUDO = '/usr/bin/sudo';
+
+/**
+ * How to call the wrapper: directly as root, through `sudo -n` otherwise.
+ *
+ * `card-machine` starts, runs and stops units, and it may only do that as root through the one
+ * sudoers rule, so a plain spawn fails with "Interactive authentication required". A test passes its
+ * own fake wrapper and gets a plain call, because nothing about a fake needs elevating.
+ */
+export function wrapperCommand(
+  args: string[],
+  options: { wrapper?: string; uid?: number } = {},
+): { command: string; args: string[] } {
+  const wrapper = options.wrapper ?? UNIT_WRAPPER;
+  const uid = options.uid ?? process.getuid?.() ?? 0;
+  if (wrapper !== UNIT_WRAPPER || uid === 0) return { command: wrapper, args };
+  return { command: SUDO, args: ['-n', wrapper, ...args] };
+}
 
 // The SDK rewrites a settings file whose `preferences.previewLines` is not a number, which would
 // break the hash taken when the run generated it, so write the SDK's own default here.
@@ -112,15 +132,29 @@ export function unitSettingsPath(runDirectory: string, unit: string): string {
   return join(runDirectory, 'agents', unit, 'settings.json');
 }
 
-/** Mint a token for `unit`, write its settings, and hand back the path and the token. */
+/**
+ * Mint a token for `unit`, write its settings, and hand back the path and the token.
+ *
+ * A run-tools server can be hosted in a process other than the proxy — a scene harness, a check, a
+ * future card run — and a token it mints itself is one the live proxy has never seen: the tokens
+ * live in the proxy's memory. So such a server hands in the token the proxy already knows (the
+ * operator's own) and the url it answers on, and the unit reaches the running proxy instead of a
+ * second one built for the test.
+ */
 export function settingsForUnit(
   runDirectory: string,
   unit: string,
   models: string[] = [],
   tokens: ProxyTokens = proxyTokens,
+  liveProxy: { url?: string; token?: string } = {},
 ): { path: string; token: UnitToken } {
-  const token = mintUnitToken(unit, tokens);
-  const path = writeGeneratedSettings(unitSettingsPath(runDirectory, unit), generatedSettings({ token: token.token, models }));
+  const token: UnitToken = liveProxy.token
+    ? { token: liveProxy.token, unit, expiresAt: null }
+    : mintUnitToken(unit, tokens);
+  const path = writeGeneratedSettings(
+    unitSettingsPath(runDirectory, unit),
+    generatedSettings({ token: token.token, models, proxyUrl: liveProxy.url }),
+  );
   return { path, token };
 }
 
@@ -155,10 +189,11 @@ export interface StartUnitInput {
 }
 
 function runWrapper(args: string[], wrapper = UNIT_WRAPPER): SpawnSyncReturns<string> {
-  const result = spawnSync(wrapper, args, { encoding: 'utf8', env: process.env });
+  const call = wrapperCommand(args, { wrapper });
+  const result = spawnSync(call.command, call.args, { encoding: 'utf8', env: process.env });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${wrapper} ${args.join(' ')} failed: ${(result.stderr || result.stdout || '').trim()}`);
+    throw new Error(`${call.command} ${call.args.join(' ')} failed: ${(result.stderr || result.stdout || '').trim()}`);
   }
   return result;
 }
@@ -212,9 +247,12 @@ export function runUnit(input: RunUnitInput): Promise<RunUnitResult> {
   if (input.command.length === 0) throw new Error('A unit needs a command.');
   const wrapper = input.wrapper ?? UNIT_WRAPPER;
   const maxSeconds = input.maxSeconds && input.maxSeconds > 0 ? Math.floor(input.maxSeconds) : 600;
-  const args = ['run', input.role, input.unit, '--max-seconds', String(maxSeconds), '--', ...input.command];
+  const call = wrapperCommand(
+    ['run', input.role, input.unit, '--max-seconds', String(maxSeconds), '--', ...input.command],
+    { wrapper },
+  );
   return new Promise<RunUnitResult>((resolve, reject) => {
-    const child = spawn(wrapper, args, {
+    const child = spawn(call.command, call.args, {
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       // Over the unit's own cap, so the unit stops itself first and this only covers a stuck wrapper.
@@ -254,10 +292,20 @@ export function listRunUnits(runId: string, wrapper = UNIT_WRAPPER): string[] {
   const result = runWrapper(['list', `card-${runId}-*`], wrapper);
   const units: string[] = [];
   for (const line of result.stdout.split('\n')) {
-    const name = firstWord(line);
+    // systemctl names a unit by its file, `card-run1-owner-1.service`, while everything the run hands
+    // around — systemd-run, systemctl, the run directory — uses the bare name. Strip the suffix
+    // here so the caller gets names it can pass straight back to the wrapper.
+    const name = withoutUnitSuffix(firstWord(line));
     if (name && isUnitName(name)) units.push(name);
   }
   return units;
+}
+
+const UNIT_SUFFIX = '.service';
+
+/** `card-run1-owner-1.service` as `card-run1-owner-1`; anything else unchanged. */
+function withoutUnitSuffix(name: string): string {
+  return name.endsWith(UNIT_SUFFIX) ? name.slice(0, -UNIT_SUFFIX.length) : name;
 }
 
 export interface UnitProbe {

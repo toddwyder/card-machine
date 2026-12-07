@@ -67,6 +67,8 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/server/doctor\\.ts$',
   '^scripts/server/provision-host\\.ts$',
   '^scripts/server/install-units\\.ts$',
+  // One-way and run by hand exactly once, so nothing imports it: named in package.json.
+  '^scripts/server/lockdown\\.ts$',
   // The deploy's first step, named by path from .github/workflows/deploy-mission-control.yml.
   '^scripts/server/deploy-checkout\\.ts$',
   // The route check, run by hand or as the last step of a card run, named rather than imported.

@@ -164,6 +164,43 @@ test('a recovered turn that re-issues the same start under a new id does not sta
   });
 });
 
+test('a started owner gets an absolute host script, because a started unit has no working directory', async () => {
+  const { config } = tempRun();
+  delete config.hostCommand;
+  const commands: string[][] = [];
+  const deps = {
+    startUnit: ((call: { command: string[] }) => {
+      commands.push(call.command);
+      return { started: true };
+    }) as never,
+    probeUnit: ((input: { unit: string }) => ({ unit: input.unit, active: false })) as never,
+  };
+  const tools = createRunTools(config, deps);
+  await tools.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-abs', brief: 'Card.' });
+
+  assert.equal(commands.length, 1);
+  const script = commands[0][commands[0].indexOf('--experimental-strip-types') + 1];
+  assert.ok(script.startsWith('/'), `the host script is absolute: ${script}`);
+  assert.ok(statSync(script).isFile(), `the host script exists: ${script}`);
+});
+
+test('a run hosted beside the live proxy gives its owner the proxy token the live proxy already knows', async () => {
+  const { config, root } = tempRun();
+  const tokenFile = join(root, 'hand-token');
+  writeFileSync(tokenFile, 'card-hand-token\n', { mode: 0o600 });
+  config.liveProxy = { url: 'http://127.0.0.1:4477/v1', tokenFile };
+
+  const { deps } = fakes();
+  const tools = createRunTools(config, deps);
+  await tools.definitions.find(t => t.name === 'spawn_owner')!.run({ toolCallId: 'call-live', brief: 'Card.' });
+
+  const written = JSON.parse(
+    readFileSync(join(config.runDirectory, 'agents', 'card-run-test-owner-1', 'settings.json'), 'utf8'),
+  ) as { customProviders: { apiKey: string; url: string }[] };
+  assert.equal(written.customProviders[0]?.url, 'http://127.0.0.1:4477/v1');
+  assert.equal(written.customProviders[0]?.apiKey, 'card-hand-token');
+});
+
 test('an MCP client over the run-tools socket starts one owner through the proxy', async () => {
   const { config } = tempRun();
   const { started, deps } = fakes();
