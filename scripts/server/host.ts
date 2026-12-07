@@ -503,6 +503,17 @@ export const main = async (argv: string[]): Promise<number> => {
       if (!existsSync(SELF_PATH) || readFileSync(SELF_PATH, 'utf8').trim() !== merged.trim()) {
         refuse(`${SELF_PATH} on the box is not ${sha}'s loader: a deploy runs the installed file, so main cannot reach it`);
       }
+      // The loader falls back to the release behind `current`, and that release is the box's only way
+      // back when a payload will not start. A fallback that names nothing, or a release the prune has
+      // since removed, is a repair path that only looks present, so it is checked here. A box holding
+      // a single release has nothing to fall back to yet and that is not a fault.
+      const releases = readdirSync(join(RELEASES, 'releases'));
+      if (releases.length > 1) {
+        const fallback = join(RELEASES, 'previous');
+        if (!existsSync(fallback)) refuse(`${fallback} is missing, so a payload that will not start leaves no way back`);
+        const target = realpathSync(fallback);
+        if (!existsSync(join(target, LOADER_PAYLOAD))) refuse(`${fallback} names ${target}, which has no deploy tool to run`);
+      }
       // Asked through the installed file and the shim, so this covers the loader, the symlink and the
       // payload it chooses, in the shape the deploy job runs it.
       const answer = run(HOST_TOOL, [HANDSHAKE]);
