@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
+import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, handOverSealedSecrets, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
 
@@ -230,4 +230,42 @@ test('the entry check sees through a symlink to this file', t => {
   symlinkSync(cli, throughLink);
   const answer = execFileSync(process.execPath, [throughLink, '--handshake'], { encoding: 'utf8', cwd: root }).trim();
   assert.equal(answer, 'ok');
+});
+
+// The deploy job runs `card-machine-host deploy | tee /tmp/card-deploy.json` and parses that file as
+// the deploy's report. One line of commentary on stdout would turn a deploy that published into a
+// failed step, so this proves the handoff is silent there whatever it found, and that what it did
+// say is in the result the job reads.
+test('the sealed-secret handoff says nothing on stdout, and reports what it did', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'card-host-sealed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sealed = join(root, 'sealed');
+  mkdirSync(sealed);
+  // Not an envelope, so this is the path where the handoff has something to say about an entry it
+  // could not open. It is left in place and named in the result rather than thrown or printed.
+  writeFileSync(join(sealed, 'junk.json'), '{"not":"an envelope"}\n');
+
+  const written: string[] = [];
+  const writing = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    written.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write;
+  let result: ReturnType<typeof handOverSealedSecrets>;
+  try {
+    result = handOverSealedSecrets({ directory: join(root, 'keys'), sealed });
+  } finally {
+    process.stdout.write = writing;
+  }
+
+  assert.deepEqual(written, [], 'the deploy report is on stdout and nothing else may be');
+  assert.deepEqual(result.taken, []);
+  assert.equal(result.refused.length, 1);
+  assert.equal(result.refused[0].envelope, 'junk.json');
+  // The public half travels in the same report, so the person sealing never runs anything on the box.
+  const published = JSON.parse(result.publishedKey) as Record<string, unknown>;
+  assert.equal(published.kty, 'EC');
+  assert.equal(published.d, undefined, 'a private key in the deploy report is the whole leak');
+  // Silence is only safe if the drop directory is still a drop directory.
+  assert.equal(statSync(sealed).mode & 0o7777, 0o1733);
 });

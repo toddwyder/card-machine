@@ -30,6 +30,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SEALED_DIRECTORY, hostKeys, publishableKey, takeIn } from './secret-zero.ts';
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
 export const MIRROR = '/opt/card-machine/git/card-machine.git';
@@ -309,7 +310,45 @@ export interface DeployResult {
   viewMainPid: number;
   proxyRevision: string;
   servedBuildId: string;
+  /** The public halves of the sealed secrets, in a form a person can seal to. Never a private key. */
+  sealedSecrets: { publishedKey: string; taken: string[]; refused: { envelope: string; reason: string }[] };
 }
+
+// Sealed envelopes are opened here because this is already root, already gated by origin/main, and
+// already the only thing a merge can change. Four properties matter and each is deliberate:
+//
+//   * It cannot fail the deploy. A handoff that is wrong is a handoff nobody has made yet, and a
+//     deploy that refuses over it would take mission control down for a token no service needs yet.
+//     The outcome is in the result instead, which is what the deploy log shows.
+//   * It is the only way a root-only file appears without a person at a console. Adding a sudo verb
+//     for it would widen the privileged surface for something that happens once per rotation.
+//   * The published key is in the same result, so the person who seals does not have to run anything
+//     on the box to learn where to send the envelope.
+//   * It says nothing on stdout. The deploy job tees stdout into the report it parses as JSON, so one
+//     line here would turn a published deploy into a failed step. What it took and what it left is
+//     the result below, which the job reads; a hard failure alone says anything, and says it on
+//     stderr, which the job does not pipe.
+export const handOverSealedSecrets = (options: { directory?: string; sealed?: string } = {}): DeployResult['sealedSecrets'] => {
+  const sealed = options.sealed ?? SEALED_DIRECTORY;
+  try {
+    // Anything may create a file here and nobody may list or replace another's, so the drop directory
+    // can be written by the user mission control runs as and read only by root.
+    mkdirSync(sealed, { recursive: true, mode: 0o733 });
+    chmodSync(sealed, 0o1733);
+    const keys = hostKeys(options.directory);
+    const taken = takeIn({ keys, directory: sealed });
+    return {
+      publishedKey: publishableKey(keys),
+      taken: taken.taken.map(entry => `${entry.slot} -> ${entry.path}`),
+      refused: taken.refused,
+    };
+  } catch (error) {
+    // Said once, on stderr, and the deploy continues.
+    const reason = (error as Error).message;
+    console.error(`could not take in sealed secrets: ${reason}`);
+    return { publishedKey: '', taken: [], refused: [{ envelope: '', reason }] };
+  }
+};
 
 // Mission control is a Next.js app, and the build id it serves is in the RSC payload of /control.
 const servedBuildId = async (): Promise<string> => {
@@ -429,6 +468,7 @@ export const deploy = async (): Promise<DeployResult> => {
       viewMainPid: Number(unitValue(VIEW_UNIT, 'MainPID')),
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
+      sealedSecrets: handOverSealedSecrets(),
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
