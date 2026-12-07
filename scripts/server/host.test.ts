@@ -7,12 +7,19 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, VIEW_UNIT, isCommitSha, isLiveUnit, releaseDirectory, USAGE } from './host.ts';
+import { LIVE_UNITS, PROXY_UNIT, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, releaseDirectory, USAGE } from './host.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
+
+const GIT_ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
+
+const git = (cwd: string, args: string[]): string =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', env: GIT_ENV }).trim();
 
 function host(...args: string[]): { status: number; stdout: string; stderr: string } {
   try {
@@ -77,4 +84,32 @@ test('a verb with no argument, or one with too many, is refused with the usage',
   const unknown = host('systemctl-stop-everything');
   assert.equal(unknown.status, 64);
   assert.ok(unknown.stderr.includes(USAGE.split('\n')[0]), 'a refusal says what the tool does do');
+});
+
+// The first live deploy died in `git archive` with ENOBUFS: the tree was larger than the megabyte
+// execFileSync keeps by default, and the release was never exported. The tree this file exports is
+// whatever main is, so the test writes one bigger than that default and requires it intact.
+test('a tree larger than the default pipe buffer is exported whole', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-host-export-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const work = join(root, 'work');
+  git(root, ['init', '--quiet', work]);
+  git(work, ['config', 'user.email', 'test@example.com']);
+  git(work, ['config', 'user.name', 'test']);
+  const large = Buffer.alloc(4 * 1024 * 1024, 'x');
+  writeFileSync(join(work, 'machine.tar'), large);
+  writeFileSync(join(work, 'README.md'), 'a small file beside it\n');
+  git(work, ['add', '--all']);
+  git(work, ['commit', '--quiet', '--message', 'the tree']);
+  const sha = git(work, ['rev-parse', 'HEAD']);
+
+  const mirror = join(root, 'mirror.git');
+  execFileSync('git', ['clone', '--quiet', '--bare', work, mirror], { encoding: 'utf8', env: GIT_ENV });
+
+  const release = join(root, 'release');
+  exportTree(sha, release, mirror);
+
+  assert.equal(statSync(join(release, 'machine.tar')).size, large.length);
+  assert.equal(execFileSync('cat', [join(release, 'README.md')], { encoding: 'utf8' }), 'a small file beside it\n');
 });
