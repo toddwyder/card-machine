@@ -20,7 +20,7 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { HOST_TOOL as HOST_TOOL_CONSTANT, LOCKDOWN_FILE, PROXY_UNIT, VIEW_UNIT } from './host.ts';
+import { HOST_TOOL as HOST_TOOL_CONSTANT, LOCKDOWN_FILE, PROXY_UNIT, RUNUSER, VIEW_UNIT } from './host.ts';
 
 const HOST_TOOL = HOST_TOOL_CONSTANT;
 
@@ -41,7 +41,7 @@ const asRoot = (attempt: string, command: string, args: string[]): string => {
   }
 };
 
-const ubuntuSudoList = (): string => asRoot('reading what ubuntu may run', 'runuser', ['-u', 'ubuntu', '--', 'sudo', '-n', '-l']);
+const ubuntuSudoList = (): string => asRoot('reading what ubuntu may run', RUNUSER, ['-u', 'ubuntu', '--', 'sudo', '-n', '-l']);
 
 const main = (argv: string[]): void => {
   if (process.getuid?.() !== 0) refuse('run this as root: sudo pnpm run server:lockdown --apply');
