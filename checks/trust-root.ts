@@ -49,6 +49,7 @@ export const ROOT_ENTRIES: { path: string; why: string }[] = [
   { path: 'scripts/server/lockdown.ts', why: 'run by hand as root, once: removes the blanket sudo grant' },
   { path: 'scripts/server/doctor.ts', why: 'run by hand as root: reads every home on the box' },
   { path: 'scripts/server/secret-zero.ts', why: 'opens sealed envelopes into root-only paths during the deploy' },
+  { path: 'scripts/server/executors.ts', why: 'creates accounts and installs units as root during the deploy' },
 ];
 
 export interface Finding {

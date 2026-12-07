@@ -31,6 +31,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEALED_DIRECTORY, hostKeys, publishableKey, takeIn } from './secret-zero.ts';
+import { provisionExecutors } from './executors.ts';
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
 export const MIRROR = '/opt/card-machine/git/card-machine.git';
@@ -312,6 +313,12 @@ export interface DeployResult {
   servedBuildId: string;
   /** The public halves of the sealed secrets, in a form a person can seal to. Never a private key. */
   sealedSecrets: { publishedKey: string; taken: string[]; refused: { envelope: string; reason: string }[] };
+  /**
+   * Which Executor instances are serving out of this release, and what the others still lack. Nothing
+   * in the deploy depends on it: an instance that is not ready is one whose token nobody has sealed
+   * yet, which is the state this box is in on the day the code lands.
+   */
+  executors: { ready: string[]; waiting: { instance: string; missing: string[] }[] };
 }
 
 // Sealed envelopes are opened here because this is already root, already gated by origin/main, and
@@ -469,10 +476,14 @@ export const deploy = async (): Promise<DeployResult> => {
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
       sealedSecrets: handOverSealedSecrets(),
+      executors: { ready: [], waiting: [] },
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
     if (!(result.proxyMainPid > 0) || !(result.viewMainPid > 0)) refuse('a restarted unit has no main process');
+    // Only a release that has answered is one an Executor may be pointed at. Started before the checks
+    // above, an instance would be serving a release the deploy is about to roll back.
+    result.executors = provisionExecutors();
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
