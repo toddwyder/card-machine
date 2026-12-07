@@ -31,6 +31,15 @@ LoadCredentialEncrypted=github-verifier-key:/etc/credstore.encrypted/card-machin
 LoadCredentialEncrypted=linear-token:/etc/credstore.encrypted/card-machine.linear-token.cred
 LoadCredentialEncrypted=command-code-key:/etc/credstore.encrypted/card-machine.command-code-key.cred
 LoadCredentialEncrypted=hand-token:/etc/credstore.encrypted/card-machine.hand-token.cred
+# The one privileged line on this box, and the only thing that repairs the deploy tool without a
+# person: systemd's `+` runs this single line as root even though the service runs as card-machine. It
+# copies the loader from the release `current` names to /usr/local/lib/card-machine/host.ts, but only
+# after the copy answers its handshake. The `-` before it means a failure is not a failure of this
+# unit either, including the file being missing: a repair that cannot be made must not become an
+# outage, and the proxy has to start even on a box with no release. checks/units.ts allows one
+# directive of this shape in one unit and no other, so this cannot be copied into another unit or
+# used to run anything else.
+ExecStartPre=-+/usr/local/bin/node /srv/card-machine/current/scripts/server/install-tool.ts
 ExecStart=/usr/local/bin/node machine/mastra-server.ts
 Restart=always
 RestartSec=5

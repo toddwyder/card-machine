@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { REQUIRED_UNITS, UNITS_DIRECTORY, checkUnits, parseUnitText, valueOf } from './units.ts';
+import { REPAIR_DIRECTIVE, REQUIRED_UNITS, UNITS_DIRECTORY, checkUnits, parseUnitText, valueOf } from './units.ts';
 
 const repoRoot = join(import.meta.dirname, '..');
 const cli = join(import.meta.dirname, 'units.ts');
@@ -30,10 +30,19 @@ WantedBy=default.target
 function fixture(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'units-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const write = (file: string, content: string) => {
+  const writeRaw = (file: string, content: string) => {
     mkdirSync(join(root, UNITS_DIRECTORY, file, '..'), { recursive: true });
     writeFileSync(join(root, UNITS_DIRECTORY, file), content);
   };
+  // The proxy unit carries the one privileged line the box repairs itself with, and the gate requires
+  // it, so every fixture that writes that unit gets it unless the test is about that line itself.
+  const write = (file: string, content: string) =>
+    writeRaw(
+      file,
+      file === 'card-machine-mastra.service' && !content.includes(REPAIR_DIRECTIVE)
+        ? content.replace('[Service]\n', `[Service]\n${REPAIR_DIRECTIVE}\n`)
+        : content,
+    );
   const writeAll = () => {
     write('card-machine-run-view.service', GOOD_SERVICE);
     write('card-machine-mastra.service', GOOD_SERVICE);
@@ -42,7 +51,7 @@ function fixture(t: { after: (fn: () => void) => void }) {
       GOOD_SERVICE.split('[Install]')[0]!.trimEnd() + '\n',
     );
   };
-  return { root, write, writeAll };
+  return { root, write, writeRaw, writeAll };
 }
 
 test('reads sections, key=value lines and comments the way systemd does', () => {
@@ -185,4 +194,37 @@ test('a credential named without its .cred suffix fails, because systemd would l
 
 test('the checked-in units give every credential a file systemd will find', () => {
   assert.deepEqual(checkUnits(repoRoot), []);
+});
+
+// A later merge could put anything behind a `+` and have root run it, which is the same power as
+// installing a unit by hand. So the gate names the one line that may do it, by its whole text.
+test('a privileged directive fails unless it is the pinned repair line in the proxy unit', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.writeRaw('card-machine-mastra.service', GOOD_SERVICE.replace('ExecStart=', `ExecStartPre=+/bin/sh -c 'rm -rf /srv/card-machine'\nExecStart=`));
+  const swapped = checkUnits(f.root);
+  assert.ok(swapped.some(finding => finding.message.includes('runs it with privileges')), JSON.stringify(swapped));
+
+  f.writeAll();
+  f.writeRaw('card-machine-run-view.service', GOOD_SERVICE.replace('ExecStart=', `${REPAIR_DIRECTIVE}\nExecStart=`));
+  const moved = checkUnits(f.root);
+  assert.ok(moved.some(finding => finding.message.includes('runs it with privileges')), JSON.stringify(moved));
+
+  f.writeAll();
+  f.writeRaw('card-machine-mastra.service', GOOD_SERVICE);
+  const absent = checkUnits(f.root);
+  assert.ok(absent.some(finding => finding.message.includes('cannot repair its own deploy tool')), JSON.stringify(absent));
+});
+
+test('a unit that runs as root outright fails, because then every line it has runs as root', t => {
+  const f = fixture(t);
+  f.writeAll();
+  f.write('card-machine-run-view.service', GOOD_SERVICE.replace('Type=simple', 'Type=simple\nUser=root'));
+  const findings = checkUnits(f.root);
+  assert.ok(findings.some(finding => finding.message.includes('runs the whole unit as root')), JSON.stringify(findings));
+});
+
+test('the checked-in units run as root only through the one repair line', () => {
+  const findings = checkUnits(repoRoot).filter(finding => finding.message.includes('privileges') || finding.message.includes('as root'));
+  assert.deepEqual(findings, []);
 });

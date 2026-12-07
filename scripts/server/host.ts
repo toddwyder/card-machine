@@ -15,9 +15,13 @@
 // commit on the public repository. ubuntu holds one sudoers rule, for this file, and nothing else.
 //
 // Installed as /usr/local/sbin/card-machine-host (root:root 0755) by scripts/server/provision-host.ts.
-// The file behind that shim, /usr/local/lib/card-machine/host.ts, replaces itself at the end of every
-// deploy with the copy from the commit it published: once the box has been provisioned, a merge to
-// main is the only thing that can change what root does here, including this file.
+// The file behind that shim, /usr/local/lib/card-machine/host.ts, is a fixed loader: it runs the copy
+// of this file inside the release `current` names, so the privileged code is always the commit that is
+// serving. A merge to main is the only thing that can change what root does here, and it changes it on
+// the next deploy instead of one deploy late. scripts/server/loader.ts is the loader.
+// On 7 Dec the installed file was the 19599 byte tool from a September release, so the release prune
+// merged in #128 could never run and six releases filled the disk to 90%. That is the class this
+// change closes: a tool that has to replace itself, with nothing else allowed to replace it.
 // Run by .github/workflows/deploy-mission-control.yml as `sudo card-machine-host deploy`.
 //
 // Every verb takes a fixed shape. There is no shell in the path: the arguments are a list, the units
@@ -43,6 +47,10 @@ export const RUNUSER = '/usr/sbin/runuser';
 // provisoner, the tool and the lockdown agree on them.
 export const HOST_TOOL = '/usr/local/sbin/card-machine-host';
 export const LOCKDOWN_FILE = '/etc/sudoers.d/90-cloud-init-users';
+// Asked of any file before it is run in a place a bad file would be fatal: it prints `ok` only if the
+// file parses, resolves its imports and reaches its top level. The loader asks the payload, the
+// repair step asks the loader, and `verify` asks the installed tool through the shim.
+export const HANDSHAKE = '--handshake';
 export const PROXY_UNIT = 'card-machine-mastra.service';
 export const VIEW_UNIT = 'card-machine-run-view.service';
 
@@ -54,7 +62,8 @@ export const LIVE_UNITS = [PROXY_UNIT, VIEW_UNIT];
 export const USAGE = `usage: card-machine-host deploy
        card-machine-host restart <${LIVE_UNITS.join('|')}>
        card-machine-host status <${LIVE_UNITS.join('|')}>
-       card-machine-host verify`;
+       card-machine-host verify
+       card-machine-host ${HANDSHAKE}`;
 
 export class Refusal extends Error {
   readonly status = 64;
@@ -133,45 +142,31 @@ export const fetchMainTip = (): string => {
   return sha;
 };
 
-// The deploy is the only thing on this box that runs as root, and it is the only thing that could
-// install a newer deploy: since the lockdown, ubuntu holds one sudoers rule naming six argument
-// lists, and none of them writes a file. That is the right shape for a barrier and the wrong shape
-// for a repair — a fix to this file, merged and deployed, would run the old file for ever, and the
-// box would have no way to gain a fix at all. So the deploy installs itself from the commit it
-// published.
+// The installed tool is a loader, not a copy of this file, so the deploy does not install itself.
+// scripts/server/loader.ts sits at SELF_PATH and runs the copy of this file inside the release
+// `current` names. That is what makes a fix reach the box: the loader always runs the tool main has,
+// so a merge that changes this file changes what the next deploy does.
 //
-// This widens nothing. The content is read from the root-owned mirror at `sha`, the same commit the
-// services are about to run, and the bytes are written as root to the path root already owns. A
-// builder cannot reach it without a merge to main, which is exactly the rule the rest of the release
-// follows; what merges does reach root here it already reached as a unit file two lines below.
+// What the deploy still has to prove is that the payload it is about to publish can start, because
+// the loader will run it on the next deploy and a payload that cannot reach its top level would leave
+// the box unable to deploy at all. The release's own copy is asked the same question the loader asks.
 export const SELF_PATH = '/usr/local/lib/card-machine/host.ts';
+export const LOADER_SOURCE = 'scripts/server/loader.ts';
+export const LOADER_PAYLOAD = 'scripts/server/host.ts';
 
-// Installed beside the running file, asked a question it must be able to answer, and only then moved
-// into place in one step. A write straight over the living file would leave this box with no deploy at
-// all if it stopped halfway through, and a file that cannot answer is not a deploy tool.
-export const installSelf = (
-  sha: string,
-  destination: string = SELF_PATH,
-  mirror: string = MIRROR,
-  node: string = process.execPath,
-): boolean => {
-  const source = run('git', ['--git-dir', mirror, 'show', `${sha}:scripts/server/host.ts`]);
-  if (existsSync(destination) && readFileSync(destination, 'utf8').trim() === source) return false;
-  // Named with a `.ts` ending: node decides whether to strip types by the file's extension, and a
-  // temp name without one is a file node will not read at all. The deploy's checkout mover died
-  // exactly that way tonight, in the one step that had already published.
-  const beside = `${destination}.next.ts`;
-  rmSync(beside, { force: true });
-  writeFileSync(beside, source, { mode: 0o644 });
-  try {
-    const answer = run(node, [beside, 'status', PROXY_UNIT]);
-    if (!answer.includes(PROXY_UNIT)) throw new Error(`it answered "${answer}"`);
-  } catch (error) {
-    rmSync(beside, { force: true });
-    refuse(`the tool at ${sha} cannot answer: ${(error as Error).message}`);
-  }
-  renameSync(beside, destination);
-  return true;
+export const assertPayloadAnswers = (release: string, node: string = process.execPath): void => {
+  const payload = join(release, LOADER_PAYLOAD);
+  if (!existsSync(payload)) refuse(`${release} has no ${LOADER_PAYLOAD}, so there is nothing for the loader to run`);
+  // A payload that exits non-zero never reaches the comparison: `run` throws with the child's own
+  // error, which says nothing about which release it came from. Both outcomes are the same refusal.
+  const answer = ((): string => {
+    try {
+      return run(node, [payload, HANDSHAKE]);
+    } catch (error) {
+      return refuse(`the deploy tool in ${release} did not answer ${HANDSHAKE}: ${(error as Error).message}`);
+    }
+  })();
+  if (answer !== 'ok') refuse(`the deploy tool in ${release} answered "${answer}", not ok`);
 };
 
 // The tree, without the parts that are a build rather than source: .git is the mirror's, and
@@ -373,6 +368,10 @@ export const deploy = async (): Promise<DeployResult> => {
     run('chown', ['-R', `${VIEW_USER}:${VIEW_USER}`, cache]);
   }
 
+  // The loader will run this file on the next deploy, so this is the last moment it can be shown to
+  // start. Asked before the symlink moves: a release that cannot answer is not published.
+  assertPayloadAnswers(release);
+
   // The proxy is smoke-tested from the release before the live one is replaced: this process is
   // reachable only through 4477, so a release that cannot answer would end the deploy session too.
   await smokeReleaseProxy(release, sha);
@@ -385,6 +384,19 @@ export const deploy = async (): Promise<DeployResult> => {
   rmSync(next, { force: true });
   symlinkSync(release, next);
   renameSync(next, CURRENT);
+
+  // And the release the loader falls back to when the payload in `current` will not start. Written
+  // after the switch and before any unit restarts, so a loader that runs during this deploy already
+  // has somewhere to go back to. The prune below keeps this release for the same reason.
+  const fallback = join(RELEASES, 'previous');
+  const fallbackNext = `${fallback}.new`;
+  rmSync(fallbackNext, { force: true });
+  if (previousRelease) {
+    symlinkSync(previousRelease, fallbackNext);
+    renameSync(fallbackNext, fallback);
+  } else {
+    rmSync(fallback, { force: true });
+  }
 
   for (const unit of LIVE_UNITS) installUnit(sha, unit);
   run('systemctl', ['daemon-reload']);
@@ -424,15 +436,12 @@ export const deploy = async (): Promise<DeployResult> => {
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
-    // And the tool that did all of this becomes the tool main has. Last, after the box has been shown
-    // to work, and never fatal: a deploy that published is a success whatever this decides.
-    try {
-      if (installSelf(sha)) console.error(`the deploy tool is now ${sha}'s copy; it runs the next deploy`);
-    } catch (error) {
-      console.error(`kept the installed deploy tool: ${(error as Error).message}`);
-    }
+    // There is no self install here any more. The installed file is the loader, and the restart above
+    // started it from this release; scripts/server/install-tool.ts, run as root by the unit's one
+    // privileged line, is what puts the loader's own copy in place if it is ever missing or stale.
     // Only now, with both units answering from this release, is anything else safe to delete. The
-    // release just switched away from stays: it is what a failed deploy returns to.
+    // release just switched away from stays: it is what a failed deploy returns to, and what the
+    // loader falls back to if the payload here will not start.
     try {
       pruneReleases([sha, previousRelease ?? ''], readdirSync(join(RELEASES, 'releases')));
     } catch (error) {
@@ -461,6 +470,14 @@ const status = (unit: string): string => {
 export const main = async (argv: string[]): Promise<number> => {
   try {
     const [verb, argument] = argv;
+    // The loader asks this of a payload before it runs one, and the install step asks it of a loader
+    // before moving it into place: it proves the file parses, resolves its imports and reaches its
+    // top level, without touching a unit or a release.
+    if (verb === HANDSHAKE) {
+      if (argv.length !== 1) refuse(`${HANDSHAKE} takes no argument`);
+      console.log('ok');
+      return 0;
+    }
     // Each verb takes what it takes and not one word more: a stray argument used to reach the deploy
     // below, because three names were destructured and `deploy x` leaves the third undefined.
     const takes = verb === 'restart' || verb === 'status' ? 1 : 0;
@@ -477,15 +494,20 @@ export const main = async (argv: string[]): Promise<number> => {
         const installed = readFileSync(join(SYSTEMD, unit), 'utf8');
         if (installed !== readFileSync(unitFileOf(sha, unit), 'utf8')) refuse(`${unit} on the box differs from ${sha}`);
       }
-      // The tool that publishes is part of what a box runs, and it is the one thing no merge could
-      // replace while it was installed only by hand: the release that removed old releases was
-      // merged, deployed, and did not run, because the installed tool predated it. A box running a
-      // tool main does not have is a box that cannot carry a fix, so this says so.
-      const merged = run('git', ['--git-dir', MIRROR, 'show', `${sha}:scripts/server/host.ts`]);
-      if (!existsSync(SELF_PATH) || readFileSync(SELF_PATH, 'utf8').trim() !== merged) {
-        refuse(`${SELF_PATH} on the box is not ${sha}'s copy: a deploy runs the installed tool, so main cannot reach it`);
+      // The installed tool is a loader, so what matters is that it is this release's loader and that
+      // it can find a payload to run. Before this change the installed file was a copy of this one,
+      // and it was the one thing no merge could replace: the release prune was merged, deployed, and
+      // did not run, because the installed tool predated it. A box running a tool main does not have
+      // is a box that cannot carry a fix, so this says so.
+      const merged = run('git', ['--git-dir', MIRROR, 'show', `${sha}:${LOADER_SOURCE}`]);
+      if (!existsSync(SELF_PATH) || readFileSync(SELF_PATH, 'utf8').trim() !== merged.trim()) {
+        refuse(`${SELF_PATH} on the box is not ${sha}'s loader: a deploy runs the installed file, so main cannot reach it`);
       }
-      console.log(`both units on the box match ${sha}`);
+      // Asked through the installed file and the shim, so this covers the loader, the symlink and the
+      // payload it chooses, in the shape the deploy job runs it.
+      const answer = run(HOST_TOOL, [HANDSHAKE]);
+      if (answer !== 'ok') refuse(`${HOST_TOOL} ${HANDSHAKE} answered "${answer}"`);
+      console.log(`both units on the box match ${sha} and the deploy tool runs it`);
       return 0;
     }
     if (verb === 'restart') {
