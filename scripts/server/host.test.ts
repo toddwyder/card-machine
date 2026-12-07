@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, releaseDirectory, USAGE } from './host.ts';
+import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, exportTree, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
 
@@ -128,4 +128,43 @@ test('a tree larger than the default pipe buffer is exported whole', (t) => {
 
   assert.equal(statSync(join(release, 'machine.tar')).size, large.length);
   assert.equal(execFileSync('cat', [join(release, 'README.md')], { encoding: 'utf8' }), 'a small file beside it\n');
+});
+
+// A release is about three gigabytes. Keeping every one filled the disk after four merges, and the
+// deploy job is now the only way anything reaches the box. What this must never do is delete the
+// release being served or the one a failed deploy would return to.
+const sha1 = '1'.repeat(40);
+const sha2 = '2'.repeat(40);
+const sha3 = '3'.repeat(40);
+const sha4 = '4'.repeat(40);
+
+test('a deploy removes every release it is not serving and could not return to', () => {
+  const removed: string[] = [];
+  const gone = pruneReleases([sha4, sha3], [sha1, sha2, sha3, sha4], path => removed.push(path));
+
+  assert.deepEqual(gone.slice().sort(), [sha1, sha2]);
+  assert.deepEqual(removed.slice().sort(), [join('/srv/card-machine/releases', sha1), join('/srv/card-machine/releases', sha2)]);
+});
+
+// The newest directory on the box can be a half-built release from a deploy that died. A rule that
+// kept "the newest few" would keep that and delete the release the last deploy published: a
+// fallback that cannot serve in place of one that can.
+test('a half-built release is not kept in place of the one a deploy would return to', () => {
+  const removed: string[] = [];
+  // cefc0de is the 4K directory the first failed deploy left behind; b75f49b is what was serving
+  // before this deploy published.
+  const halfBuilt = 'c'.repeat(40);
+  const previous = 'b'.repeat(40);
+  const gone = pruneReleases([sha4, previous], [halfBuilt, previous, sha4], path => removed.push(path));
+
+  assert.deepEqual(gone, [halfBuilt]);
+  assert.ok(!removed.some(path => path.endsWith(previous)), 'the release a failed deploy returns to stays');
+});
+
+test('a first deploy with nothing to return to still removes only what it is not serving', () => {
+  const removed: string[] = [];
+  const gone = pruneReleases([sha4], ['not-a-sha', sha2, sha4], path => removed.push(path));
+
+  assert.deepEqual(gone, [sha2]);
+  assert.ok(!removed.some(path => path.endsWith('not-a-sha')), 'a directory this file did not name is not its to delete');
 });
