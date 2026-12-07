@@ -14,6 +14,7 @@ import type { IConfiguration } from 'dependency-cruiser';
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
+  '^dashboard/app/start-card\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
 ];
@@ -56,6 +57,8 @@ const CI = [
 // card-machine-mastra.service starts the proxy, which mints the tokens a run unit uses.
 const SERVER_SERVICES = [
   '^machine/agent-host\\.ts$',
+  '^machine/card-run\\.ts$',
+  '^machine/card-run-server\\.ts$',
   '^machine/mastra-server\\.ts$',
   '^machine/unit-runner\\.ts$',
 ];
@@ -99,7 +102,6 @@ export const liveEntries = [
 // Every module PR 1 removes. An import of one of these is a caller the deletion missed,
 // so the guard fails even if the file still exists in a half-applied checkout.
 const deletedModules = [
-  'machine/card-run\\.ts',
   'machine/pull-request-state\\.ts',
   'dashboard/lib/card-session\\.ts',
   'dashboard/lib/ping\\.ts',

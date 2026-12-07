@@ -6,6 +6,9 @@
 // the OpenAI-compatible request to Command Code with the key it read from the service's systemd
 // credential, and answers 401 to anything without a live token.
 //
+// The same process hosts `machine/card-run-server.ts`, the workflow that starts a run: mission
+// control reaches it over a Unix socket, not over a port.
+//
 // Run by `card-machine-mastra.service` as user `card-machine` (PLAN 5a).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -191,4 +194,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.env.MASTRA_SERVER_HOST || DEFAULT_HOST,
     Number(process.env.MASTRA_SERVER_PORT || DEFAULT_PORT),
   );
+  // The card run workflow lives in this process too, so a run survives this listener's restarts
+  // through its store. It is imported late: the proxy must keep serving models even when the
+  // workflow host cannot open its socket, and the proxy carries every agent's model traffic.
+  void import('./card-run-server.ts')
+    .then(async ({ startCardRunServer }) => {
+      const cardRun = await startCardRunServer();
+      console.log(`card run workflow listening on ${cardRun.socketPath}`);
+    })
+    .catch((error: unknown) => {
+      console.error(`card run workflow did not start: ${error instanceof Error ? error.message : String(error)}`);
+    });
 }
