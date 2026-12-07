@@ -28,7 +28,7 @@
 // are named in this file, and a name outside that list is refused before anything runs.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
@@ -531,6 +531,11 @@ export const main = async (argv: string[]): Promise<number> => {
   }
 };
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
+// argv[1] is whatever path the caller typed and import.meta.filename carries symlinks resolved, so
+// the two are only equal when the caller names the real file. A deploy reached through a symlinked
+// path would otherwise do nothing and exit 0, which is indistinguishable from a deploy that worked.
+const entry = process.argv[1] === undefined || !existsSync(process.argv[1]) ? '' : realpathSync(process.argv[1]);
+
+if (entry === import.meta.filename) {
   process.exit(await main(process.argv.slice(2)));
 }

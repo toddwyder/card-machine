@@ -3,12 +3,12 @@
 // the unit it runs in front of.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { HANDSHAKE, HANDSHAKE_ANSWER, installTool } from './install-tool.ts';
+import { HANDSHAKE, HANDSHAKE_ANSWER, installTool, invokedAs } from './install-tool.ts';
 
 const LOADER_TEXT = `export {};\nconsole.log('${HANDSHAKE_ANSWER}');\n`;
 
@@ -72,4 +72,19 @@ test('a release with no loader is an error the caller swallows, not a tool writt
   rmSync(fixture.loader);
   assert.throws(() => installTool(fixture.loader, fixture.tool, process.execPath, () => ({ status: 0, stdout: HANDSHAKE_ANSWER })));
   assert.equal(readFileSync(fixture.tool, 'utf8'), 'export {};\n');
+});
+
+// The unit names the file through /srv/card-machine/current, which is a symlink, and node reports the
+// module's own path with symlinks resolved. The first version compared them directly, so on the real
+// box the step did nothing and exited 0 — a repair that looks like success and repairs nothing.
+test('the entry check sees through the symlink the unit names', t => {
+  const root = mkdtempSync(join(tmpdir(), 'install-tool-entry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const throughCurrent = join(root, 'install-tool.ts');
+  symlinkSync(join(import.meta.dirname, 'install-tool.ts'), throughCurrent);
+  assert.equal(
+    invokedAs(['/usr/local/bin/node', throughCurrent]),
+    realpathSync(join(import.meta.dirname, 'install-tool.ts')),
+    'a path through a symlink resolves to the module node actually loaded',
+  );
 });
