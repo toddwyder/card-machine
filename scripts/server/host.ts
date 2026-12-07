@@ -74,6 +74,9 @@ const run = (command: string, args: string[], options: { user?: string; cwd?: st
     cwd: options.cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    // A build says a great deal and a release tree is not small: the default megabyte is a ceiling
+    // this file should not have. Nothing above is kept alive by it; the buffer grows as it is read.
+    maxBuffer: 64 * 1024 * 1024,
     env: options.env ? { ...process.env, ...options.env } : process.env,
   });
   return result.trim();
@@ -97,10 +100,13 @@ export const fetchMainTip = (): string => {
 
 // The tree, without the parts that are a build rather than source: .git is the mirror's, and
 // node_modules and .next are made in the release by the build step.
-export const exportTree = (sha: string, destination: string): void => {
+//
+// Straight through `sh`, never through a buffer: a repository is bigger than the pipe a child is
+// given in memory, and the first live deploy died in `git archive` with ENOBUFS after reading a
+// single megabyte of tar. A pipe between the two carries whatever the tree is.
+export const exportTree = (sha: string, destination: string, mirror: string = MIRROR): void => {
   mkdirSync(destination, { recursive: true });
-  const archive = execFileSync('git', ['--git-dir', MIRROR, 'archive', '--format=tar', sha], { stdio: ['ignore', 'pipe', 'pipe'] });
-  execFileSync('tar', ['-x', '-C', destination], { input: archive, stdio: ['pipe', 'ignore', 'pipe'] });
+  run('sh', ['-c', 'git --git-dir "$1" archive --format=tar "$2" | tar -x -C "$3"', 'export-tree', mirror, sha, destination]);
 };
 
 // A unit is started from a file whose content decides what runs as root and which keys it may read.
