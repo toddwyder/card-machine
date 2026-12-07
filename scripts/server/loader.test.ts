@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { HANDSHAKE, HANDSHAKE_ANSWER, PAYLOAD, answers, choosePayload, payloadPath } from './loader.ts';
+import { HANDSHAKE_ANSWER, PAYLOAD, answers, choosePayload, payloadPath } from './loader.ts';
 
 const GOOD = `export {};\nconsole.log('${HANDSHAKE_ANSWER}');\n`;
 const SILENT = `export {};\n`;
