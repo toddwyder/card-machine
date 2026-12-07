@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -217,4 +217,17 @@ test('a payload that cannot answer is refused, so it is never published', () => 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// This file is what the shim runs as root, so an entry check that misses its own invocation is a
+// deploy that reports success and does nothing. node reports import.meta.filename with symlinks
+// resolved, so the check has to resolve argv[1] before comparing. The repair step proved that the
+// hard way on 7 Dec; this is the same failure, tested by running the file through a link.
+test('the entry check sees through a symlink to this file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'host-entry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const throughLink = join(root, 'host.ts');
+  symlinkSync(cli, throughLink);
+  const answer = execFileSync(process.execPath, [throughLink, '--handshake'], { encoding: 'utf8', cwd: root }).trim();
+  assert.equal(answer, 'ok');
 });
