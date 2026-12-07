@@ -72,8 +72,11 @@ jobs:
           cd /home/ubuntu/card-machine
           git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
           git merge-base --is-ancestor "$DEPLOYED_SHA" FETCH_HEAD
-          mover=$(mktemp)
-          trap 'rm -f "$mover"' EXIT
+          # `.ts` matters: node strips types by extension, and `mktemp` has none, so the mover was
+          # refused with ERR_UNKNOWN_FILE_EXTENSION after the deploy had already published.
+          directory=$(mktemp -d)
+          trap 'rm -rf "$directory"' EXIT
+          mover="$directory/deploy-checkout.ts"
           git show "$DEPLOYED_SHA:scripts/server/deploy-checkout.ts" > "$mover"
           previous=$(git rev-parse HEAD)
           node "$mover" --sha "$DEPLOYED_SHA"

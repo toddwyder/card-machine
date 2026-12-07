@@ -89,6 +89,10 @@ test('the self-hosted deploy runs only on main, through the one privileged tool'
   // /home/ubuntu/card-machine/scripts/server/deploy-checkout.ts").
   assert.ok(workflow.includes('git show "$DEPLOYED_SHA:scripts/server/deploy-checkout.ts" > "$mover"'), 'the deploy reads the mover from the deployed commit');
   assert.ok(workflow.includes('node "$mover" --sha "$DEPLOYED_SHA"'), 'the deploy moves the checkout to the deployed commit');
+  // The mover is TypeScript, and node decides whether to strip types by the file's extension. A
+  // `mktemp` name has none, so the step died with ERR_UNKNOWN_FILE_EXTENSION after a deploy that had
+  // already published and restarted both services.
+  assert.ok(workflow.includes('mover="$directory/deploy-checkout.ts"'), `the mover is extracted with a .ts name: ${workflow.includes('mover=$(mktemp)')}`);
   assert.ok(!workflow.includes('node scripts/server/deploy-checkout.ts'), 'the deploy never runs the mover out of the tree it is about to move');
   assert.ok(workflow.includes('git -c credential.helper= -c http.extraHeader= fetch'), 'the deploy fetches without credentials');
 });
