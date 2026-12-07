@@ -15,6 +15,7 @@
     "check:no-sweeps": "node checks/no-sweeps.ts",
     "check:lockfiles": "node checks/lockfiles.ts",
     "check:units": "node checks/units.ts",
+    "check:trust-root": "node checks/trust-root.ts",
     "check:no-secrets": "node checks/no-secrets.ts",
     "check:julia-reach": "node scripts/check-no-julia-reach.ts",
     "server:doctor": "node scripts/server/doctor.ts",

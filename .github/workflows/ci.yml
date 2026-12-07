@@ -67,6 +67,8 @@ jobs:
         run: node checks/lockfiles.ts
       - name: Check every server unit restarts itself and caps its memory
         run: node checks/units.ts
+      - name: Check every file root runs waits for the code owner
+        run: node checks/trust-root.ts
       - name: Check no Command Code key is checked in
         run: node checks/no-secrets.ts
       - name: Check no test stands in for an outside service
