@@ -72,7 +72,10 @@ describe('card identifiers', () => {
   });
 
   it('refuses a run id for something that is not a card', () => {
-    assert.throws(() => runIdFor(['JUL'], new Date()), /not a card identifier/);
+    assert.throws(
+      () => runIdFor(['JUL'], new Date()),
+      (error: Error) => error.message.includes('not a card identifier'),
+    );
   });
 });
 
@@ -84,21 +87,25 @@ describe('admission', () => {
   });
 
   it('refuses a card with two open pull requests', () => {
-    assert.match(
-      String(admissionRefusal([card(['https://github.com/toddwyder/card-machine/pull/1', 'https://github.com/toddwyder/card-machine/pull/2'])], accept())),
-      /two open pull requests|2 open pull requests/,
+    const refusal = String(
+      admissionRefusal(
+        [card(['https://github.com/toddwyder/card-machine/pull/1', 'https://github.com/toddwyder/card-machine/pull/2'])],
+        accept(),
+      ),
     );
+    assert.ok(refusal.includes('2 open pull requests'), refusal);
   });
 
   it('refuses when the models file is refused', () => {
     const refused = accept('judgment and prose: nobody/nothing\nfeature: commandcode/deepseek/deepseek-v4.1-flash\n');
     assert.equal(refused.accepted, false);
-    assert.match(String(admissionRefusal([card([])], refused)), /models file is refused/);
+    assert.ok(String(admissionRefusal([card([])], refused)).includes('models file is refused'));
   });
 
   it('refuses an empty run and a card with no repository', () => {
-    assert.match(String(admissionRefusal([], accept())), /at least one card/);
-    assert.match(String(admissionRefusal([{ identifier: 'JUL-438', repo: '', pullRequests: [] }], accept())), /maps to no repository/);
+    assert.ok(String(admissionRefusal([], accept())).includes('at least one card'));
+    const orphan = String(admissionRefusal([{ identifier: 'JUL-438', repo: '', pullRequests: [] }], accept()));
+    assert.ok(orphan.includes('maps to no repository'), orphan);
   });
 });
 
@@ -161,6 +168,7 @@ describe('evidence', () => {
 
 interface Harness {
   root: string;
+  modelsFile: string;
   deps: Partial<CardRunDeps>;
   stopped: string[];
   started: string[];
@@ -171,8 +179,13 @@ function harness(options: { pullRequests?: string[]; settleRoot?: boolean; break
   const stopped: string[] = [];
   const started: string[] = [];
   const started_ = options.settleRoot ?? true;
+  // The models file is its own fixture: the workflow reads it for the admission digest, so a test
+  // that trusted the host's own file would pass here and fail on a runner.
+  const modelsFile = join(root, 'pstack-models.md');
+  writeFileSync(modelsFile, MODELS);
   return {
     root,
+    modelsFile,
     stopped,
     started,
     deps: {
@@ -223,7 +236,7 @@ function message(result: { status: string; error?: Error }): string {
 
 async function runOnce(h: Harness, cards = ['JUL-438']) {
   const workflows = cardRunWorkflows(
-    { runsRoot: join(h.root, 'runs'), evidenceRoot: join(h.root, 'evidence'), rootPollMs: 1, deployPollMs: 1 },
+    { runsRoot: join(h.root, 'runs'), evidenceRoot: join(h.root, 'evidence'), pstackFile: h.modelsFile, rootPollMs: 1, deployPollMs: 1 },
     h.deps,
   );
   const mastra = new Mastra({
@@ -272,7 +285,7 @@ describe('the card run', () => {
     });
     const result = await runOnce(h);
     assert.equal(result.status, 'failed');
-    assert.match(message(result), /2 open pull requests/);
+    assert.ok(message(result).includes('2 open pull requests'), message(result));
     assert.equal(existsSync(join(h.root, 'runs', '20261207-2051-jul-438', 'admission.json')), false);
     assert.deepEqual(h.started, []);
   });
@@ -282,7 +295,7 @@ describe('the card run', () => {
     h.deps.readModels = () => accept('judgment and prose: nobody/nothing\n');
     const result = await runOnce(h);
     assert.equal(result.status, 'failed');
-    assert.match(message(result), /models file is refused/);
+    assert.ok(message(result).includes('models file is refused'), message(result));
     assert.deepEqual(h.started, []);
   });
 
@@ -293,7 +306,7 @@ describe('the card run', () => {
     writeFileSync(join(runDirectory, 'admission.json'), '{}\n');
     const result = await runOnce(h);
     assert.equal(result.status, 'failed');
-    assert.match(message(result), /already holds an admission/);
+    assert.ok(message(result).includes('already holds an admission'), message(result));
     assert.deepEqual(h.started, []);
   });
 
@@ -301,7 +314,7 @@ describe('the card run', () => {
     const h = harness({ breakCopy: true });
     const result = await runOnce(h);
     assert.equal(result.status, 'failed');
-    assert.match(message(result), /did not read back/);
+    assert.ok(message(result).includes('did not read back'), message(result));
 
     const runDirectory = join(h.root, 'runs', '20261207-2051-jul-438');
     assert.ok(existsSync(join(runDirectory, 'admission.json')));
@@ -313,7 +326,14 @@ describe('the card run', () => {
     const h = harness();
     h.deps.fetchRevision = async () => 'b'.repeat(40);
     const workflows = cardRunWorkflows(
-      { runsRoot: join(h.root, 'runs'), evidenceRoot: join(h.root, 'evidence'), rootPollMs: 1, deployPollMs: 1, deployPolls: 3 },
+      {
+        runsRoot: join(h.root, 'runs'),
+        evidenceRoot: join(h.root, 'evidence'),
+        pstackFile: h.modelsFile,
+        rootPollMs: 1,
+        deployPollMs: 1,
+        deployPolls: 3,
+      },
       h.deps,
     );
     const mastra = new Mastra({
@@ -326,7 +346,7 @@ describe('the card run', () => {
     await mastra.shutdown();
 
     assert.equal(result.status, 'failed');
-    assert.match(message(result), /never served/);
+    assert.ok(message(result).includes('never served'), message(result));
     assert.deepEqual(h.stopped, []);
   });
 });

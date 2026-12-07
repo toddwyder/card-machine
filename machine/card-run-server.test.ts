@@ -83,9 +83,13 @@ function host(options: { revision?: string } = {}): Host {
     fetchRevision: async () => options.revision ?? OTHER,
     rootCommand: () => ['node', 'machine/root-host.ts'],
   };
+  // The workflow reads the models file for its admission digest, so the test writes its own.
+  const modelsFile = join(root, 'pstack-models.md');
+  writeFileSync(modelsFile, MODELS);
   const serverOptions: CardRunServerOptions = {
     runsRoot: join(root, 'runs'),
     evidenceRoot: join(root, 'evidence'),
+    pstackFile: modelsFile,
     statePath: join(root, 'state', 'card-runs.db'),
     rootPollMs: 1,
     deployPollMs: 5,
