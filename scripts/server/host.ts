@@ -21,7 +21,7 @@
 // are named in this file, and a name outside that list is refused before anything runs.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
@@ -47,6 +47,7 @@ export const VIEW_UNIT = 'card-machine-run-view.service';
 // file's business, and `restart sshd` or `restart some-new-thing` never reaches systemctl.
 export const LIVE_UNITS = [PROXY_UNIT, VIEW_UNIT];
 
+
 export const USAGE = `usage: card-machine-host deploy
        card-machine-host restart <${LIVE_UNITS.join('|')}>
        card-machine-host status <${LIVE_UNITS.join('|')}>
@@ -71,6 +72,33 @@ export const isLiveUnit = (value: string): boolean => LIVE_UNITS.includes(value)
 export const releaseDirectory = (sha: string): string => {
   if (!isCommitSha(sha)) refuse(`not a commit sha: ${sha}`);
   return join(RELEASES, 'releases', sha);
+};
+
+/**
+ * Remove every release that is neither serving nor the one a failed deploy would return to.
+ *
+ * A release is about three gigabytes and keeping every one filled the disk after four merges; the
+ * deploy job is now the only way anything reaches the box, so a full disk is a box nobody can
+ * update. There is deliberately no "keep the newest few" rule: the newest directory can be a
+ * half-built release from a deploy that died, and keeping that instead of the release the last
+ * deploy published would leave a fallback that cannot serve.
+ */
+export const pruneReleases = (
+  keep: string[],
+  directories: string[],
+  remove: (path: string) => void = path => rmSync(path, { recursive: true, force: true }),
+): string[] => {
+  const spare = new Set(
+    keep
+      .map(name => name.replaceAll(`${RELEASES}/releases/`, '').replaceAll(`${RELEASES}/`, ''))
+      // The first deploy on a box has no release to go back to, and an empty name is not a spare.
+      .filter(name => name.length > 0),
+  );
+  const doomed = directories
+    .map(name => name.replaceAll(`${RELEASES}/releases/`, ''))
+    .filter(name => isCommitSha(name) && !spare.has(name));
+  for (const name of doomed) remove(join(RELEASES, 'releases', name));
+  return doomed;
 };
 
 const run = (command: string, args: string[], options: { user?: string; cwd?: string; env?: Record<string, string> } = {}): string => {
@@ -352,6 +380,14 @@ export const deploy = async (): Promise<DeployResult> => {
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
+    // Only now, with both units answering from this release, is anything else safe to delete. The
+    // release just switched away from stays: it is what a failed deploy returns to.
+    try {
+      pruneReleases([sha, previousRelease ?? ''], readdirSync(join(RELEASES, 'releases')));
+    } catch (error) {
+      // A deploy that published is a success even if it could not tidy up an old directory.
+      console.error(`could not remove an old release: ${(error as Error).message}`);
+    }
     return result;
   } catch (error) {
     rollBack();
