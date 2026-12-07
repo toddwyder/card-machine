@@ -30,10 +30,37 @@ jobs:
         run: |
           set -euo pipefail
           sudo -n /usr/local/sbin/card-machine-host deploy | tee /tmp/card-deploy.json
-          node -e 'const r=require("/tmp/card-deploy.json");for(const k of ["sha","buildId","proxyRevision","servedBuildId","proxyMainPid","viewMainPid"])console.log(`${k}=${r[k]}`)' >> "$GITHUB_OUTPUT"
+          # The tool refuses and rolls back unless the proxy answers as the commit it published and
+          # mission control serves the build it made. A refusal fails this step, so nothing below runs.
+          # What is read here is only what the tool reported, and an empty field is a broken report.
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { readFileSync } from 'node:fs';
+          // DEPLOY_RESULT lets a test point this at a fixture; on the box it is what the tool wrote.
+          const result = JSON.parse(readFileSync(process.env.DEPLOY_RESULT ?? '/tmp/card-deploy.json', 'utf8'));
+          const lines = [];
+          for (const key of ['sha', 'buildId', 'proxyRevision', 'servedBuildId', 'proxyMainPid', 'viewMainPid']) {
+            const value = result[key];
+            if (value === undefined || value === null || value === '' || value === 0) {
+              console.error(`the deploy reported no ${key}`);
+              process.exit(1);
+            }
+            lines.push(`${key}=${value}`);
+          }
+          if (result.proxyRevision !== result.sha) {
+            console.error(`the proxy answers as ${result.proxyRevision}, published ${result.sha}`);
+            process.exit(1);
+          }
+          // Nothing is written until the whole report is good, so a refused deploy sets no outputs.
+          console.log(lines.join('\n'));
+          NODE
 
       # The operator's checkout still follows main, so the tree they read is the tree that is serving.
       # It is a convenience copy now, not the thing that runs: nothing here is privileged.
+      #
+      # The mover is read out of the commit being deployed, never run from the working tree: the step
+      # that moves the checkout cannot live in the tree it is moving. Running it from the tree failed
+      # the deploy of the very commit that introduced it (run 47614043455, "Cannot find module
+      # /home/ubuntu/card-machine/scripts/server/deploy-checkout.ts").
       - name: Move the operator checkout to the deployed commit
         env:
           DEPLOYED_SHA: ${{ steps.deploy.outputs.sha }}
@@ -45,8 +72,11 @@ jobs:
           cd /home/ubuntu/card-machine
           git -c credential.helper= -c http.extraHeader= fetch --no-tags https://github.com/toddwyder/card-machine.git main
           git merge-base --is-ancestor "$DEPLOYED_SHA" FETCH_HEAD
+          mover=$(mktemp)
+          trap 'rm -f "$mover"' EXIT
+          git show "$DEPLOYED_SHA:scripts/server/deploy-checkout.ts" > "$mover"
           previous=$(git rev-parse HEAD)
-          node scripts/server/deploy-checkout.ts --sha "$DEPLOYED_SHA"
+          node "$mover" --sha "$DEPLOYED_SHA"
           echo "checkout moved from $previous to $(git rev-parse HEAD)"
 
       - name: Record what is serving
