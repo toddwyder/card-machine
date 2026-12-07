@@ -20,7 +20,7 @@
 // release. The source is the release's own `scripts/server/loader.ts`, which came from origin/main.
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const CURRENT = '/srv/card-machine/current';
@@ -85,6 +85,22 @@ const main = (): number => {
   return 0;
 };
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
+// How the repair line invokes this file is the reason for the realpath here: the unit names
+// /srv/card-machine/current/scripts/server/install-tool.ts, and `current` is a symlink, so comparing
+// the argument to import.meta.filename (which node reports with symlinks resolved) was false. The
+// script then did nothing at all and exited 0, which reads exactly like a repair that had nothing to
+// do. It is also the shape of failure this whole change exists to remove: a silent no-op that looks
+// like success.
+export const invokedAs = (argv: string[] = process.argv): string => {
+  const entry = argv[1];
+  if (entry === undefined) return '';
+  try {
+    return realpathSync(entry);
+  } catch {
+    return entry;
+  }
+};
+
+if (invokedAs() === import.meta.filename) {
   process.exitCode = main();
 }
