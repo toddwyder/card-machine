@@ -15,6 +15,9 @@
 // commit on the public repository. ubuntu holds one sudoers rule, for this file, and nothing else.
 //
 // Installed as /usr/local/sbin/card-machine-host (root:root 0755) by scripts/server/provision-host.ts.
+// The file behind that shim, /usr/local/lib/card-machine/host.ts, replaces itself at the end of every
+// deploy with the copy from the commit it published: once the box has been provisioned, a merge to
+// main is the only thing that can change what root does here, including this file.
 // Run by .github/workflows/deploy-mission-control.yml as `sudo card-machine-host deploy`.
 //
 // Every verb takes a fixed shape. There is no shell in the path: the arguments are a list, the units
@@ -128,6 +131,47 @@ export const fetchMainTip = (): string => {
   const sha = run('git', ['--git-dir', MIRROR, 'rev-parse', 'refs/remotes/origin/main']);
   if (!isCommitSha(sha)) refuse(`origin/main did not resolve to a commit: ${sha}`);
   return sha;
+};
+
+// The deploy is the only thing on this box that runs as root, and it is the only thing that could
+// install a newer deploy: since the lockdown, ubuntu holds one sudoers rule naming six argument
+// lists, and none of them writes a file. That is the right shape for a barrier and the wrong shape
+// for a repair — a fix to this file, merged and deployed, would run the old file for ever, and the
+// box would have no way to gain a fix at all. So the deploy installs itself from the commit it
+// published.
+//
+// This widens nothing. The content is read from the root-owned mirror at `sha`, the same commit the
+// services are about to run, and the bytes are written as root to the path root already owns. A
+// builder cannot reach it without a merge to main, which is exactly the rule the rest of the release
+// follows; what merges does reach root here it already reached as a unit file two lines below.
+export const SELF_PATH = '/usr/local/lib/card-machine/host.ts';
+
+// Installed beside the running file, asked a question it must be able to answer, and only then moved
+// into place in one step. A write straight over the living file would leave this box with no deploy at
+// all if it stopped halfway through, and a file that cannot answer is not a deploy tool.
+export const installSelf = (
+  sha: string,
+  destination: string = SELF_PATH,
+  mirror: string = MIRROR,
+  node: string = process.execPath,
+): boolean => {
+  const source = run('git', ['--git-dir', mirror, 'show', `${sha}:scripts/server/host.ts`]);
+  if (existsSync(destination) && readFileSync(destination, 'utf8').trim() === source) return false;
+  // Named with a `.ts` ending: node decides whether to strip types by the file's extension, and a
+  // temp name without one is a file node will not read at all. The deploy's checkout mover died
+  // exactly that way tonight, in the one step that had already published.
+  const beside = `${destination}.next.ts`;
+  rmSync(beside, { force: true });
+  writeFileSync(beside, source, { mode: 0o644 });
+  try {
+    const answer = run(node, [beside, 'status', PROXY_UNIT]);
+    if (!answer.includes(PROXY_UNIT)) throw new Error(`it answered "${answer}"`);
+  } catch (error) {
+    rmSync(beside, { force: true });
+    refuse(`the tool at ${sha} cannot answer: ${(error as Error).message}`);
+  }
+  renameSync(beside, destination);
+  return true;
 };
 
 // The tree, without the parts that are a build rather than source: .git is the mirror's, and
@@ -380,6 +424,13 @@ export const deploy = async (): Promise<DeployResult> => {
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
+    // And the tool that did all of this becomes the tool main has. Last, after the box has been shown
+    // to work, and never fatal: a deploy that published is a success whatever this decides.
+    try {
+      if (installSelf(sha)) console.error(`the deploy tool is now ${sha}'s copy; it runs the next deploy`);
+    } catch (error) {
+      console.error(`kept the installed deploy tool: ${(error as Error).message}`);
+    }
     // Only now, with both units answering from this release, is anything else safe to delete. The
     // release just switched away from stays: it is what a failed deploy returns to.
     try {
@@ -425,6 +476,14 @@ export const main = async (argv: string[]): Promise<number> => {
       for (const unit of LIVE_UNITS) {
         const installed = readFileSync(join(SYSTEMD, unit), 'utf8');
         if (installed !== readFileSync(unitFileOf(sha, unit), 'utf8')) refuse(`${unit} on the box differs from ${sha}`);
+      }
+      // The tool that publishes is part of what a box runs, and it is the one thing no merge could
+      // replace while it was installed only by hand: the release that removed old releases was
+      // merged, deployed, and did not run, because the installed tool predated it. A box running a
+      // tool main does not have is a box that cannot carry a fix, so this says so.
+      const merged = run('git', ['--git-dir', MIRROR, 'show', `${sha}:scripts/server/host.ts`]);
+      if (!existsSync(SELF_PATH) || readFileSync(SELF_PATH, 'utf8').trim() !== merged) {
+        refuse(`${SELF_PATH} on the box is not ${sha}'s copy: a deploy runs the installed tool, so main cannot reach it`);
       }
       console.log(`both units on the box match ${sha}`);
       return 0;

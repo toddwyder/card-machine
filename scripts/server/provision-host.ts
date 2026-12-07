@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOST_TOOL, PROXY_UNIT as HOST_PROXY_UNIT, VIEW_UNIT as HOST_VIEW_UNIT } from './host.ts';
+import { HOST_TOOL, PROXY_UNIT as HOST_PROXY_UNIT, SELF_PATH, VIEW_UNIT as HOST_VIEW_UNIT } from './host.ts';
 
 const REPOSITORY = resolve(import.meta.dirname, '..', '..');
 const KEYS = process.env.KEYS ?? '/home/ubuntu/.config/julia-agents/keys.json';
@@ -33,7 +33,9 @@ const AGENT_GROUP = 'card-agents';
 const VIEW_USER = 'card-view';
 const RELEASE_ROOT = '/srv/card-machine';
 const MIRROR_ROOT = '/opt/card-machine/git';
-const HOST_TOOL_FILE = '/usr/local/lib/card-machine/host.ts';
+// Named by the tool itself: the deploy installs its own copy there, so the provisoner and the deploy
+// must not be able to disagree about where it lives.
+const HOST_TOOL_FILE = SELF_PATH;
 const RUN_DIRECTORIES = ['/srv/card-runs', '/srv/card-evidence'];
 const DUPLICATE_SKILLS = ['/home/ubuntu/.claude/skills/poteto-mode', '/home/ubuntu/.claude/skills/poteto-help'];
 
