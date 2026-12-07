@@ -593,6 +593,10 @@ const main = async (): Promise<void> => {
     createViewUser();
     installRunWrapper(temporary);
     installRunSudoers(temporary);
+    // The copy, not the loader, and deliberately: the loader runs the deploy tool out of the release
+    // that `current` names, and a box being provisioned has no release yet. This copy publishes the
+    // first one, and the proxy unit's repair line puts the loader in its place when that release
+    // starts. From then on the installed file follows main instead of lagging it by a deploy.
     installHostTool(temporary, join(REPOSITORY, 'scripts', 'server', 'host.ts'));
     installHostSudoers(temporary);
     createReleaseTree();

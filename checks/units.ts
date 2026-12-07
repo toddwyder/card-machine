@@ -32,6 +32,44 @@ export const KILL_MODE_MESSAGE =
 
 export const KILL_MODES_THAT_TAKE_CHILDREN = ['control-group', 'mixed'];
 
+// One of these units is allowed to run one line with privileges the service user does not have. A
+// `+` or `!` prefix on an Exec line is systemd's way of saying "not as the service user": `+` is
+// full privileges, which for a unit started by init is root. That is the same power as installing a
+// unit by hand, so a merged unit file is a way to run anything as root, and the gate has to name
+// exactly what may do it.
+//
+// The one entry is the repair step from 7 Dec: the installed deploy tool is a loader, and if it is
+// missing or stale nothing can deploy, so a merge cannot fix it. The proxy asks systemd to run this
+// line as root before it starts, which copies the loader out of the release `current` names and only
+// after the copy answers its handshake. It is pinned by its whole text, so changing what root runs
+// fails the gate instead of shipping. Two things follow from that: the line is required (a box
+// without it has no repair, which is the failure this closes), and no other unit and no other line
+// may carry the prefix.
+export const PRIVILEGED_PREFIXES = ['+', '!'];
+
+// Every prefix systemd lets an Exec line carry, so `-+node …` is read as privileged and not as a
+// line that happens to start with a dash.
+const EXEC_PREFIX_CHARACTERS = '-@:+!';
+
+const privilegePrefix = (value: string): string | undefined => {
+  let index = 0;
+  while (index < value.length && EXEC_PREFIX_CHARACTERS.includes(value[index]!)) {
+    if (PRIVILEGED_PREFIXES.includes(value[index]!)) return value.slice(0, index + 1);
+    index += 1;
+  }
+  return undefined;
+};
+
+export const REPAIR_UNIT = 'card-machine-mastra.service';
+
+export const REPAIR_DIRECTIVE =
+  'ExecStartPre=-+/usr/local/bin/node /srv/card-machine/current/scripts/server/install-tool.ts';
+
+export const PRIVILEGED_MESSAGE =
+  'a unit may run as root only through the one pinned repair line in the proxy unit; no other directive may start with + or ! and no unit may set User=root';
+
+export const ALLOWED_PRIVILEGED_DIRECTIVES = new Map([[`${UNITS_DIRECTORY}/${REPAIR_UNIT}`, REPAIR_DIRECTIVE]]);
+
 export const REQUIRED_UNITS = [
   'card-machine-run-view.service',
   'card-machine-mastra.service',
@@ -144,6 +182,30 @@ function checkOne(root: string, path: string): Finding[] {
     if (!file.endsWith('.cred')) {
       add(`[Service] LoadCredentialEncrypted reads ${file} without the .cred suffix, which systemd loads as nothing`);
     }
+  }
+
+  // Anything that starts with a privilege prefix runs outside the service user, which for a unit
+  // started by init means root. The prefixes combine and their order does not matter (`-+` means
+  // "run as root and do not fail the unit if it does not work"), so every leading prefix character
+  // is read, not only the first. Only the pinned repair line may carry one, and only in its own unit.
+  const allowed = ALLOWED_PRIVILEGED_DIRECTIVES.get(name);
+  const privileged: string[] = [];
+  for (const entry of entries) {
+    if (entry.section !== 'Service' || !entry.key.startsWith('Exec')) continue;
+    const prefix = privilegePrefix(entry.value);
+    if (prefix === undefined) continue;
+    const directive = `${entry.key}=${entry.value}`;
+    privileged.push(directive);
+    if (directive === allowed) continue;
+    add(`[Service] ${entry.key} starts with ${prefix}, which runs it with privileges the service user does not have; ${PRIVILEGED_MESSAGE}`);
+  }
+  if (allowed !== undefined && !privileged.includes(allowed)) {
+    add(`[Service] the repair line is missing, so the box cannot repair its own deploy tool; expected ${allowed}`);
+  }
+  const serviceUser = valueOf(entries, 'Service', 'User');
+  const serviceGroup = valueOf(entries, 'Service', 'Group');
+  if (serviceUser === 'root' || serviceGroup === 'root') {
+    add(`[Service] User or Group is root, which runs the whole unit as root; ${PRIVILEGED_MESSAGE}`);
   }
 
   if (!dropIn) {
