@@ -255,6 +255,9 @@ const isDirect = (): boolean => resolve(process.argv[1] ?? '') === fileURLToPath
 
 const readStdin = (): string => readFileSync(0, 'utf8');
 
+// A pasted token arrives with the newline the terminal added; the token itself has none.
+const withoutTrailingNewline = (text: string): string => (text.endsWith('\n') ? text.slice(0, -1) : text);
+
 const main = (argv: string[]): number => {
   const directory = argumentValue(argv, '--directory') ?? SECRET_ZERO_DIRECTORY;
   const sealed = argumentValue(argv, '--sealed') ?? SEALED_DIRECTORY;
@@ -273,7 +276,7 @@ const main = (argv: string[]): number => {
       return 2;
     }
     const source = existsSync(recipient) ? readFileSync(recipient, 'utf8') : recipient;
-    console.log(JSON.stringify(seal(JSON.parse(source) as never, slot, readStdin().replace(/\n$/, '')), null, 2));
+    console.log(JSON.stringify(seal(JSON.parse(source) as never, slot, withoutTrailingNewline(readStdin())), null, 2));
     return 0;
   }
 
