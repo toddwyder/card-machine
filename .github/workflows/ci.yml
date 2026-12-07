@@ -105,6 +105,18 @@ jobs:
       - name: Run local owners' tests
         run: node scripts/test-owners.ts --run local
 
+  server-tests:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Run the scripts/server tests
+        run: node scripts/test-owners.ts --run server
+
   web:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
@@ -181,7 +193,7 @@ jobs:
           CI: '1'
 
   checks:
-    needs: [changes, repository-hygiene, package-tests, web, e2e]
+    needs: [changes, repository-hygiene, package-tests, server-tests, web, e2e]
     if: always()
     runs-on: ubuntu-22.04
     env:
@@ -189,6 +201,7 @@ jobs:
       DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
       REPOSITORY_HYGIENE: ${{ needs.repository-hygiene.result }}
       PACKAGE_TESTS: ${{ needs.package-tests.result }}
+      SERVER_TESTS: ${{ needs.server-tests.result }}
       WEB: ${{ needs.web.result }}
       E2E: ${{ needs.e2e.result }}
     steps:
@@ -199,10 +212,12 @@ jobs:
           [[ "$REPOSITORY_HYGIENE" == success ]]
           if [[ "$DOCS_ONLY" == true ]]; then
             [[ "$PACKAGE_TESTS" == skipped ]]
+            [[ "$SERVER_TESTS" == skipped ]]
             [[ "$WEB" == skipped ]]
             [[ "$E2E" == skipped ]]
           else
             [[ "$PACKAGE_TESTS" == success ]]
+            [[ "$SERVER_TESTS" == success ]]
             [[ "$WEB" == success ]]
             [[ "$E2E" == success ]]
           fi
