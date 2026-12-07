@@ -3,13 +3,14 @@
 // with every permission refused, its own traffic leaving through the relay on Todd's laptop, and
 // does it wait instead of answering when that relay is away?
 //
-//   sudo -n -u card-machine node --experimental-strip-types checks/gemini-route.ts \
-//     --relay http://100.99.124.34:4580
+//   node --experimental-strip-types checks/gemini-route.ts --relay http://100.99.124.34:4580
 //
 // It runs as card-machine because asking the seat means starting a unit, and card-machine is the
-// user with the one sudoers rule. This is the last step of a card run, never a timer: it reuses
-// the run that is already happening. It asks the seat through the same run tool Root asks it
-// with, so the tool's own refusals are part of what is checked.
+// user with the one sudoers rule. So the machine runs it, from the endpoint that already runs as
+// card-machine — not by becoming card-machine from an operator shell, which this box no longer
+// allows: ubuntu holds one rule naming the host tool, and nothing else. This is the last step of a
+// card run, never a timer: it reuses the run that is already happening. It asks the seat through
+// the same run tool Root asks it with, so the tool's own refusals are part of what is checked.
 //
 // Exit 0 is a pass, 1 a failure, 3 a wait: the relay on Todd's laptop is away, or the box is not
 // set up for a seat yet (no Gemini line in the models file, no CLI installed). A wait is nothing
