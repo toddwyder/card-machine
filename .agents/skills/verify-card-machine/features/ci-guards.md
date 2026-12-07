@@ -6,6 +6,7 @@
 - `checks/no-sweeps.ts` rejects whole-server sweeps and operations outside a run's own units and directory.
 - `.dependency-cruiser.ts` requires code to be reached from a live entry point and forbids importing deleted modules.
 - `.github/workflows/ci.yml` and `scripts/check-before-push.ts` run the repository checks.
+- `checks/verify-map.ts` reads the verify map's table and refuses a row whose source path or proof guide no longer exists, so a changed surface cannot leave a reader pointing at nothing.
 
 ## Proof
 
