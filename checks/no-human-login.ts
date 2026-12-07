@@ -10,7 +10,6 @@
 //
 // It runs in the server Doctor rather than CI: the box's homes are not in the checkout,
 // so a CI run would either see nothing or fail on the runner user it never controls.
-import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -298,16 +297,14 @@ export function checkNoHumanLogin(homes: string[] = hostHomes()): Finding[] {
   return findings;
 }
 
-// /root is not readable by the person running the Doctor, so the check re-enters itself through
-// sudo when it can and reads every home as root. It prints file names and token prefixes only.
+// A home this process cannot open is a home it did not check, so it says which, and fails. It used
+// to re-enter itself through `sudo -n`, which meant a check that always ran under whatever root the
+// caller happened to hold. Nobody holds root on this box by signing in any more: the Doctor is run
+// as root from the provider console, and when it is not, this check says so instead of passing.
 function reEnterAsRoot(): number | null {
-  if (process.getuid?.() === 0 || process.argv.includes('--rooted')) return null;
-  const result = spawnSync('sudo', ['-n', process.execPath, fileURLToPath(import.meta.url), '--rooted'], {
-    stdio: 'inherit',
-  });
-  if (result.status === 0 || result.status === 1) return result.status;
-  console.error('/root needs sudo to read; the homes under /home were checked without it.');
-  return null;
+  if (process.getuid?.() === 0) return null;
+  console.error('/root and other users\' homes need root to read; run the Doctor with sudo, as root.');
+  return 1;
 }
 
 function main(): void {

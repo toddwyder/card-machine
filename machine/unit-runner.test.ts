@@ -7,6 +7,7 @@ import { ProxyTokens } from './proxy-tokens.ts';
 import {
   generatedSettings,
   isUnitName,
+  listRunUnits,
   mintUnitToken,
   ownerTokenPath,
   probeUnit,
@@ -21,6 +22,9 @@ import {
   stopUnit,
   unitName,
   unitSettingsPath,
+  wrapperCommand,
+  SUDO,
+  UNIT_WRAPPER,
 } from './unit-runner.ts';
 
 test('generated settings point the Command Code line at the proxy with a unit token', () => {
@@ -51,6 +55,24 @@ test('the settings file sits under the run and its unit, and carries no upstream
   const written = JSON.parse(text) as { customProviders: { apiKey: string; url: string }[] };
   assert.equal(written.customProviders[0]?.apiKey, token.token);
   assert.equal(written.customProviders[0]?.url, 'http://127.0.0.1:4477/v1');
+});
+
+test('a run hosted beside the live proxy hands its units that proxy and a token it already knows', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-settings-live-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tokens = new ProxyTokens();
+
+  // The tokens a proxy mints live in that process's memory, so a token minted here would 401. The
+  // run says where the live proxy answers and which token it holds instead.
+  const { path, token } = settingsForUnit(root, 'card-run-2-owner-1', [], tokens, {
+    url: 'http://127.0.0.1:4477/v1',
+    token: 'card-hand-token-the-proxy-knowns',
+  });
+  const written = JSON.parse(readFileSync(path, 'utf8')) as { customProviders: { apiKey: string; url: string }[] };
+  assert.equal(written.customProviders[0]?.url, 'http://127.0.0.1:4477/v1');
+  assert.equal(written.customProviders[0]?.apiKey, 'card-hand-token-the-proxy-knowns');
+  assert.equal(token.token, 'card-hand-token-the-proxy-knowns');
+  assert.equal(tokens.check(token.token), null, 'the run did not mint a token nothing else can see');
 });
 
 test('revoking a unit takes its token with it', () => {
@@ -149,6 +171,42 @@ test('starting a unit gives the wrapper the role, a -- separator and its own hom
     () => stopUnit('run-1', wrapper),
     (error: Error) => error.message.includes('not a card unit name'),
   );
+});
+
+test('the wrapper is called through sudo as a role user and directly as root', () => {
+  // The machine is not root and the wrapper is not setuid, so a plain spawn is refused by sudo's
+  // own rule — this is the call that made startUnit fail on the box.
+  assert.deepEqual(wrapperCommand(['stop', 'card-run-1-owner-1'], { uid: 1003 }), {
+    command: SUDO,
+    args: ['-n', UNIT_WRAPPER, 'stop', 'card-run-1-owner-1'],
+  });
+
+  // Root already has the privilege the rule grants, and sudo would only get in the way.
+  assert.deepEqual(wrapperCommand(['list', 'card-run-1-*'], { uid: 0 }), {
+    command: UNIT_WRAPPER,
+    args: ['list', 'card-run-1-*'],
+  });
+
+  // A test's fake wrapper is a file the test owns; there is nothing to elevate for.
+  assert.deepEqual(wrapperCommand(['stop', 'card-x-1'], { wrapper: '/tmp/fake-wrapper', uid: 1003 }), {
+    command: '/tmp/fake-wrapper',
+    args: ['stop', 'card-x-1'],
+  });
+});
+
+test('listing a run strips the .service suffix systemctl prints', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'card-list-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const wrapper = join(root, 'card-machine-run');
+  // Exactly the columns `systemctl list-units --no-legend --plain` prints on this box.
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nprintf '%s\\n' 'card-run1-owner-1.service loaded active running the owner' 'card-run1-root.service loaded active running the root' 'sshd.service loaded active running sshd'\n`,
+    { mode: 0o755 },
+  );
+  chmodSync(wrapper, 0o755);
+
+  assert.deepEqual(listRunUnits('run1', wrapper), ['card-run1-owner-1', 'card-run1-root']);
 });
 
 test('a probe reports a unit with no systemd and no run files as inactive and unknown', (t) => {

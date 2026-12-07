@@ -9,7 +9,7 @@
 // Run by `card-machine-mastra.service` as user `card-machine` (PLAN 5a).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { request as httpRequest } from 'node:http';
@@ -95,12 +95,40 @@ function refuse(response: ServerResponse, status: number, message: string): void
   response.end(JSON.stringify({ error: message }));
 }
 
+/**
+ * The commit this file is running as. A release is exported to `/srv/card-machine/releases/<sha>`, so
+ * the path says it; a checkout says `unknown`, which no deploy will accept as a match.
+ *
+ * No regex: the repository forbids it. `releases/<sha>/` is found by walking the segments.
+ */
+export const revisionOfThisFile = (): string => {
+  try {
+    const segments = realpathSync(fileURLToPath(import.meta.url)).split('/');
+    const releases = segments.indexOf('releases');
+    if (releases < 0) return 'unknown';
+    const sha = segments[releases + 1] ?? '';
+    const hexadecimal = sha.length === 40 && [...sha].every(character => '0123456789abcdef'.includes(character));
+    return hexadecimal ? sha : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+};
+
 export function createProxyServer(options: ProxyOptions): Server {
   const tokens = options.tokens ?? proxyTokens;
   const upstream = new URL(options.upstream ?? DEFAULT_UPSTREAM);
   if (options.handToken) tokens.register(options.handToken, 'hand-session');
 
   return createServer((request, response) => {
+    // What this process is actually running. A unit can be `active` and still be serving the code it
+    // started with, so a deploy asks this instead of trusting the unit state. It costs nothing to
+    // answer, names a commit that is already public, and needs no token: the deploy job has none.
+    if (request.url === '/revision') {
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      response.end(JSON.stringify({ revision: revisionOfThisFile(), pid: process.pid }));
+      return;
+    }
+
     const token = bearer(request);
     if (!token) {
       refuse(response, 401, 'The proxy needs a unit token. Ask the machine for one.');

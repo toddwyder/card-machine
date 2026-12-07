@@ -2,11 +2,11 @@
 // These are not checkout checks — they read homes and skill folders on this machine — so they
 // run here, on the box, rather than in CI.
 //
-// Run from a checkout as ubuntu: pnpm run server:doctor
+// Run on the box as root: sudo pnpm run server:doctor
 //
-// The login check runs as its own process: it re-enters itself through `sudo -n` so it can read
-// every home, including `/root` and the homes other users own. Called in-process it would only see
-// the homes whoever ran the Doctor can open, and say the box is clean while it is not.
+// It has to be root: it reads every home, including `/root` and the homes other users own. Run as a
+// person it would check only what that person can open and call the box clean. This box has no
+// password to `sudo` with, so that root is the provider console, not a login.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkHostSkills } from '../../checks/host-skills.ts';

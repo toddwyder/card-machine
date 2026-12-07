@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HOST_TOOL, PROXY_UNIT as HOST_PROXY_UNIT, VIEW_UNIT as HOST_VIEW_UNIT } from './host.ts';
 
 const REPOSITORY = resolve(import.meta.dirname, '..', '..');
 const KEYS = process.env.KEYS ?? '/home/ubuntu/.config/julia-agents/keys.json';
@@ -27,6 +28,12 @@ const GITCRAWL_SHA256 = 'f9d0b3fe60e2a5eafb3e43ef8b365b5566208449fed1f3b6e01660f
 const AGENT_USERS = ['card-root', 'card-owner', 'card-verifier', 'card-janitor', 'card-seat'];
 const SERVICE_USER = 'card-machine';
 const AGENT_GROUP = 'card-agents';
+// Mission control's own user. It serves a page and nothing else: no keys, no run directories, no
+// sudo, and no write access to the release it serves.
+const VIEW_USER = 'card-view';
+const RELEASE_ROOT = '/srv/card-machine';
+const MIRROR_ROOT = '/opt/card-machine/git';
+const HOST_TOOL_FILE = '/usr/local/lib/card-machine/host.ts';
 const RUN_DIRECTORIES = ['/srv/card-runs', '/srv/card-evidence'];
 const DUPLICATE_SKILLS = ['/home/ubuntu/.claude/skills/poteto-mode', '/home/ubuntu/.claude/skills/poteto-help'];
 
@@ -79,6 +86,18 @@ const createUsers = (): void => {
   say(`users: ${SERVICE_USER} and ${AGENT_USERS.join(' ')} exist; the agents share group ${AGENT_GROUP}`);
 };
 
+// Mission control's user. It exists so the page is not the operator's user's process: a unit under
+// ubuntu's own user manager can be restarted by anything running as ubuntu, with no privileged step.
+export const createViewUser = (): void => {
+  if (!userExists(VIEW_USER)) {
+    run('sudo', ['useradd', '--create-home', '--shell', '/usr/sbin/nologin', '--comment', 'card machine run view, serves mission control', VIEW_USER]);
+  }
+  // npm and pnpm resolve their global prefix from the environment; a build run as this user needs
+  // the root-installed pnpm reachable and a home it may write to.
+  run('sudo', ['install', '-d', '-m', '0755', '-o', VIEW_USER, '-g', VIEW_USER, `/home/${VIEW_USER}/.local/share/pnpm`]);
+  say(`${VIEW_USER} exists with no sudo; mission control runs as it from a release it cannot write`);
+};
+
 // One rule. card-machine may start, run and stop transient units as any role, and list units whose
 // names begin card-, and nothing else as anyone. No role may use sudo at all.
 // sudo matches a wildcard against the whole argument string, not one argument, so a rule written
@@ -86,7 +105,35 @@ const createUsers = (): void => {
 // on 4 Dec. The rule therefore names one wrapper, and the wrapper decides what a unit name may be.
 const RUN_WRAPPER = '/usr/local/sbin/card-machine-run';
 
-const WRAPPER = `#!/bin/sh
+// The two `case` patterns the wrapper matches a unit name against. They are exported because a
+// bracket expression is shell, not TypeScript, and the one that guards `list` was wrong in the
+// shipped wrapper: `[!abc…9-*]` ends in a reversed range, so `-`, `*` and `9` all counted as
+// refused characters and every real `card-…` name was rejected — `list` could never run. Keeping
+// the dash last is what makes it a literal. Tests run these exact strings through a real shell.
+export const UNIT_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
+export const UNIT_NAME_CASE = `*[!${UNIT_CHARS}-]*`;
+// `list` takes a pattern, so a trailing `*` is allowed here and nowhere else.
+export const UNIT_PATTERN_CASE = `*[!${UNIT_CHARS}*-]*`;
+// Names the machine keeps for itself. A run unit is a transient unit systemd-run makes and collects;
+// a live service has a unit file on disk. The wrapper refuses both, so the name check cannot be the
+// only thing standing between a run and the proxy or the run view: `card-machine-mastra` passes the
+// name check, and on 6 Dec a scene harness ran `systemctl stop card-machine-mastra.service` through
+// this wrapper and took the proxy, and the operator's session, down for two and a half hours.
+export const RESERVED_NAME_PREFIX = 'card-machine-';
+// Every directory systemd loads an installed unit out of. A unit file in one of them means a live
+// service, not a run unit, whatever the name looks like. The operator's own unit directory is in
+// the list because mission control ran there as a user unit: its file is nowhere under /etc, and a
+// name check alone cannot tell it from a transient run unit.
+export const UNIT_FILE_DIRECTORIES = [
+  '/etc/systemd/system',
+  '/run/systemd/system',
+  '/usr/local/lib/systemd/system',
+  '/lib/systemd/system',
+  '/usr/lib/systemd/system',
+  '/home/ubuntu/.config/systemd/user',
+];
+
+export const WRAPPER = `#!/bin/sh
 # Start, run or stop one card run unit. Runs as root, and takes only the shapes below; card-machine
 # may run this file and nothing else as root. Written by scripts/server/provision-host.ts.
 set -eu
@@ -110,7 +157,7 @@ valid_unit() {
     *) return 1 ;;
   esac
   case "$1" in
-    *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;;
+    ${UNIT_NAME_CASE}) return 1 ;;
   esac
   return 0
 }
@@ -119,6 +166,26 @@ valid_role() {
     root|owner|verifier|janitor|seat) return 0 ;;
     *) return 1 ;;
   esac
+}
+# A live service is not a run unit, and neither is a name the machine keeps for itself.
+#
+# The name check above cannot see this: card-machine-mastra is card-, lower case, dashes, and the
+# right length, so it passes. On 6 Dec a scene harness ran "stop card-machine-mastra" through this
+# wrapper and its exec line reached systemctl, taking the proxy and the operator's session down for
+# two and a half hours. A name is not a promise about what it names.
+#
+# The rule is the shape of the thing, not a list of names: a run unit is transient — systemd-run
+# makes it, --collect takes it away, and no file for it exists anywhere systemd reads units. A live
+# service necessarily has a unit file on disk. So a name that resolves to a unit file is refused,
+# which covers the proxy, the run view, the runner, moneypenny, and whatever is added next.
+live_unit() {
+  case "$1" in
+    ${RESERVED_NAME_PREFIX}*) return 0 ;;
+  esac
+  for directory in ${UNIT_FILE_DIRECTORIES.join(' ')}; do
+    if [ -e "$directory/$1.service" ]; then return 0; fi
+  done
+  return 1
 }
 [ $# -ge 2 ] || usage
 action=$1
@@ -132,6 +199,7 @@ case "$action" in
     unit=$1
     shift
     valid_unit "$unit" || refuse "not a card run unit: $unit"
+    if live_unit "$unit"; then refuse "that is a live service, not a run unit: $unit"; fi
     home=""
     if [ "\${1:-}" = "--home" ]; then
       [ $# -ge 2 ] || usage
@@ -161,6 +229,7 @@ case "$action" in
     unit=$1
     shift
     valid_unit "$unit" || refuse "not a card run unit: $unit"
+    if live_unit "$unit"; then refuse "that is a live service, not a run unit: $unit"; fi
     [ "\${1:-}" = "--max-seconds" ] || refuse "run needs --max-seconds"
     [ $# -ge 2 ] || usage
     max=$2
@@ -192,6 +261,7 @@ case "$action" in
     [ $# -eq 1 ] || refuse "stop takes one unit and nothing else"
     unit=$1
     valid_unit "$unit" || refuse "not a card run unit: $unit"
+    if live_unit "$unit"; then refuse "that is a live service, not a run unit: $unit"; fi
     exec /usr/bin/systemctl stop -- "$unit"
     ;;
   list)
@@ -202,7 +272,7 @@ case "$action" in
       *) refuse "not a card pattern: $pattern" ;;
     esac
     case "$pattern" in
-      *[!abcdefghijklmnopqrstuvwxyz0123456789-*]*) refuse "not a card pattern: $pattern" ;;
+      ${UNIT_PATTERN_CASE}) refuse "not a card pattern: $pattern" ;;
     esac
     exec /usr/bin/systemctl list-units --all --no-legend --plain "$pattern"
     ;;
@@ -210,21 +280,87 @@ esac
 usage
 `;
 
-const installRunWrapper = (temporary: string): void => {
+export const installRunWrapper = (temporary: string): void => {
   const file = join(temporary, 'card-machine-run');
   writeFileSync(file, WRAPPER, { mode: 0o755 });
   run('sudo', ['install', '-m', '0755', '-o', 'root', '-g', 'root', file, RUN_WRAPPER]);
   say(`${RUN_WRAPPER}: one wrapper checks the role and the unit name before anything starts or stops`);
 };
 
-const installSudoers = (temporary: string): void => {
-  const lines = ['# The card machine starts and stops run units. Written by scripts/server/provision-host.ts.'];
-  lines.push(`card-machine ALL=(root) NOPASSWD: ${RUN_WRAPPER} start *, ${RUN_WRAPPER} run *, ${RUN_WRAPPER} stop *, ${RUN_WRAPPER} list *`);
-  const file = join(temporary, 'card-machine');
-  writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o600 });
+// The rule that lets the machine run a card at all: card-machine, and nobody else, may invoke the
+// wrapper as root. The wrapper is what decides a name is a run unit, so this rule grants the four
+// verbs and no discretion over what they act on.
+export const installRunSudoers = (temporary: string): void => {
+  const file = join(temporary, 'card-machine-run.sudoers');
+  writeFileSync(
+    file,
+    `# Written by scripts/server/provision-host.ts. The machine runs card units through one wrapper.
+${SERVICE_USER} ALL=(root) NOPASSWD: ${RUN_WRAPPER} start *, ${RUN_WRAPPER} run *, ${RUN_WRAPPER} stop *, ${RUN_WRAPPER} list *
+`,
+    { mode: 0o600 },
+  );
   run('sudo', ['visudo', '-cf', file], true);
   run('sudo', ['install', '-m', '0440', '-o', 'root', '-g', 'root', file, '/etc/sudoers.d/card-machine']);
   say(`/etc/sudoers.d/card-machine lets ${SERVICE_USER} run ${RUN_WRAPPER} as root, and nothing else`);
+};
+
+// Two rules, and between them they are the whole privileged surface of this box.
+//
+// `ubuntu` held `ALL=(ALL) NOPASSWD: ALL` from /etc/sudoers.d/90-cloud-init-users, which cloud-init
+// wrote on first boot. That one line is what makes the incidents of 2, 5 and 6 Dec the same incident:
+// anything running as ubuntu — a card, a proof, a scene harness, a workflow step — could stop any
+// unit, install any unit file, and bind any port the unit had freed. It is deleted below.
+//
+// What replaces it is one rule for one file: `ubuntu` may run the host tool, which takes a fixed
+// verb, installs units only from the release it published, and restarts only the two live units.
+// The tool cannot be given a path, a unit file or a command; it is not a shell.
+export const installHostSudoers = (temporary: string): void => {
+  const file = join(temporary, 'card-machine-host');
+  writeFileSync(
+    file,
+    `# The deploy job may publish a release and restart the two live units, through one tool.
+# Written by scripts/server/provision-host.ts. Nothing else on this box grants root to a person.
+ubuntu ALL=(root) NOPASSWD: ${HOST_TOOL} deploy, ${HOST_TOOL} verify, ${HOST_TOOL} restart ${HOST_PROXY_UNIT}, ${HOST_TOOL} restart ${HOST_VIEW_UNIT}, ${HOST_TOOL} status ${HOST_PROXY_UNIT}, ${HOST_TOOL} status ${HOST_VIEW_UNIT}
+`,
+    { mode: 0o600 },
+  );
+  run('sudo', ['visudo', '-cf', file], true);
+  run('sudo', ['install', '-m', '0440', '-o', 'root', '-g', 'root', file, '/etc/sudoers.d/card-machine-host']);
+  say(`/etc/sudoers.d/card-machine-host lets ubuntu run ${HOST_TOOL} and nothing else`);
+};
+
+// The blanket grant cloud-init left behind does not belong here. This file must stay re-runnable, and
+// deleting ubuntu's root is not a provisioning step that is safe to repeat by accident: it lives in
+// scripts/server/lockdown.ts, which asks for --apply and proves the deploy path first.
+
+// The tool itself, and the wrapper file it re-executes with the interpreter that can run it. The
+// sudoers rule names a path under /usr/local/sbin, and `node file.ts` would be a second argument to
+// sudo, so the installed entry point is a one-line shim into the root-owned copy of the source.
+export const installHostTool = (temporary: string, source: string): void => {
+  const consumer = join(temporary, 'host.ts');
+  copyFileSync(source, consumer);
+  const shim = join(temporary, 'card-machine-host');
+  writeFileSync(shim, `#!/bin/sh\n# Written by scripts/server/provision-host.ts. Runs the host tool as root and nothing else.\nexec /usr/local/bin/node ${HOST_TOOL_FILE} "$@"\n`, { mode: 0o755 });
+  run('sudo', ['install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', '/usr/local/lib/card-machine']);
+  run('sudo', ['install', '-m', '0644', '-o', 'root', '-g', 'root', consumer, HOST_TOOL_FILE]);
+  run('sudo', ['install', '-m', '0755', '-o', 'root', '-g', 'root', shim, HOST_TOOL]);
+  say(`${HOST_TOOL}: publishes a release from origin/main and restarts the two live units; nothing else`);
+};
+
+// Root owns the mirror and the release tree, so the code a service runs is not writable by the
+// operator, by a card, or by the deploy job.
+export const createReleaseTree = (): void => {
+  run('sudo', ['install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', MIRROR_ROOT]);
+  run('sudo', ['install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', join(MIRROR_ROOT, 'card-machine.git')]);
+  run('sudo', ['install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', RELEASE_ROOT]);
+  run('sudo', ['install', '-d', '-m', '0755', '-o', 'root', '-g', 'root', join(RELEASE_ROOT, 'releases')]);
+  say(`${RELEASE_ROOT}: root owns the releases; a service runs what main published, and nothing else`);
+};
+
+// The groups that need to read a release's traverse path, and nothing more.
+export const grantReleaseTraverse = (): void => {
+  run('sudo', ['setfacl', '-m', `u:${SERVICE_USER}:rx`, '-m', `u:${VIEW_USER}:rx`, '/srv']);
+  say(`${SERVICE_USER} and ${VIEW_USER} may pass through /srv to reach ${RELEASE_ROOT}`);
 };
 
 // Run output and evidence live in two places with one owner. card-janitor may create and delete
@@ -452,8 +588,13 @@ const main = async (): Promise<void> => {
   chmodSync(temporary, 0o700);
   try {
     createUsers();
+    createViewUser();
     installRunWrapper(temporary);
-    installSudoers(temporary);
+    installRunSudoers(temporary);
+    installHostTool(temporary, join(REPOSITORY, 'scripts', 'server', 'host.ts'));
+    installHostSudoers(temporary);
+    createReleaseTree();
+    grantReleaseTraverse();
     createRunDirectories();
     grantCheckoutTraverse();
     closeOperatorStorage();
@@ -471,7 +612,7 @@ const main = async (): Promise<void> => {
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
-  say('provisioned. Run the units, then pnpm run server:doctor to check the box again.');
+  say('provisioned. Run the units, then pnpm run server:doctor, then pnpm run server:lockdown.');
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

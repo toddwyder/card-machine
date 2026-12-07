@@ -1,24 +1,34 @@
+# Mission control: the page that says what this machine is doing.
+#
+# This used to be an ubuntu *user* unit, which meant two things: any process running as ubuntu could
+# restart or replace it without any privileged step at all, and its code and build output lived in
+# ubuntu's checkout. It is now a system unit under its own user, serving a root-owned release
+# published from origin/main by /usr/local/sbin/card-machine-host. Neither the deploy job nor a card
+# can stop it, and nothing running as ubuntu can change what it serves.
+
 [Unit]
 Description=Julia Run view (mission control) for the current machine run
-# See card-machine-mastra.service: five starts in a minute is a crash loop, and a kill is one start.
+After=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=/home/ubuntu/card-machine/dashboard
-Environment=HOME=/home/ubuntu
-Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+User=card-view
+Group=card-view
+WorkingDirectory=/srv/card-machine/current/dashboard
+Environment=HOME=/home/card-view
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=NODE_ENV=production
 Environment=DASHBOARD_HOST=127.0.0.1
 Environment=DASHBOARD_PORT=4314
+# Next writes its runtime cache under .next/cache; everything else in the release is root's.
 ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 4314
 Restart=always
 RestartSec=5
 MemoryMax=1G
-# See the runner's override.conf: a unit has to take its children with it.
 KillMode=control-group
 TimeoutStopSec=30
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

@@ -31,6 +31,7 @@ import {
   runUnit,
   unitName,
 } from './unit-runner.ts';
+import { proxyTokens } from './proxy-tokens.ts';
 import { parseSeatResult } from './gemini-seat.ts';
 import {
   decideVerdict,
@@ -65,6 +66,15 @@ export interface RunToolsConfig {
   repos: string[];
   socketPath: string;
   hostCommand?: string[];
+  /**
+   * Where the model route answers, when this server is not the proxy that owns the tokens.
+   *
+   * A unit's settings normally carry a token minted here, and today's proxy would not know it: the
+   * tokens live in the proxy's memory. When a run is hosted beside the live proxy, this names that
+   * proxy and a token it already holds, so its units reach the running service rather than expecting
+   * a copy of it.
+   */
+  liveProxy?: { url: string; tokenFile: string };
   /** Optional path to a Linear token, used by post_ketchup. */
   linearTokenPath?: string;
   /** Optional path to the verifier app's private key, used by publish_verdict. */
@@ -391,9 +401,12 @@ function isInside(path: string, directory: string): boolean {
   return path === directory || path.startsWith(root);
 }
 
+/** The host script beside this one. A started unit has no working directory, so the path is absolute. */
+const HOST_SCRIPT = fileURLToPath(new URL('./agent-host.ts', import.meta.url));
+
 function commandFor(config: RunToolsConfig, role: 'root' | 'owner' | 'verifier', configPath: string): string[] {
   if (config.hostCommand && config.hostCommand.length > 0) return [...config.hostCommand, role, configPath];
-  return ['node', '--experimental-strip-types', 'machine/agent-host.ts', '--role', role, '--config', configPath];
+  return ['node', '--experimental-strip-types', HOST_SCRIPT, '--role', role, '--config', configPath];
 }
 
 function hostConfigPath(config: RunToolsConfig, unit: string): string {
@@ -411,6 +424,16 @@ export function createRunTools(
 ): RunTools {
   const deps: RunToolDeps = { ...defaultDeps, ...overrides };
   const ledger = new ToolLedger(config.runDirectory);
+  // A run hosted beside the live proxy hands its units the operator's own token, read once here: the
+  // proxy already knows that token, and one minted in this process is one it has never seen.
+  const liveProxy = ((): { url?: string; token?: string } => {
+    if (!config.liveProxy) return {};
+    const token = readFileSync(config.liveProxy.tokenFile, 'utf8').trim();
+    if (token.length === 0) {
+      throw new Error(`the live proxy token file is empty: ${config.liveProxy.tokenFile}`);
+    }
+    return { url: config.liveProxy.url, token };
+  })();
 
   const once = async <T>(
     input: Record<string, unknown>,
@@ -455,7 +478,13 @@ export function createRunTools(
       ) {
         return { unit, role, lane: lane ?? null, started: true, recovered: true };
       }
-      const settings = settingsForUnit(config.runDirectory, unit, [config.models[role]]);
+      const settings = settingsForUnit(
+        config.runDirectory,
+        unit,
+        [config.models[role]],
+        proxyTokens,
+        liveProxy,
+      );
       const promptPath = join(config.runDirectory, 'agents', unit, 'prompt.txt');
       const transcriptPath = join(config.runDirectory, 'agents', unit, 'transcript.json');
       const resultPath = join(config.runDirectory, 'agents', unit, 'result.json');
