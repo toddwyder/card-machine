@@ -404,6 +404,9 @@ function isInside(path: string, directory: string): boolean {
 /** The host script beside this one. A started unit has no working directory, so the path is absolute. */
 const HOST_SCRIPT = fileURLToPath(new URL('./agent-host.ts', import.meta.url));
 
+/** The seat script beside this one, for the same reason: the clone is the card's repo, not this one. */
+const SEAT_SCRIPT = fileURLToPath(new URL('./gemini-seat.ts', import.meta.url));
+
 function commandFor(config: RunToolsConfig, role: 'root' | 'owner' | 'verifier', configPath: string): string[] {
   if (config.hostCommand && config.hostCommand.length > 0) return [...config.hostCommand, role, configPath];
   return ['node', '--experimental-strip-types', HOST_SCRIPT, '--role', role, '--config', configPath];
@@ -508,7 +511,7 @@ export function createRunTools(
         promptPath,
         transcriptPath,
         resultPath,
-        holdPath: join(config.runDirectory, 'hold'),
+        holdPath: join(config.runDirectory, 'hold.json'),
         ownerEventsPath: join(config.runDirectory, 'owner-events.jsonl'),
       };
       const path = hostConfigPath(config, unit);
@@ -633,11 +636,7 @@ export function createRunTools(
         finished = await deps.runUnit({
           role: 'seat',
           unit,
-          command: [
-            process.execPath,
-            '--experimental-strip-types',
-            join(config.clonePath, 'machine/gemini-seat.ts'),
-          ],
+          command: [process.execPath, '--experimental-strip-types', SEAT_SCRIPT],
           input: seatInput,
           maxSeconds: Math.ceil(timeoutMs / 1000) + 20,
         });

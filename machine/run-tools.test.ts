@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { MCPClient } from '@mastra/mcp';
 import {
   ToolLedger,
@@ -604,7 +605,9 @@ test('a seat turn runs as card-seat with the question and the relay on its stdin
   assert.equal(asked[0].unit, 'card-run-test-seat-review-panels-1');
   assert.deepEqual(
     asked[0].command.slice(1),
-    ['--experimental-strip-types', join(config.clonePath, 'machine/gemini-seat.ts')],
+    // The seat script is the one beside run-tools, not one inside the run's clone: the clone is the
+    // card's repository, which has no machine/ of its own.
+    ['--experimental-strip-types', fileURLToPath(new URL('./gemini-seat.ts', import.meta.url))],
   );
   // The question and the relay address are what a seat turn is; neither is passed as an argument
   // where every other user on the box could read it out of `ps`.
