@@ -17,12 +17,24 @@
 // granted to exactly one user, explicitly.
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 
 export const SETFACL = '/usr/bin/setfacl';
 
 /** The mode a run's directories are made with, so an inherited grant keeps all three bits. */
 export const RUN_DIRECTORY_MODE = 0o770;
+
+/**
+ * Make a directory with the mode the run needs rather than the mode the host allows.
+ *
+ * `mkdirSync`'s `mode` is a request the umask trims, so `0770` arrives as `0750` on a host with
+ * umask 022 and every role in the run would inherit `r-x` where it needed `rwx`. The chmod after
+ * the mkdir is what makes the grant worth making.
+ */
+export function makeDirectory(path: string, mode: number): void {
+  mkdirSync(path, { recursive: true, mode });
+  chmodSync(path, mode);
+}
 
 export type RunRole = 'root' | 'owner' | 'verifier' | 'janitor' | 'seat';
 

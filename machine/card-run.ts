@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 
-import { addRunAccess, grantFileAccess, RUN_DIRECTORY_MODE, type RunRole } from './run-access.ts';
+import { addRunAccess, grantFileAccess, makeDirectory, RUN_DIRECTORY_MODE, type RunRole } from './run-access.ts';
 import { admitModelsFile, pstackModelsFile, resolveRoleModel, type Admission } from './models.ts';
 import { cardOpenPullRequests } from './pull-request-lookup.ts';
 import {
@@ -293,7 +293,11 @@ export function defaultDeps(): CardRunDeps {
     readdir: path => readdirSync(path),
     statFile: path => statSync(path),
     mkdirp: (path, mode) => {
-      mkdirSync(path, { recursive: true, mode });
+      // The run's own directories need the mode the run needs, not the mode the host's umask
+      // allows: a `0770` request arrives as `0750` under umask 022, and an inherited grant would
+      // then reach the roles as `r-x`.
+      if (mode === undefined) mkdirSync(path, { recursive: true });
+      else makeDirectory(path, mode);
     },
     readFile: path => readFileSync(path, 'utf8'),
     writeFile: (path, contents) => writeFileSync(path, contents, 'utf8'),
