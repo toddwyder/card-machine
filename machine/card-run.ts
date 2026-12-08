@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 
+import { addRunAccess, grantFileAccess, RUN_DIRECTORY_MODE, type RunRole } from './run-access.ts';
 import { admitModelsFile, pstackModelsFile, resolveRoleModel, type Admission } from './models.ts';
 import { cardOpenPullRequests } from './pull-request-lookup.ts';
 import {
@@ -83,6 +84,10 @@ export interface CardRunDeps {
   copyFile: (from: string, to: string) => void;
   hashFile: (path: string) => string;
   settings: (runDirectory: string, unit: string, model: string) => { path: string; hash: string };
+  /** Give a directory this run made to the roles that work in it, inherited by everything under it. */
+  grantDirectory: (directory: string, roles: RunRole[]) => void;
+  /** Let one role read a private file this run wrote for it — its settings, its host config. */
+  grantFile: (path: string, role: RunRole) => void;
   startUnit: (input: StartUnitInput) => void;
   stopUnit: (unit: string) => void;
   listUnits: (runId: string) => string[];
@@ -299,6 +304,8 @@ export function defaultDeps(): CardRunDeps {
       const bytes = readFileSync(written.path);
       return { path: written.path, hash: sha256(bytes) };
     },
+    grantDirectory: (directory, roles) => addRunAccess(directory, roles),
+    grantFile: (path, role) => grantFileAccess(path, role),
     startUnit: input => startUnit(input),
     stopUnit: unit => stopUnit(unit),
     listUnits: runId => listRunUnits(runId),
@@ -427,8 +434,12 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
         at,
       });
 
-      deps.mkdirp(runDirectory, 0o750);
-      for (const name of ['store', 'verdicts', 'agents']) deps.mkdirp(join(runDirectory, name), 0o750);
+      deps.mkdirp(runDirectory, RUN_DIRECTORY_MODE);
+      for (const name of ['store', 'verdicts', 'agents']) deps.mkdirp(join(runDirectory, name), RUN_DIRECTORY_MODE);
+      // Root, an owner and a verifier all write into this one tree, each as their own user, and
+      // `/srv/card-runs` only lets them traverse. The grant is made here, on the directory this run
+      // just made, so it reaches this run and no other.
+      deps.grantDirectory(runDirectory, ['root', 'owner', 'verifier', 'janitor', 'seat']);
       deps.writeFile(join(runDirectory, MACHINE_MARKER), `${JSON.stringify(machineMarker(runId, [rootUnit], at), null, 2)}\n`);
       deps.writeFile(join(runDirectory, 'admission.json'), `${JSON.stringify(binding, null, 2)}\n`);
       deps.writeFile(join(runDirectory, 'kickoff.md'), `${kickoff(cards, playbook)}\n`);
@@ -455,9 +466,13 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
     inputSchema: preparedSchema,
     outputSchema: preparedSchema,
     execute: async ({ inputData }) => {
-      const settings = deps.settings(inputData.runDirectory, inputData.rootUnit, inputData.rootModel);
       const agentDirectory = join(inputData.runDirectory, 'agents', inputData.rootUnit);
-      deps.mkdirp(agentDirectory, 0o750);
+      // Made before the settings file, so the settings writer finds a directory that already carries
+      // the grant instead of making one `0700` that Root could not enter.
+      deps.mkdirp(agentDirectory, RUN_DIRECTORY_MODE);
+      deps.grantDirectory(agentDirectory, ['root']);
+      const settings = deps.settings(inputData.runDirectory, inputData.rootUnit, inputData.rootModel);
+      deps.grantFile(settings.path, 'root');
       const configPath = join(agentDirectory, 'root-host-config.json');
       deps.writeFile(
         configPath,
@@ -479,7 +494,8 @@ function buildCardRun(config: CardRunConfig, overrides: Partial<CardRunDeps> = {
           2,
         )}\n`,
       );
-
+      // The config names Root's settings, its socket and its store; Root reads it as itself.
+      deps.grantFile(configPath, 'root');
       deps.startUnit({
         role: 'root',
         unit: inputData.rootUnit,

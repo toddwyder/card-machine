@@ -172,12 +172,16 @@ interface Harness {
   deps: Partial<CardRunDeps>;
   stopped: string[];
   started: string[];
+  grantedDirectories: { directory: string; roles: string[] }[];
+  grantedFiles: { path: string; role: string }[];
 }
 
 function harness(options: { pullRequests?: string[]; settleRoot?: boolean; breakCopy?: boolean } = {}): Harness {
   const root = scratch();
   const stopped: string[] = [];
   const started: string[] = [];
+  const grantedDirectories: { directory: string; roles: string[] }[] = [];
+  const grantedFiles: { path: string; role: string }[] = [];
   const started_ = options.settleRoot ?? true;
   // The models file is its own fixture: the workflow reads it for the admission digest, so a test
   // that trusted the host's own file would pass here and fail on a runner.
@@ -188,6 +192,8 @@ function harness(options: { pullRequests?: string[]; settleRoot?: boolean; break
     modelsFile,
     stopped,
     started,
+    grantedDirectories,
+    grantedFiles,
     deps: {
       now: () => new Date('2026-12-07T20:51:09Z'),
       readModels: () => accept(),
@@ -213,6 +219,8 @@ function harness(options: { pullRequests?: string[]; settleRoot?: boolean; break
         writeFileSync(path, '{"generated":true}\n');
         return { path, hash: 'settings-hash' };
       },
+      grantDirectory: (directory, roles) => grantedDirectories.push({ directory, roles: [...roles] }),
+      grantFile: (path, role) => grantedFiles.push({ path, role }),
       startUnit: input => started.push(input.unit),
       stopUnit: unit => stopped.push(unit),
       listUnits: runId => (started.some(unit => unit === `card-${runId}-root`) ? [`card-${runId}-root`] : []),
@@ -277,6 +285,37 @@ describe('the card run', () => {
     // Units are stopped by the run's own name, and the run directory stays.
     assert.deepEqual(h.stopped, ['card-20261207-2051-jul-438-root']);
     assert.ok(existsSync(runDirectory));
+  });
+
+  it('writes every run with a mode its inherited grants survive', async () => {
+    const h = harness();
+    const result = await runOnce(h);
+    assert.equal(result.status, 'success', JSON.stringify(result).slice(0, 600));
+
+    // Root works in this tree as card-root, so the run directory has to carry a grant for every role,
+    // and it has to be made `0770`: an inherited entry is clamped by the creation mode, so a `0750`
+    // directory would hand the roles `r-x` and Root could not write its own store.
+    const runDirectory = join(h.root, 'runs', '20261207-2051-jul-438');
+    assert.deepEqual(h.grantedDirectories[0], {
+      directory: runDirectory,
+      roles: ['root', 'owner', 'verifier', 'janitor', 'seat'],
+    });
+    for (const name of ['', 'store', 'verdicts', 'agents']) {
+      assert.equal(statSync(join(runDirectory, name)).mode & 0o777, 0o770, name || 'run directory');
+    }
+
+    // Root's own directory is granted before its settings are written, so the writer finds a
+    // directory that already carries the grant instead of making a `0700` one Root cannot enter.
+    const agentDirectory = join(runDirectory, 'agents', 'card-20261207-2051-jul-438-root');
+    assert.deepEqual(h.grantedDirectories[1], { directory: agentDirectory, roles: ['root'] });
+    assert.equal(statSync(agentDirectory).mode & 0o777, 0o770);
+
+    // The settings file and the host config name Root's proxy token and its socket, so each is
+    // granted to Root alone rather than to everyone in the run.
+    assert.deepEqual(h.grantedFiles, [
+      { path: join(agentDirectory, 'settings.json'), role: 'root' },
+      { path: join(agentDirectory, 'root-host-config.json'), role: 'root' },
+    ]);
   });
 
   it('refuses a card with two open pull requests before writing anything', async () => {
