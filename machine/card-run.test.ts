@@ -21,6 +21,7 @@ import {
   type CardRunDeps,
 } from './card-run.ts';
 import { admitModelsText } from './models.ts';
+import { makeDirectory } from './run-access.ts';
 
 const temporary: string[] = [];
 function scratch(): string {
@@ -202,7 +203,7 @@ function harness(options: { pullRequests?: string[]; settleRoot?: boolean; break
       exists: path => existsSync(path),
       readdir: path => readdirSync(path),
       statFile: path => statSync(path),
-      mkdirp: (path, mode) => mkdirSync(path, { recursive: true, mode }),
+      mkdirp: (path, mode) => (mode === undefined ? mkdirSync(path, { recursive: true }) : makeDirectory(path, mode)),
       hashFile: path => createHash('sha256').update(readFileSync(path)).digest('hex'),
       copyFile: (from, to) => {
         if (options.breakCopy) {
