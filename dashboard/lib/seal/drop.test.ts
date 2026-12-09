@@ -22,8 +22,8 @@ const box = (filled: string[] = []) => {
   const root = mkdtempSync(join(tmpdir(), 'seal-route-'));
   roots.push(root);
   const slots: Record<string, Slot> = {
-    [SLOT]: { name: 'test-first', file: 'test.first.cred', why: 'a test reader' },
-    [OTHER]: { name: 'test-second', file: 'test.second.cred', why: 'another test reader' },
+    [SLOT]: { name: 'test-first', file: 'test.first.cred', vault: 'Test Vault', why: 'a test reader' },
+    [OTHER]: { name: 'test-second', file: 'test.second.cred', vault: 'Other Vault', why: 'another test reader' },
   };
   const keys = hostKeys(join(root, 'keys'));
   const credstore = join(root, 'credstore');

@@ -49,13 +49,57 @@ const sealTo = async (publicKey, slot, secret) => {
   };
 };
 
-const row = (state, slot, info) => {
-  const input = make('input', { type: 'password', id: 'secret-' + slot.replaceAll('/', '-'), autocomplete: 'off', maxLength: MAX_SECRET_BYTES, spellcheck: false, disabled: info.status === 'filled' });
+const send = async (state, group, secret) => {
+  const empty = group.slots.filter(([, info]) => info.status !== 'filled').map(([slot]) => slot);
+  const sealed = await Promise.all(empty.map(async (slot) => {
+    const envelope = await sealTo(state.publicKey, slot, secret);
+    const response = await fetch(SEND_URL, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json', [SEAL_HEADER]: '1' },
+      body: JSON.stringify(envelope),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.status !== 202) throw new Error(slot + ': ' + (typeof body.error === 'string' ? body.error : 'the box answered ' + String(response.status) + '.'));
+    return slot;
+  }));
+  return sealed.length;
+};
+
+const idOf = (vault) => 'secret-' + vault.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+const groupsOf = (state) => {
+  const order = [];
+  const byVault = new Map();
+  Object.entries(state.slots).forEach(([slot, info]) => {
+    let group = byVault.get(info.vault);
+    if (!group) {
+      group = { vault: info.vault, slots: [] };
+      byVault.set(info.vault, group);
+      order.push(group);
+    }
+    group.slots.push([slot, info]);
+  });
+  return order;
+};
+
+const section = (state, group) => {
+  const filled = group.slots.every(([, info]) => info.status === 'filled');
+  const id = idOf(group.vault);
+  const children = [make('h2', {}, group.vault)];
+  for (const [slot, info] of group.slots) {
+    children.push(make('p', {}, make('code', {}, slot), ' reads ' + info.why + '. ', make('span', { className: 'state' }, info.status === 'filled' ? 'Holds a token.' : 'Empty.')));
+  }
+  if (filled) {
+    children.push(make('p', { className: 'state' }, 'Every slot here holds it. Replacing one is done on the box.'));
+    return make('section', { className: 'slot' }, ...children);
+  }
+  const input = make('input', { type: 'password', id, autocomplete: 'off', maxLength: MAX_SECRET_BYTES, spellcheck: false });
   input.setAttribute('autocapitalize', 'off');
   const result = make('p', { className: 'result' });
   result.setAttribute('role', 'status');
-  const button = make('button', { type: 'button', disabled: info.status === 'filled' }, 'Seal and send');
-  const label = make('label', { htmlFor: input.id }, 'Token');
+  const button = make('button', { type: 'button' }, 'Seal and send');
   button.addEventListener('click', async () => {
     let secret = input.value.trim();
     input.value = '';
@@ -63,24 +107,15 @@ const row = (state, slot, info) => {
     if (enc.encode(secret).length > MAX_SECRET_BYTES) return text(result, 'That is longer than any token this box accepts.', 'error');
     button.disabled = true;
     input.disabled = true;
-    text(result, 'Sealing in this browser.', 'working');
+    text(result, group.slots.length > 1 ? 'Sealing in this browser, once for each slot in this vault.' : 'Sealing in this browser.', 'working');
     try {
-      const sealing = sealTo(state.publicKey, slot, secret);
+      const sent = send(state, group, secret);
       secret = '';
-      const envelope = await sealing;
-      const response = await fetch(SEND_URL, {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'content-type': 'application/json', [SEAL_HEADER]: '1' },
-        body: JSON.stringify(envelope),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (response.status === 202) text(result, 'Received. The next deploy takes it in. This does not show who sealed it.', 'ok');
-      else text(result, typeof body.error === 'string' ? body.error : 'The box answered ' + String(response.status) + '.', 'error');
-    } catch {
+      const count = await sent;
+      text(result, (count === 1 ? 'Received. ' : 'Received for ' + String(count) + ' slots. ') + 'The next deploy takes it in. This does not show who sealed it.', 'ok');
+    } catch (error) {
       input.value = '';
-      text(result, 'Could not seal or send. The field is cleared; paste the token again.', 'error');
+      text(result, error && error.message ? error.message : 'Could not seal or send. The field is cleared; paste the token again.', 'error');
     } finally {
       secret = '';
       input.value = '';
@@ -90,11 +125,9 @@ const row = (state, slot, info) => {
   });
   window.addEventListener('pagehide', () => { input.value = ''; });
   window.addEventListener('pageshow', () => { input.value = ''; });
-  return make('section', { className: 'slot' },
-    make('h2', {}, slot),
-    make('p', {}, 'Reads ' + info.why + '.'),
-    make('p', { className: 'state' }, info.status === 'filled' ? 'Already holds a token. Replacing one is done on the box.' : 'Empty.'),
-    label, input, button, result);
+  children.push(make('label', { htmlFor: id }, 'Token for ' + group.vault), input, button, result);
+  if (group.slots.length > 1) children.push(make('p', { className: 'hint' }, 'One service-account token reads one vault, so this one paste fills every empty slot above.'));
+  return make('section', { className: 'slot' }, ...children);
 };
 
 const start = async () => {
@@ -104,7 +137,7 @@ const start = async () => {
   const state = await response.json();
   if (!response.ok) return text(note, state.error || 'The box did not answer.', 'error');
   document.getElementById('fingerprint').textContent = await fingerprint(state.publicKey);
-  document.getElementById('slots').replaceChildren(...Object.entries(state.slots).map(([slot, info]) => row(state, slot, info)));
+  document.getElementById('slots').replaceChildren(...groupsOf(state).map((group) => section(state, group)));
   text(note, '', 'ok');
 };
 
@@ -120,6 +153,7 @@ h1{font-size:1.5rem;margin:0 0 .5rem}h2{font-size:1rem;font-family:ui-monospace,
 input{display:block;width:100%;box-sizing:border-box;margin:.25rem 0 .75rem;padding:.5rem;font:inherit}
 button{font:inherit;padding:.5rem 1rem;cursor:pointer}button:disabled{cursor:not-allowed}
 code{font-family:ui-monospace,monospace;word-break:break-all}
+.hint{font-size:.875rem;color:#4a463d}.state{font-weight:600}
 [data-kind=error]{color:#9b1c1c}[data-kind=ok]{color:#1d5f2b}
 `;
 
@@ -138,6 +172,7 @@ const HTML = `<!doctype html>
 <main>
 <h1>Seal a token to this box</h1>
 <p>The token is encrypted in this browser to the box's public key. The server only ever receives ciphertext, and root opens it on the next deploy.</p>
+<p>One field per vault, because a 1Password service-account token reads one vault. A vault two slots use needs one paste, not two.</p>
 <p>Key fingerprint, to compare with the last deploy log: <code id="fingerprint">loading</code></p>
 <p id="note" role="status"></p>
 <div id="slots"></div>

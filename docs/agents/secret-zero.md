@@ -36,6 +36,11 @@ the envelope above without a change. The token never leaves the browser; `POST /
 the envelope, checks its shape and size, and writes it into the drop directory as `web-<slot>.json`. Root
 takes it in on the next deploy, which is the only thing that opens it.
 
+The page has one field per **vault**, not per slot, because a 1Password service-account token reads exactly one
+vault. Two slots naming the same vault are the same token in two places — the machine Executor and the proxy
+both read "Julia Agents" — so one paste seals one envelope for each empty slot in that vault. Two pastes for
+one vault would be two tokens for one account, and the page does not offer that.
+
 - **Key.** Every deploy writes `/srv/card-machine/secret-zero-public.json` (0644, root): the public key and,
   per slot, `filled` or `empty`. The status is as of the last deploy. The deploy report carries the same key's
   `sealedSecrets.fingerprint`; the page works its own out from the key it fetched, so compare the two before
@@ -47,7 +52,8 @@ takes it in on the next deploy, which is the only thing that opens it.
   `x-seal-request` header. A page on another site cannot send them without a preflight, and nothing here grants
   one (Next answers OPTIONS with 204 and no Access-Control headers). A browser that does not send `Sec-Fetch-Site` is refused.
 - **Size.** A secret is at most 4096 bytes, a request body at most 16 KiB, read as a stream and cut off at the
-  limit. One file per slot: a second send is refused until the deploy has taken the first.
+  limit. One file per slot: a second send is refused until the deploy has taken the first, and a vault whose
+  slots are all filled is shown closed with no field at all.
 - **No caching, no leaks.** The page, the key and every answer are `no-store`. The server sees only
   ciphertext, and its refusals are fixed sentences that never repeat a request. The page's one script is
   pinned by hash in a Content-Security-Policy that allows no other script and connects only to this origin.
@@ -68,16 +74,23 @@ takes it in on the next deploy, which is the only thing that opens it.
 A slot is an exact key in `SLOTS` in `scripts/server/secret-zero.ts` — there is no path built from input, so an
 envelope cannot aim the write at a file of its author's choosing. Today:
 
-| slot | credential | what reads it |
-| --- | --- | --- |
-| `executor-machine/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred` | the Executor that reads vault "Julia Agents" for the proxy account |
-| `executor-verifier/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-verifier.op-sa-token.cred` | the Executor that reads vault "Julia Verifier" for the checker account |
-| `executor-build/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-build.op-sa-token.cred` | the Executor that reads vault "Julia Build" for the builder |
-| `iron-proxy/op-sa-token` | `/etc/credstore.encrypted/card-machine.iron-proxy.op-sa-token.cred` | the egress proxy, which puts a key only on a request it approved ([docs/agents/iron-proxy.md](iron-proxy.md)) |
+| slot | credential | vault | what reads it |
+| --- | --- | --- | --- |
+| `executor-machine/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred` | Julia Agents | the Executor that reads that vault for the proxy account |
+| `executor-verifier/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-verifier.op-sa-token.cred` | Julia Verifier | the Executor that reads that vault for the checker account |
+| `executor-build/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-build.op-sa-token.cred` | Julia Build | the Executor that reads that vault for the builder |
+| `iron-proxy/op-sa-token` | `/etc/credstore.encrypted/card-machine.iron-proxy.op-sa-token.cred` | Julia Agents | the egress proxy, which puts a key only on a request it approved ([docs/agents/iron-proxy.md](iron-proxy.md)) |
+
+The vault is the identity. A service account is scoped to one vault, so a token sealed for "Julia Agents" is
+the same token the machine Executor and the proxy both need, and the handoff holds every slot to that rule in
+both directions: a second envelope for one vault must carry the token that vault already holds, and a token
+already in a slot cannot be dropped into a slot naming another vault. Refusing costs one envelope left in the
+drop directory with the reason in the deploy report; accepting it would put a token loose in an account it was
+not made for.
 
 The file is ciphertext under the host key, not a token: a copy of it is not a copy of the secret, because only
 root can decrypt it and systemd does that for the naming unit alone. The credential ID in every file is
-`op-sa-token`; the name in front of it is what keeps three units apart.
+`op-sa-token`; the name in front of it is what keeps the units apart.
 
 Adding a destination is a diff in a file the code owner approves, which is the point.
 

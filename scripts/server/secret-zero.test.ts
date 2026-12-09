@@ -42,7 +42,12 @@ const refuses = (run: () => unknown, fragment: string): void => {
 };
 
 const TEST_SLOT = 'test/slot';
-const testSlots = (): Record<string, Slot> => ({ ...SLOTS, [TEST_SLOT]: { name: 'test-slot', file: 'test.slot.cred', why: 'test' } });
+const sharedSlots = (): Record<string, Slot> => ({
+  'one/op-sa-token': { name: 'op-sa-token', file: 'one.cred', vault: 'Julia Agents', why: 'the machine Executor' },
+  'two/op-sa-token': { name: 'op-sa-token', file: 'two.cred', vault: 'Julia Agents', why: 'the proxy' },
+});
+
+const testSlots = (): Record<string, Slot> => ({ ...SLOTS, [TEST_SLOT]: { name: 'test-slot', file: 'test.slot.cred', vault: 'Test Vault', why: 'test' } });
 
 // The real save shells out to `systemd-creds encrypt --with-key=host`, which is root's key and only
 // exists on the box. These tests are about what takeIn decides, so the save is where the plaintext
@@ -220,6 +225,69 @@ describe('the sealed handoff', () => {
     assert.deepEqual(takeIn({ keys: hostKeys(box), directory: join(box, 'missing') }), { taken: [], refused: [] });
   });
 
+  it('takes one token for two slots that name the same vault', () => {
+    const box = scratch();
+    const drop = scratch();
+    const credstore = scratch();
+    const keys = hostKeys(box);
+    const slots = { ...sharedSlots() };
+    const { save } = saving(credstore);
+    const read = (slot: Slot): string | null => {
+      const path = credentialPathOf(slot, credstore);
+      return existsSync(path) ? readFileSync(path, 'utf8') : null;
+    };
+    writeFileSync(join(drop, 'one.json'), JSON.stringify(seal(keys.publicKey, 'one/op-sa-token', TOKEN, slots)));
+    writeFileSync(join(drop, 'two.json'), JSON.stringify(seal(keys.publicKey, 'two/op-sa-token', TOKEN, slots)));
+
+    const result = takeIn({ keys, directory: drop, slots, credstore, save, read });
+
+    assert.deepEqual(result.refused, []);
+    assert.deepEqual(result.taken.map(taken => taken.slot).sort(), ['one/op-sa-token', 'two/op-sa-token']);
+    assert.equal(readFileSync(join(credstore, 'one.cred'), 'utf8'), TOKEN);
+    assert.equal(readFileSync(join(credstore, 'two.cred'), 'utf8'), TOKEN);
+  });
+
+  it('refuses a second, different token for a vault that already holds one', () => {
+    const box = scratch();
+    const drop = scratch();
+    const credstore = scratch();
+    const keys = hostKeys(box);
+    const slots = { ...sharedSlots() };
+    const read = (slot: Slot): string | null => {
+      const path = credentialPathOf(slot, credstore);
+      return existsSync(path) ? readFileSync(path, 'utf8') : null;
+    };
+    writeFileSync(join(credstore, 'one.cred'), 'the token the two slots agree on');
+    writeFileSync(join(drop, 'two.json'), JSON.stringify(seal(keys.publicKey, 'two/op-sa-token', TOKEN, slots)));
+
+    const result = takeIn({ keys, directory: drop, slots, credstore, save: saving(credstore).save, read, replace: true });
+
+    assert.equal(result.taken.length, 0);
+    assert.equal(result.refused[0]?.reason.includes('shares the vault'), true);
+    assert.equal(existsSync(join(drop, 'two.json')), true, 'an envelope it refused stays for its owner to see');
+    assert.equal(existsSync(join(credstore, 'two.cred')), false, 'nothing is written for a vault the sealed token does not match');
+  });
+
+  it('refuses a token that another vault already holds, so one copied token cannot read two accounts', () => {
+    const box = scratch();
+    const drop = scratch();
+    const credstore = scratch();
+    const keys = hostKeys(box);
+    const slots = { ...sharedSlots(), 'three/op-sa-token': { name: 'op-sa-token', file: 'three.cred', vault: 'Julia Verifier', why: 'another vault' } };
+    const read = (slot: Slot): string | null => {
+      const path = credentialPathOf(slot, credstore);
+      return existsSync(path) ? readFileSync(path, 'utf8') : null;
+    };
+    writeFileSync(join(credstore, 'one.cred'), TOKEN);
+    writeFileSync(join(drop, 'three.json'), JSON.stringify(seal(keys.publicKey, 'three/op-sa-token', TOKEN, slots)));
+
+    const result = takeIn({ keys, directory: drop, slots, credstore, save: saving(credstore).save, read });
+
+    assert.equal(result.taken.length, 0);
+    assert.equal(result.refused[0]?.reason.includes('names the vault'), true);
+    assert.equal(existsSync(join(credstore, 'three.cred')), false);
+  });
+
   it('names every slot as a credential in the root-only credstore', () => {
     const slots = Object.values(SLOTS);
     assert.equal(slots.length, 4, 'three Executor accounts and the proxy that fronts them');
@@ -242,12 +310,15 @@ describe('what the sealing page reads', () => {
     const state = publicState(
       keys,
       {
-        'a/filled': { name: 'op-sa-token', file: 'a.filled.cred', why: 'one' },
-        'b/empty': { name: 'op-sa-token', file: 'b.empty.cred', why: 'two' },
+        'a/filled': { name: 'op-sa-token', file: 'a.filled.cred', vault: 'One', why: 'one' },
+        'b/empty': { name: 'op-sa-token', file: 'b.empty.cred', vault: 'Two', why: 'two' },
       },
       credstore,
     );
-    assert.deepEqual(state.slots, { 'a/filled': { why: 'one', status: 'filled' }, 'b/empty': { why: 'two', status: 'empty' } });
+    assert.deepEqual(state.slots, {
+      'a/filled': { vault: 'One', why: 'one', status: 'filled' },
+      'b/empty': { vault: 'Two', why: 'two', status: 'empty' },
+    });
     const file = join(box, 'public.json');
     writePublicState(file, state);
     assert.equal(statSync(file).mode & 0o777, 0o644);
