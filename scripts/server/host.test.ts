@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, handOverSealedSecrets, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
+import { HOST_PACKAGES, LAUNCHER_USER, LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, handOverSealedSecrets, isCommitSha, isLiveUnit, prerequisiteSteps, pruneReleases, releaseDirectory, USAGE } from './host.ts';
 import { fingerprint } from './secret-zero.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
@@ -276,4 +276,24 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
   assert.equal(page.includes('"d"'), false);
   assert.equal(page.includes('/etc/card-machine'), false, 'slot names and status, never a path');
   assert.equal(result.fingerprint, fingerprint(published));
+});
+
+// The deploy is the only path to root, so what cards in containers need from the box is installed
+// there. A box that already has it is left alone, and a box that has part of it gets only the rest.
+test('a box that already has every prerequisite gets no step', () => {
+  const steps = prerequisiteSteps({ installed: () => true, userExists: () => true, groups: () => ['card-launcher', 'docker'] });
+  assert.deepEqual(steps, []);
+});
+
+test('a bare box gets the packages, the launcher user, and docker for that user only', () => {
+  const steps = prerequisiteSteps({ installed: () => false, userExists: () => false, groups: () => [] });
+  assert.deepEqual(steps.map(([command]) => command), ['apt-get', 'useradd', 'usermod']);
+  assert.deepEqual(steps[0]?.[1], ['install', '-y', ...HOST_PACKAGES]);
+  assert.ok(steps[1]?.[1].includes('/usr/sbin/nologin'), 'nobody logs in as the launcher');
+  assert.deepEqual(steps[2]?.[1], ['-aG', 'docker', LAUNCHER_USER]);
+});
+
+test('a launcher user without docker is added to it, and only the missing package is installed', () => {
+  const steps = prerequisiteSteps({ installed: name => name === 'uidmap', userExists: () => true, groups: () => ['card-launcher'] });
+  assert.deepEqual(steps, [['apt-get', ['install', '-y', 'slirp4netns']], ['usermod', ['-aG', 'docker', LAUNCHER_USER]]]);
 });

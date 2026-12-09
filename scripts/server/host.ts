@@ -312,6 +312,8 @@ export interface DeployResult {
   servedBuildId: string;
   /** The public halves of the sealed secrets, in a form a person can seal to. Never a private key. */
   sealedSecrets: { publishedKey: string; fingerprint: string; taken: string[]; refused: { envelope: string; reason: string }[] };
+  // What the deploy set up on the box this time; empty when it already had everything.
+  prerequisites: string[];
 }
 
 // Sealed envelopes are opened here because this is already root, already gated by origin/main, and
@@ -371,7 +373,61 @@ const servedBuildId = async (): Promise<string> => {
   return parsed.b;
 };
 
+// What cards in containers need from the box. The deploy installs it because the deploy is the only
+// path to root, and every step is skipped once it already holds. uidmap and slirp4netns let the
+// operator run a rootless Docker of its own, which can reach nothing the operator cannot already
+// reach; card-launcher is the one user that holds the box's Docker, and no agent runs as it.
+export const HOST_PACKAGES = ['uidmap', 'slirp4netns'];
+export const LAUNCHER_USER = 'card-launcher';
+
+export interface HostFacts {
+  installed: (name: string) => boolean;
+  userExists: (user: string) => boolean;
+  groups: (user: string) => string[];
+}
+
+export const prerequisiteSteps = (facts: HostFacts): Array<[string, string[]]> => {
+  const steps: Array<[string, string[]]> = [];
+  const missing = HOST_PACKAGES.filter(name => !facts.installed(name));
+  if (missing.length > 0) steps.push(['apt-get', ['install', '-y', ...missing]]);
+  const exists = facts.userExists(LAUNCHER_USER);
+  if (!exists) {
+    steps.push(['useradd', ['--system', '--create-home', '--shell', '/usr/sbin/nologin', '--comment', 'card machine launcher, the one user with docker', LAUNCHER_USER]]);
+  }
+  if (!exists || !facts.groups(LAUNCHER_USER).includes('docker')) steps.push(['usermod', ['-aG', 'docker', LAUNCHER_USER]]);
+  return steps;
+};
+
+const answers = (command: string, args: string[]): string | null => {
+  try {
+    return run(command, args);
+  } catch {
+    return null;
+  }
+};
+
+const liveHostFacts: HostFacts = {
+  installed: name => answers('dpkg-query', ['-W', '-f', '${Status}', name]) === 'install ok installed',
+  userExists: user => answers('id', ['-u', user]) !== null,
+  groups: user => (answers('id', ['-nG', user]) ?? '').split(' '),
+};
+
+const describeStep = ([command, args]: [string, string[]]): string => [command, ...args].join(' ');
+
+// Prints what it did through the deploy's report, and asks the box again afterwards: a step that
+// ran but did not take is a refusal, not a success.
+const ensurePrerequisites = (): string[] => {
+  const taken = prerequisiteSteps(liveHostFacts).map(step => {
+    run(step[0], step[1], { env: { DEBIAN_FRONTEND: 'noninteractive' } });
+    return describeStep(step);
+  });
+  const left = prerequisiteSteps(liveHostFacts);
+  if (left.length > 0) refuse(`the box still lacks what cards need after the deploy set it up: ${left.map(describeStep).join('; ')}`);
+  return taken;
+};
+
 export const deploy = async (): Promise<DeployResult> => {
+  const prerequisites = ensurePrerequisites();
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
   const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
@@ -476,6 +532,7 @@ export const deploy = async (): Promise<DeployResult> => {
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
       sealedSecrets: handOverSealedSecrets(),
+      prerequisites,
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
