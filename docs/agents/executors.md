@@ -59,6 +59,15 @@ instance:
 - binary, account and a 0400 token all present → enable and restart it;
 - anything missing → stop and disable it, and say what is missing.
 
+The binary is not where `npm install --global` would put it, for two reasons the deploy works around. npm reads
+the caller's `~/.npmrc`, and the deploy runs with `HOME=/home/ubuntu`, where that file sets
+`prefix=/home/ubuntu/.local`: a plain global install would land in a person's home and the units, which run as
+`card-executor-<name>`, would find nothing to execute. So the install is `--prefix /usr/local`. And the platform
+package ships the binary as `bin/executor` while declaring no `bin` field in its `package.json`, so npm links
+nothing into `<prefix>/bin`; the deploy makes that link itself, from
+`/usr/local/lib/node_modules/executor/bin/executor` to `/usr/local/bin/executor`, and asks the binary what
+version it is afterwards.
+
 Nothing in the deploy depends on the result. Mission control does not read any vault, so a box with no service
 account token is still a box that serves cards; taking it down over a service that is not serving yet would be
 the wrong trade. Every outcome is in `DeployResult.executors` (`ready`, and `waiting` with what each instance
