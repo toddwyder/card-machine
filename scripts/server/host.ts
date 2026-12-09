@@ -309,6 +309,8 @@ export interface DeployResult {
   viewMainPid: number;
   proxyRevision: string;
   servedBuildId: string;
+  // What the deploy set up on the box this time; empty when it already had everything.
+  prerequisites: string[];
 }
 
 // Mission control is a Next.js app, and the build id it serves is in the RSC payload of /control.
@@ -364,14 +366,22 @@ const liveHostFacts: HostFacts = {
   groups: user => (answers('id', ['-nG', user]) ?? '').split(' '),
 };
 
-const ensurePrerequisites = (): void => {
-  for (const [command, args] of prerequisiteSteps(liveHostFacts)) {
-    run(command, args, { env: { DEBIAN_FRONTEND: 'noninteractive' } });
-  }
+const describeStep = ([command, args]: [string, string[]]): string => [command, ...args].join(' ');
+
+// Prints what it did through the deploy's report, and asks the box again afterwards: a step that
+// ran but did not take is a refusal, not a success.
+const ensurePrerequisites = (): string[] => {
+  const taken = prerequisiteSteps(liveHostFacts).map(step => {
+    run(step[0], step[1], { env: { DEBIAN_FRONTEND: 'noninteractive' } });
+    return describeStep(step);
+  });
+  const left = prerequisiteSteps(liveHostFacts);
+  if (left.length > 0) refuse(`the box still lacks what cards need after the deploy set it up: ${left.map(describeStep).join('; ')}`);
+  return taken;
 };
 
 export const deploy = async (): Promise<DeployResult> => {
-  ensurePrerequisites();
+  const prerequisites = ensurePrerequisites();
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
   const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
@@ -475,6 +485,7 @@ export const deploy = async (): Promise<DeployResult> => {
       viewMainPid: Number(unitValue(VIEW_UNIT, 'MainPID')),
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
+      prerequisites,
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
