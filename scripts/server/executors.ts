@@ -21,8 +21,18 @@
 // one JWT, returns one installation token and holds nothing.
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { CREDSTORE, SLOTS, credentialPathOf } from './secret-zero.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -199,19 +209,44 @@ const stopAndDisable = (unit: string): void => {
   if (isEnabled(unit)) run('systemctl', ['disable', unit]);
 };
 
+// npm's prefix for the Executor: the one directory a unit can rely on, and one root owns.
+export const EXECUTOR_PREFIX = '/usr/local';
+
+// Where the platform package puts the binary. It ships bin/executor and declares no "bin" field in
+// its package.json, so npm links nothing into <prefix>/bin and the deploy has to make the link.
+export const EXECUTOR_SHIPPED = join(EXECUTOR_PREFIX, 'lib', 'node_modules', 'executor', 'bin', 'executor');
+
+export const linkExecutorBinary = (shipped = EXECUTOR_SHIPPED, target = EXECUTOR_BINARY): string[] => {
+  if (!existsSync(shipped)) return [`npm installed executor but there is no ${shipped}`];
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    // A link left by an interrupted deploy points at a version that is gone, so it is removed first:
+    // existsSync followed it, so a dangling one reaches this line.
+    rmSync(target, { force: true });
+    symlinkSync(shipped, target);
+  } catch (error) {
+    return [`could not link ${shipped} to ${target}: ${((error as Error).message.split('\n')[0] ?? '')}`];
+  }
+  return [];
+};
+
 const installExecutorBinary = (): string[] => {
   if (existsSync(EXECUTOR_BINARY)) return [];
   try {
     // npm checks the tarball against the registry's integrity hash. The version is pinned, and the
     // binary is asked what it is afterwards: something that installs under this name and answers a
     // different version is not the build that was proven.
+    // --prefix, because npm reads the caller's ~/.npmrc and the deploy runs with HOME=/home/ubuntu,
+    // where that file sets prefix=/home/ubuntu/.local. Without it the install lands in a person's
+    // home and the units, which run as card-executor-<name>, find nothing to execute.
     // No --ignore-scripts: the platform package uses its install step to put the binary in place, and
     // skipping it leaves a package directory with no executable in it.
-    run('npm', ['install', '--global', `executor@${EXECUTOR_VERSION}-linux-x64`]);
+    run('npm', ['install', '--global', '--prefix', EXECUTOR_PREFIX, `executor@${EXECUTOR_VERSION}-linux-x64`]);
   } catch (error) {
     return [`npm could not install executor@${EXECUTOR_VERSION}-linux-x64: ${((error as Error).message.split('\n')[0] ?? '')}`];
   }
-  if (!existsSync(EXECUTOR_BINARY)) return [`npm installed executor but there is no ${EXECUTOR_BINARY}`];
+  const linkProblems = linkExecutorBinary();
+  if (linkProblems.length > 0) return linkProblems;
   try {
     const version = run(EXECUTOR_BINARY, ['--version']);
     if (!version.includes(EXECUTOR_VERSION)) return [`${EXECUTOR_BINARY} answers ${version}, not ${EXECUTOR_VERSION}`];

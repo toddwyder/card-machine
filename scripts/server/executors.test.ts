@@ -4,9 +4,9 @@
 // own report rather than here.
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
   EXECUTOR_INSTANCES,
@@ -15,6 +15,7 @@ import {
   credentialIsInPlace,
   executorUnitName,
   installUnitFromRelease,
+  linkExecutorBinary,
   provisionExecutors,
   readinessOf,
   statePathOf,
@@ -173,6 +174,37 @@ describe('installing a unit from a release', () => {
       () => installUnitFromRelease(unit, { release: broken, systemd }),
       (error: Error) => error.message.includes('no [Service]'),
     );
+  });
+});
+
+describe('putting the Executor binary where a unit can run it', () => {
+  it('links the binary the package ships, because the package declares no bin entry to link', () => {
+    const box = scratch();
+    const shipped = join(box, 'node_modules', 'executor', 'bin', 'executor');
+    drop(shipped, '#!/bin/sh\n', 0o755);
+    const target = join(box, 'bin', 'executor');
+    assert.deepEqual(linkExecutorBinary(shipped, target), []);
+    assert.equal(lstatSync(target).isSymbolicLink(), true);
+    assert.equal(readFileSync(target, 'utf8'), '#!/bin/sh\n');
+  });
+
+  it('says where it looked rather than claiming a binary it did not find', () => {
+    const box = scratch();
+    const missing = join(box, 'node_modules', 'executor', 'bin', 'executor');
+    const problems = linkExecutorBinary(missing, join(box, 'bin', 'executor'));
+    assert.equal(problems.length, 1);
+    assert.equal(problems[0]!.includes(missing), true);
+  });
+
+  it('replaces a link an interrupted deploy left pointing at a version that is gone', () => {
+    const box = scratch();
+    const shipped = join(box, 'node_modules', 'executor', 'bin', 'executor');
+    drop(shipped, 'new\n', 0o755);
+    const target = join(box, 'bin', 'executor');
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(join(box, 'gone', 'executor'), target);
+    assert.deepEqual(linkExecutorBinary(shipped, target), []);
+    assert.equal(readFileSync(target, 'utf8'), 'new\n');
   });
 });
 
