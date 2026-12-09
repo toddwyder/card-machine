@@ -1,5 +1,7 @@
 # Path forward — plan (agreed with Todd, 23 Oct 2026)
 
+> **Replaced on 8 Dec 2026.** This plan describes the old design. The machine now follows the pstack diagnosis brief (one stock Mastra Code session per card, pstack's playbooks inside it) and JUL-314 (keys). Kept for history only.
+
 Working document. Each line is a decision Todd agreed in conversation.
 
 ## 24 October decisions (Todd)
