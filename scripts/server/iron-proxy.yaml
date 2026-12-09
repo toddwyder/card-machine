@@ -24,8 +24,16 @@ proxy:
   # Loopback only, for now. When a card's container is added to the default bridge network, this becomes
   # that bridge's address and the port is unreachable from anywhere else: the proxy is the door, and a
   # second door would be the whole problem back again.
-  http_listen: "127.0.0.1:3128"
-  https_listen: "127.0.0.1:3129"
+  #
+  # The tunnel listener holds the port a card is told to use, because a card's tool call to https:// is a
+  # CONNECT and only the tunnel listener answers CONNECT. The http listener answers absolute-form
+  # requests and refuses a CONNECT with 400, which the audit log records as an allow: a door that reads
+  # open and carries nothing. The tunnel listener also serves absolute-form HTTP, so a card needs one
+  # HTTPS_PROXY and no second variable. The other two listeners still run the same transform pipeline,
+  # so they are spare ports rather than a way round the allowlist.
+  tunnel_listen: "127.0.0.1:3128"
+  http_listen: "127.0.0.1:3129"
+  https_listen: "127.0.0.1:3130"
   # Model and tool endpoints legitimately take longer than the 30s default to answer.
   upstream_response_header_timeout: "5m"
 
