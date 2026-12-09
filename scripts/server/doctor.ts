@@ -14,6 +14,7 @@ import { readLeftovers } from '../../checks/leftovers.ts';
 import { readServiceHealth } from '../../checks/service-health.ts';
 
 const LOGIN_CHECK = fileURLToPath(new URL('../../checks/no-human-login.ts', import.meta.url));
+const KEY_CHECK = fileURLToPath(new URL('../../checks/no-live-keys.ts', import.meta.url));
 
 const skillFindings = checkHostSkills();
 for (const finding of skillFindings) console.error(`${finding.path}: ${finding.message}`);
@@ -28,6 +29,12 @@ for (const finding of leftovers.findings) console.error(`${finding.path}: ${find
 
 const login = spawnSync(process.execPath, [LOGIN_CHECK], { stdio: 'inherit' });
 
+// Every key the machine uses lives in 1Password. A key on disk, in an image, in git history or in
+// a stored transcript is a copy nobody rotates, and it is the one thing a rebuild cannot remove
+// after the fact (JUL-314). It reads whole homes and every image on the daemon, so it is slow on
+// purpose and runs here rather than on every push.
+const keys = spawnSync(process.execPath, [KEY_CHECK], { stdio: 'inherit' });
+
 // 0 is clean and 1 is findings; anything else means the check itself did not run, which is not a
 // clean box either.
 const loginPassed = login.status === 0;
@@ -35,12 +42,23 @@ if (login.status !== 0 && login.status !== 1) {
   console.error(`Server Doctor: the login check did not finish (status ${String(login.status)}).`);
 }
 
-const clean = skillFindings.length === 0 && health.findings.length === 0 && leftovers.findings.length === 0 && loginPassed && login.status === 0;
+const keysPassed = keys.status === 0;
+if (keys.status !== 0 && keys.status !== 1) {
+  console.error(`Server Doctor: the key check did not finish (status ${String(keys.status)}).`);
+}
+
+const clean =
+  skillFindings.length === 0 &&
+  health.findings.length === 0 &&
+  leftovers.findings.length === 0 &&
+  loginPassed &&
+  login.status === 0 &&
+  keysPassed;
 if (clean) {
-  console.log('Server Doctor: no duplicate skills, every long-lived service is up and carries a start limit that stops a crash loop, neither systemd manager holds a hand-run unit or an empty slice, and no server user holds a GitHub login.');
+  console.log('Server Doctor: no duplicate skills, every long-lived service is up and carries a start limit that stops a crash loop, neither systemd manager holds a hand-run unit or an empty slice, no server user holds a GitHub login, and no live key sits outside 1Password.');
 } else {
   console.error(
-    `Server Doctor: ${String(skillFindings.length)} skill findings, ${String(health.findings.length)} service findings, ${String(leftovers.findings.length)} leftover findings, and the login check ${loginPassed ? 'passed' : 'found a login'}.`,
+    `Server Doctor: ${String(skillFindings.length)} skill findings, ${String(health.findings.length)} service findings, ${String(leftovers.findings.length)} leftover findings, the login check ${loginPassed ? 'passed' : 'found a login'}, and the key check ${keysPassed ? 'passed' : 'found a live key'}.`,
   );
   process.exitCode = 1;
 }

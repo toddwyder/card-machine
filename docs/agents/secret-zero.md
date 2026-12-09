@@ -112,3 +112,39 @@ Adding a destination is a diff in a file the code owner approves, which is the p
   nothing in this file can tell a stranger's token from the owner's. A check that the installed token authenticates as the expected service account, which the Executor seeding step has still to do, would.
 - It does not let an unrelated local user's file at `web-<slot>.json` be replaced: the sticky drop directory
   refuses it, so a squatter can block the page's send for that slot until root clears the file.
+
+## A key outside 1Password
+
+A key this machine uses lives in 1Password or it does not exist. A copy on disk, in an image, in git
+history or in a stored transcript is a copy nobody rotates: it survives the rebuild, it rides along in
+every backup, and any agent that can read one file has it.
+
+`checks/no-live-keys.ts` reads those four surfaces and names every key it finds by service, file and
+fingerprint, never by value. It runs in the server Doctor (`sudo pnpm run server:doctor`) rather than in
+CI, because the surfaces belong to a box: a home, a Docker daemon, a run directory, and a git history
+that CI has no copy of.
+
+What it reads:
+
+| Surface | How | Why |
+| --- | --- | --- |
+| `disk` | every file under each home on the box and `/etc/card-machine` | a key in `keys.json` or an `auth.json` is the ordinary case |
+| `transcript` | the same walk, named separately for `.codex/sessions`, the Mastra stores and `card-runs/logs` | a key a card pasted into a message is still a key after the run ends |
+| `image` | `docker inspect` and `docker history --no-trunc` for every image | what a build puts in an image, it puts there through an instruction or the final environment |
+| `history` | `git log --all -p` in the checkout | a key deleted from the tree is still in the commit |
+
+A body has to look random to count, so a symbol table (`user_data_unlock_service`, `ops_unionOne`) is
+not a finding, and a file that starts with a NUL byte is skipped unless it is a store or a log. Keys are
+named by the first twelve characters of their SHA-256, which is enough to tell two keys apart and safe to
+paste into a card.
+
+A finding in a test or a fixture file is reported and does not fail the box. Those files carry a value
+they invented, which is how a test for a seal or an envelope works. The report still prints them,
+because a real key pasted into a test is exactly the case this check exists for, and the line says
+"a test, so probably its own made-up value" so a person can tell the two apart by reading.
+
+THE CHECK FAILS ON THIS BOX TODAY, and that is the finding rather than a bug in it: 77 findings, 5 of
+them in test files, over 45 distinct keys. Most are in stored transcripts, which is the expensive half
+of the problem. A key that exists in one place and not in 1Password only has to move. A key that was
+pasted into a transcript or committed to history has to be rotated at the service, because deleting the
+file does not delete the copies.
