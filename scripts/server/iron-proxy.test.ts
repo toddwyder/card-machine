@@ -54,8 +54,8 @@ describe('what the proxy is waiting for', () => {
     });
     assert.equal(report.ready, false);
     assert.equal(report.missing.length, 3);
-    assert.match(report.missing[0] ?? '', /the config at /);
-    assert.match(report.missing[1] ?? '', /the unit card-machine-iron-proxy.service/);
+    assert.ok((report.missing[0] ?? '').includes('the config at '));
+    assert.ok((report.missing[1] ?? '').includes('the unit card-machine-iron-proxy.service'));
     assert.equal(report.missing[2], `a sealed token in ${join(box, 'credstore', 'card-machine.iron-proxy.op-sa-token.cred')}`);
   });
 
@@ -83,7 +83,7 @@ describe('what the proxy is waiting for', () => {
       unit: join(box, 'u.service'),
       credstore: join(box, 'credstore'),
     });
-    assert.match(report.missing[0] ?? '', /iron-proxy 0\.62\.0 \(found 0\.61\.0\)/);
+    assert.ok((report.missing[0] ?? '').includes(`iron-proxy ${IRON_PROXY_VERSION} (found 0.61.0)`));
   });
 
   it('treats a credential a group can read as missing', () => {
@@ -97,7 +97,7 @@ describe('what the proxy is waiting for', () => {
       unit: join(box, 'u.service'),
       credstore,
     });
-    assert.match(report.missing.at(-1) ?? '', /a sealed token in /);
+    assert.ok((report.missing.at(-1) ?? '').includes('a sealed token in '));
   });
 
   it('answers nothing for a binary that is not there', () => {
@@ -145,7 +145,7 @@ describe('the config the box runs', () => {
     const box = scratch();
     assert.throws(
       () => installConfig({ release: releaseWith(box, null), config: join(box, 'iron-proxy.yaml'), group: null }),
-      /no scripts\/server\/iron-proxy\.yaml/,
+      (error: Error) => error.message.includes('no scripts/server/iron-proxy.yaml'),
     );
   });
 });
@@ -160,7 +160,7 @@ describe('the certificate authority', () => {
     assert.equal(statSync(join(etc, 'ca.key')).mode & 0o777, 0o600);
     assert.equal(statSync(join(etc, 'ca.crt')).mode & 0o777, 0o644);
     const text = readFileSync(join(etc, 'ca.crt'), 'utf8');
-    assert.match(text, /BEGIN CERTIFICATE/);
+    assert.ok(text.includes('BEGIN CERTIFICATE'));
     assert.deepEqual(ensureCertificateAuthority({ etc }), [], 'a restart must not invalidate every leaf the proxy minted');
     assert.equal(readFileSync(join(etc, 'ca.crt'), 'utf8'), text);
     assert.equal(spawnSync('test', ['-f', join(etc, 'ca.key.new')]).status, 1, 'no temporary key left beside it');
