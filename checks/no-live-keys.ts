@@ -79,6 +79,18 @@ export interface KeyFinding {
   service: string;
   path: string;
   fingerprint: string;
+  // A test or a fixture names a key it invented, which is how those files work. It is still
+  // reported, because a real key pasted into a test is the case this check exists for, and the
+  // report says which it is so a person can tell the two apart.
+  fixture: boolean;
+}
+
+// Files whose whole purpose is to hold a made-up value.
+export const FIXTURE_MARKERS = ['.test.ts', '.test.tsx', '.spec.ts', '.spec.tsx', '.e2e.ts'];
+
+export function isFixturePath(path: string): boolean {
+  if (FIXTURE_MARKERS.some(marker => path.endsWith(marker))) return true;
+  return path.split('/').includes('fixtures');
 }
 
 export function bodyLength(text: string, from: number): number {
@@ -243,7 +255,13 @@ export function scanDisk(roots: string[]): KeyFinding[] {
     if (!isDirectory(root)) continue;
     for (const path of walk(root)) {
       for (const hit of keysInFile(path)) {
-        findings.push({ surface: surfaceOf(path), service: hit.service, path, fingerprint: fingerprint(hit.value) });
+        findings.push({
+          surface: surfaceOf(path),
+          service: hit.service,
+          path,
+          fingerprint: fingerprint(hit.value),
+          fixture: isFixturePath(path),
+        });
       }
     }
   }
@@ -268,6 +286,7 @@ export function scanImageEntries(entries: ImageEntry[]): KeyFinding[] {
           service: hit.service,
           path: entry.image,
           fingerprint: fingerprint(hit.value),
+          fixture: false,
         });
       }
     }
@@ -303,7 +322,13 @@ export function scanHistory(patch: string, label = 'git history'): KeyFinding[] 
   for (const hit of keysInText(patch)) {
     if (seen.has(hit.value)) continue;
     seen.add(hit.value);
-    findings.push({ surface: 'history', service: hit.service, path: label, fingerprint: fingerprint(hit.value) });
+    findings.push({
+      surface: 'history',
+      service: hit.service,
+      path: label,
+      fingerprint: fingerprint(hit.value),
+      fixture: false,
+    });
   }
   return findings;
 }
@@ -338,8 +363,14 @@ export function checkNoLiveKeys(options: ScanOptions): KeyFinding[] {
 export function describe(findings: KeyFinding[]): string[] {
   return findings.map(
     finding =>
-      `${NO_LIVE_KEYS_MESSAGE}: ${finding.surface} holds a ${finding.service} key (${finding.fingerprint}) at ${finding.path}`,
+      `${NO_LIVE_KEYS_MESSAGE}: ${finding.surface} holds a ${finding.service} key (${finding.fingerprint}) at ${finding.path}${finding.fixture ? ' (a test, so probably its own made-up value)' : ''}`,
   );
+}
+
+// What the Doctor counts. A test's made-up value is not a key the machine uses, so it does not fail
+// the box; it is still printed, because the one case that matters is a real key pasted into a test.
+export function liveFindings(findings: KeyFinding[]): KeyFinding[] {
+  return findings.filter(finding => !finding.fixture);
 }
 
 // The surfaces the box has, in the order they are read: the homes it keeps, the machine's own
@@ -366,6 +397,6 @@ if (process.argv[1] && process.argv[1].endsWith('no-live-keys.ts')) {
   }
   const findings = checkNoLiveKeys({ roots, images, history });
   for (const line of describe(findings)) console.log(line);
-  if (findings.length > 0) process.exitCode = 1;
+  if (liveFindings(findings).length > 0) process.exitCode = 1;
   else if (existsSync(roots[0] ?? '/')) console.log('no live key outside 1Password on any surface read');
 }

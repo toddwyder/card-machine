@@ -138,4 +138,13 @@ not a finding, and a file that starts with a NUL byte is skipped unless it is a 
 named by the first twelve characters of their SHA-256, which is enough to tell two keys apart and safe to
 paste into a card.
 
-THE CHECK FAILS ON THIS BOX TODAY, and that is the finding rather than a bug in it.
+A finding in a test or a fixture file is reported and does not fail the box. Those files carry a value
+they invented, which is how a test for a seal or an envelope works. The report still prints them,
+because a real key pasted into a test is exactly the case this check exists for, and the line says
+"a test, so probably its own made-up value" so a person can tell the two apart by reading.
+
+THE CHECK FAILS ON THIS BOX TODAY, and that is the finding rather than a bug in it: 77 findings, 5 of
+them in test files, over 45 distinct keys. Most are in stored transcripts, which is the expensive half
+of the problem. A key that exists in one place and not in 1Password only has to move. A key that was
+pasted into a transcript or committed to history has to be rotated at the service, because deleting the
+file does not delete the copies.

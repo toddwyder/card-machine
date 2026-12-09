@@ -8,6 +8,8 @@ import {
   NO_LIVE_KEYS_MESSAGE,
   checkNoLiveKeys,
   describe,
+  isFixturePath,
+  liveFindings,
   fingerprint,
   keysInFile,
   keysInText,
@@ -113,4 +115,22 @@ test('a stored transcript is named as one whatever directory keeps it', () => {
 
 test('a machine with no roots and no Docker reports nothing rather than failing', () => {
   assert.deepEqual(checkNoLiveKeys({ roots: ['/nonexistent-root-for-this-test'] }), []);
+});
+
+test('a key a test invented is reported and does not fail the box', () => {
+  assert.equal(isFixturePath('/repo/scripts/server/secret-zero.test.ts'), true);
+  assert.equal(isFixturePath('/repo/dashboard/tests/seal.spec.ts'), true);
+  assert.equal(isFixturePath('/repo/machine/fixtures/keys.json'), true);
+  assert.equal(isFixturePath('/home/ubuntu/.config/julia-agents/keys.json'), false);
+
+  const root = fixture({ after: () => {} });
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src', 'thing.test.ts'), `const KEY = '${'ops_' + BODY}';\n`);
+
+  const findings = checkNoLiveKeys({ roots: [root] });
+
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0]?.fixture, true);
+  assert.ok(describe(findings)[0]?.includes('a test, so probably its own made-up value'));
+  assert.equal(liveFindings(findings).length, 0);
 });
