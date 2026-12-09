@@ -9,17 +9,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
-  EXECUTOR_CREDENTIALS,
   EXECUTOR_INSTANCES,
   MINTER_UNIT,
+  credentialFileOf,
+  credentialIsInPlace,
   executorUnitName,
   installUnitFromRelease,
   provisionExecutors,
   readinessOf,
   statePathOf,
-  tokenPathOf,
-  tokenIsInPlace,
 } from './executors.ts';
+import { CREDSTORE, SLOTS } from './secret-zero.ts';
 import { MINTER_HOST } from './github-minter.ts';
 
 const roots: string[] = [];
@@ -64,21 +64,32 @@ describe('the executor instances', () => {
     assert.equal(MINTER_UNIT, 'card-machine-github-minter.service');
   });
 
-  it('puts each token under the account it belongs to, and the state beside it', () => {
-    assert.equal(tokenPathOf(instance), '/etc/card-machine/executor/machine/op-sa-token');
+  it('puts each credential in the credstore under the slot name, and the state beside it', () => {
+    assert.equal(
+      credentialFileOf(instance),
+      '/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred',
+    );
     assert.equal(statePathOf(instance), '/var/lib/card-executor/machine');
+  });
+
+  it('takes the file name from the slot table rather than making one up', () => {
+    for (const one of EXECUTOR_INSTANCES) {
+      const slot = SLOTS[`executor-${one.name}/op-sa-token`];
+      assert.equal(slot !== undefined, true, `${one.name} has to have a slot`);
+      assert.equal(credentialFileOf(one), `/etc/credstore.encrypted/${slot!.file}`);
+    }
   });
 });
 
 describe('what an instance is waiting for', () => {
-  it('is ready only when the account, the binary and a root-only token are all there', () => {
+  it('is ready only when the account, the binary and a root-only credential are all there', () => {
     const box = scratch();
     const binary = join(box, 'executor');
-    const credentials = join(box, 'credentials');
+    const credstore = join(box, 'credstore');
     writeFileSync(binary, '');
-    drop(join(tokenPathOf(instance, credentials)), 'ops_token\n');
+    drop(credentialFileOf(instance, credstore), 'ciphertext\n');
 
-    const ready = readinessOf(instance, { binary, credentials, hasUser: () => true });
+    const ready = readinessOf(instance, { binary, credstore, hasUser: () => true });
     assert.equal(ready.ready, true);
     assert.deepEqual(ready.missing, []);
   });
@@ -87,7 +98,7 @@ describe('what an instance is waiting for', () => {
     const box = scratch();
     const missingAccount = readinessOf(instance, {
       binary: join(box, 'executor'),
-      credentials: join(box, 'credentials'),
+      credstore: join(box, 'credstore'),
       hasUser: () => false,
     });
     assert.equal(missingAccount.ready, false);
@@ -97,22 +108,22 @@ describe('what an instance is waiting for', () => {
     assert.equal(missingAccount.missing[2]!.includes('sealed token'), true);
   });
 
-  it('does not count a token anyone else can read', () => {
+  it('does not count a credential anyone else can read', () => {
     const box = scratch();
-    const credentials = join(box, 'credentials');
-    const token = join(tokenPathOf(instance, credentials));
-    drop(token, 'ops_token\n', 0o644);
-    assert.equal(tokenIsInPlace(instance, credentials), false);
-    rmSync(token);
-    drop(token, 'ops_token\n', 0o400);
-    assert.equal(tokenIsInPlace(instance, credentials), true);
+    const credstore = join(box, 'credstore');
+    const credential = credentialFileOf(instance, credstore);
+    drop(credential, 'ciphertext\n', 0o644);
+    assert.equal(credentialIsInPlace(instance, credstore), false);
+    rmSync(credential);
+    drop(credential, 'ciphertext\n', 0o400);
+    assert.equal(credentialIsInPlace(instance, credstore), true);
   });
 
-  it('does not count a directory that happens to carry the token name', () => {
+  it('does not count a directory that happens to carry the credential name', () => {
     const box = scratch();
-    const credentials = join(box, 'credentials');
-    mkdirSync(tokenPathOf(instance, credentials), { recursive: true });
-    assert.equal(tokenIsInPlace(instance, credentials), false);
+    const credstore = join(box, 'credstore');
+    mkdirSync(credentialFileOf(instance, credstore), { recursive: true });
+    assert.equal(credentialIsInPlace(instance, credstore), false);
   });
 });
 
@@ -180,7 +191,7 @@ describe('a deploy that cannot set an Executor up', () => {
       report = provisionExecutors({
         release: scratch(),
         state: join(scratch(), 'state'),
-        credentials: join(scratch(), 'credentials'),
+        credstore: join(scratch(), 'credstore'),
         systemd: join(scratch(), 'systemd'),
         installBinary: false,
       });
@@ -193,15 +204,15 @@ describe('a deploy that cannot set an Executor up', () => {
     for (const entry of report.waiting) assert.equal(entry.missing.length > 0, true);
   });
 
-  it('keeps the real credential directory out of the report when it is the default', () => {
-    assert.equal(EXECUTOR_CREDENTIALS, '/etc/card-machine/executor');
+  it('keeps the real credstore out of the report when it is the default', () => {
+    assert.equal(CREDSTORE, '/etc/credstore.encrypted');
   });
 });
 
 describe('the checked-in units', () => {
   const units = join(import.meta.dirname, 'units');
 
-  it('gives every instance a unit that runs as its account, on its port, with its token', () => {
+  it('gives every instance a unit that runs as its account, on its port, with its sealed credential', () => {
     for (const instance of EXECUTOR_INSTANCES) {
       const text = readFileSync(join(units, executorUnitName(instance)), 'utf8');
       assert.equal(text.includes(`User=${instance.user}`), true, `${instance.name} runs as its own account`);
@@ -212,9 +223,9 @@ describe('the checked-in units', () => {
         `${instance.name} listens on ${instance.port}`,
       );
       assert.equal(
-        text.includes(`LoadCredential=op-sa-token:${tokenPathOf(instance)}`),
+        text.includes(`LoadCredentialEncrypted=op-sa-token:${credentialFileOf(instance)}`),
         true,
-        `${instance.name} reads the token the handoff writes for it`,
+        `${instance.name} decrypts the credential the handoff seals for it`,
       );
     }
   });

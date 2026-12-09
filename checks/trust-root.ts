@@ -109,7 +109,7 @@ export function ownersOf(codeowners: string, path: string): string[] {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const words = splitWords(line);
-    if (words.length < 2) continue;
+    if (words.length < 1) continue;
     if (!covers(words[0]!, path)) continue;
     owners = words.slice(1);
   }
@@ -260,14 +260,79 @@ export function checkTrustRoot(root = process.cwd()): Finding[] {
   return findings;
 }
 
+export const SEAL_MESSAGE =
+  "the sealing page's script reads every token typed into it, so every file that serves it, receives from it or could replace it has to be covered by CODEOWNERS and declared in checks/trust-root.ts, so a change to it waits for the code owner";
+
+export const SEAL_ENTRIES: { path: string; why: string }[] = [
+  { path: 'dashboard/app/seal/route.ts', why: 'serves the page whose script reads every token typed into it' },
+  { path: 'dashboard/app/api/seal/key/route.ts', why: 'serves the key the page seals to' },
+  { path: 'dashboard/app/api/seal/route.ts', why: 'writes envelopes into the drop directory root empties' },
+  { path: 'dashboard/next.config.mjs', why: 'sets the headers, rewrites and base path of every page, the sealing page included' },
+];
+
+export const SEAL_STAND_INS = [
+  'dashboard/proxy.ts', 'dashboard/middleware.ts', 'dashboard/public/seal',
+  'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json',
+];
+
+export const SEAL_DIRECTORIES = ['dashboard'];
+
+const NOT_SOURCE = ['node_modules', '.next', '.git', 'test-results', 'playwright-report'];
+
+function sourcesUnder(root: string, directory: string): string[] {
+  const found: string[] = [];
+  const absolute = join(root, directory);
+  if (!existsSync(absolute)) return found;
+  for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+    if (NOT_SOURCE.includes(entry.name)) continue;
+    const path = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) found.push(...sourcesUnder(root, path));
+    else if (entry.isFile()) found.push(path);
+  }
+  return found.sort();
+}
+
+export function checkSealDelivery(root = process.cwd()): Finding[] {
+  const codeownersPath = join(root, CODEOWNERS_FILE);
+  if (!existsSync(codeownersPath)) {
+    return [{ path: CODEOWNERS_FILE, message: `there is no ${CODEOWNERS_FILE}, so nothing is gated; ${SEAL_MESSAGE}` }];
+  }
+  const codeowners = readFileSync(codeownersPath, 'utf8');
+  const findings: Finding[] = [];
+  const gated = (file: string): boolean => ownersOf(codeowners, file).includes(CODE_OWNER);
+  const refuse = (path: string, reason: string): void => {
+    if (findings.some(finding => finding.path === path)) return;
+    findings.push({ path, message: `${reason} and CODEOWNERS does not name ${CODE_OWNER} for it; ${SEAL_MESSAGE}` });
+  };
+
+  for (const entry of SEAL_ENTRIES) {
+    if (!existsSync(join(root, entry.path))) {
+      findings.push({ path: entry.path, message: `a declared sealing-page file does not exist; ${SEAL_MESSAGE}` });
+      continue;
+    }
+    for (const file of closureOf(root, entry.path)) {
+      if (!gated(file)) refuse(file, `the sealing page reaches this file from ${entry.path} (${entry.why})`);
+    }
+  }
+  for (const directory of SEAL_DIRECTORIES) {
+    for (const file of sourcesUnder(root, directory)) {
+      if (!gated(file)) refuse(file, 'this file is in a sealing-page directory');
+    }
+  }
+  for (const path of SEAL_STAND_INS) {
+    if (!gated(path)) refuse(path, 'a file here would stand in front of the sealing page');
+  }
+  return findings;
+}
+
 function main() {
-  const findings = checkTrustRoot();
+  const findings = [...checkTrustRoot(), ...checkSealDelivery()];
   if (findings.length) {
     for (const finding of findings) console.error(`${finding.path}: ${finding.message}`);
     process.exitCode = 1;
     return;
   }
-  console.log('Every file root runs is declared, and every one of them waits for the code owner.');
+  console.log('Every file root runs is declared, and every one of them waits for the code owner. The sealing page and its routes wait for the code owner too.');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

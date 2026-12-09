@@ -8,11 +8,12 @@
 // instances and not one with three connections.
 //
 // Nothing here creates a secret. Each instance's 1Password service-account token arrives through the
-// sealed-envelope handoff in scripts/server/secret-zero.ts, into a root-only path named by a slot, and
-// this file only names the slot each account reads. Until a token is there the unit is installed and
-// left stopped, and the deploy report says which account is waiting for which token. A deploy that
-// cannot bring an Executor up is not a failed deploy: mission control does not depend on any of this,
-// and taking the box down over a service that is not serving yet would be the wrong trade.
+// sealed-envelope handoff in scripts/server/secret-zero.ts, encrypted to the host key under
+// /etc/credstore.encrypted, and this file only names the slot each account reads. Until a credential is
+// there the unit is installed and left stopped, and the deploy report says which account is waiting for
+// which token. A deploy that cannot bring an Executor up is not a failed deploy: mission control does
+// not depend on any of this, and taking the box down over a service that is not serving yet would be
+// the wrong trade.
 //
 // The one thing that does not fit in Executor is GitHub. There is no GitHub plugin and no RSA-SHA256
 // primitive, so an App key cannot be used from inside the sandbox at all. The minter
@@ -22,6 +23,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { CREDSTORE, SLOTS, credentialPathOf } from './secret-zero.ts';
 import { fileURLToPath } from 'node:url';
 
 export const SYSTEMD = '/etc/systemd/system';
@@ -32,7 +34,6 @@ export const EXECUTOR_BINARY = '/usr/local/bin/executor';
 // outbound header with no plaintext on disk. Anything else is a version nobody has watched work.
 export const EXECUTOR_VERSION = '1.6.11';
 export const EXECUTOR_STATE = '/var/lib/card-executor';
-export const EXECUTOR_CREDENTIALS = '/etc/card-machine/executor';
 export const MINTER_UNIT = 'card-machine-github-minter.service';
 export const MINTER_SOURCE = 'scripts/server/github-minter.ts';
 
@@ -78,11 +79,16 @@ export const executorUnitName = (instance: ExecutorInstance): string => `card-ma
 // file may compose. checks/units.ts holds them to the restart, start-limit and kill-mode rules.
 export const EXECUTOR_UNITS = [...EXECUTOR_INSTANCES.map(executorUnitName), MINTER_UNIT];
 
-// The token file the handoff writes, and the only path this account's unit is given. It is a
-// credential rather than an environment line, so the token is not in the unit file, in argv, or in
-// what `systemctl show` prints.
-export const tokenPathOf = (instance: ExecutorInstance, credentials: string = EXECUTOR_CREDENTIALS): string =>
-  join(credentials, instance.name, 'op-sa-token');
+// The credential the handoff writes, and the only path this account's unit is given. The slot table is
+// the single source of the name: an instance with no slot is a mistake to hear about at deploy time,
+// not a file that quietly never gets written.
+export const tokenSlotOf = (instance: ExecutorInstance): string => `executor-${instance.name}/op-sa-token`;
+
+export const credentialFileOf = (instance: ExecutorInstance, credstore: string = CREDSTORE): string => {
+  const slot = SLOTS[tokenSlotOf(instance)];
+  if (!slot) throw new Error(`the ${instance.name} executor has no slot in scripts/server/secret-zero.ts`);
+  return credentialPathOf(slot, credstore);
+};
 
 export const statePathOf = (instance: ExecutorInstance, state: string = EXECUTOR_STATE): string => join(state, instance.name);
 
@@ -110,30 +116,26 @@ export const createExecutorUsers = (instances: ExecutorInstance[] = EXECUTOR_INS
 };
 
 // The state directory is the instance's own data directory, owned by the account, because
-// ProtectSystem=strict makes everything else read-only to it. The credential directory is root's: the
-// handoff writes there as root, and the account reaches the file through systemd, never by opening it.
+// ProtectSystem=strict makes everything else read-only to it. The credstore is root's: the handoff
+// encrypts into it as root, and the account decrypts through systemd, never by opening it.
 export const createExecutorDirectories = (
   instances: ExecutorInstance[] = EXECUTOR_INSTANCES,
-  { state = EXECUTOR_STATE, credentials = EXECUTOR_CREDENTIALS }: { state?: string; credentials?: string } = {},
+  { state = EXECUTOR_STATE, credstore = CREDSTORE }: { state?: string; credstore?: string } = {},
 ): void => {
   mkdirSync(state, { recursive: true, mode: 0o755 });
-  mkdirSync(credentials, { recursive: true, mode: 0o755 });
+  if (!existsSync(credstore)) mkdirSync(credstore, { recursive: true, mode: 0o700 });
   for (const instance of instances) {
     const directory = statePathOf(instance, state);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
     run('chown', ['-R', `${instance.user}:${instance.user}`, directory]);
-    const credentialDirectory = join(credentials, instance.name);
-    mkdirSync(credentialDirectory, { recursive: true, mode: 0o755 });
-    run('chown', ['root:root', credentialDirectory]);
-    chmodSync(credentialDirectory, 0o755);
   }
 };
 
-export const tokenIsInPlace = (instance: ExecutorInstance, credentials: string = EXECUTOR_CREDENTIALS): boolean => {
-  const token = tokenPathOf(instance, credentials);
-  if (!existsSync(token)) return false;
-  const stat = statSync(token);
+export const credentialIsInPlace = (instance: ExecutorInstance, credstore: string = CREDSTORE): boolean => {
+  const credential = credentialFileOf(instance, credstore);
+  if (!existsSync(credential)) return false;
+  const stat = statSync(credential);
   return stat.isFile() && (stat.mode & 0o077) === 0;
 };
 
@@ -150,14 +152,14 @@ export const readinessOf = (
   instance: ExecutorInstance,
   {
     binary = EXECUTOR_BINARY,
-    credentials = EXECUTOR_CREDENTIALS,
+    credstore = CREDSTORE,
     hasUser = userExists,
-  }: { binary?: string; credentials?: string; hasUser?: (user: string) => boolean } = {},
+  }: { binary?: string; credstore?: string; hasUser?: (user: string) => boolean } = {},
 ): ExecutorReadiness => {
   const missing: string[] = [];
   if (!hasUser(instance.user)) missing.push(`the ${instance.user} account`);
   if (!existsSync(binary)) missing.push(`the executor binary at ${binary}`);
-  if (!tokenIsInPlace(instance, credentials)) missing.push(`a sealed token at ${tokenPathOf(instance, credentials)}`);
+  if (!credentialIsInPlace(instance, credstore)) missing.push(`a sealed token in ${credentialFileOf(instance, credstore)}`);
   return { instance: instance.name, user: instance.user, ready: missing.length === 0, missing };
 };
 
@@ -232,7 +234,7 @@ export const provisionExecutors = (
   {
     release = CURRENT,
     state = EXECUTOR_STATE,
-    credentials = EXECUTOR_CREDENTIALS,
+    credstore = CREDSTORE,
     systemd = SYSTEMD,
     binary = EXECUTOR_BINARY,
     installBinary = true,
@@ -240,7 +242,7 @@ export const provisionExecutors = (
   }: {
     release?: string;
     state?: string;
-    credentials?: string;
+    credstore?: string;
     systemd?: string;
     binary?: string;
     installBinary?: boolean;
@@ -252,7 +254,7 @@ export const provisionExecutors = (
 
   try {
     createExecutorUsers(instances);
-    createExecutorDirectories(instances, { state, credentials });
+    createExecutorDirectories(instances, { state, credstore });
   } catch (error) {
     console.error(`executors: could not create the accounts and directories: ${(error as Error).message}`);
     return { ready, waiting: instances.map(instance => ({ instance: instance.name, missing: ['an account and directory this deploy could not create'] })) };
@@ -280,7 +282,7 @@ export const provisionExecutors = (
   }
 
   for (const instance of instances) {
-    const readiness = readinessOf(instance, { binary, credentials });
+    const readiness = readinessOf(instance, { binary, credstore });
     const unit = executorUnitName(instance);
     if (!readiness.ready) {
       waiting.push({ instance: readiness.instance, missing: readiness.missing });

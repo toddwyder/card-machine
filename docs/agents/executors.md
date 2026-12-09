@@ -20,8 +20,11 @@ that account. One instance with three connections would put every key behind one
 
 The accounts have no home and no login shell. Their state is `/var/lib/card-executor/<instance>`, 0700 and owned
 by the account, because `ProtectSystem=strict` makes everything else read-only to them. Their token is
-`/etc/card-machine/executor/<instance>/op-sa-token`, root-owned, and reaches the process through
-`LoadCredential=`, so it is never in the unit file, in argv, or in what `systemctl show` prints.
+`/etc/credstore.encrypted/card-machine.executor-<instance>.op-sa-token.cred`: ciphertext under the host key,
+0600 root, sealed there by the handoff in `scripts/server/secret-zero.ts`. The unit loads it with
+`LoadCredentialEncrypted=`, so the token is never a plaintext file, never in the unit file, never in argv, and
+never in what `systemctl show` prints; systemd decrypts it into `/run/credentials/<unit>/op-sa-token` for that
+process alone.
 
 ## The GitHub minter
 

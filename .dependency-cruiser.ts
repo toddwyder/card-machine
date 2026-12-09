@@ -13,6 +13,9 @@ import type { IConfiguration } from 'dependency-cruiser';
 
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
+  '^dashboard/app/seal/route\\.ts$',
+  '^dashboard/app/api/seal/route\\.ts$',
+  '^dashboard/app/api/seal/key/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',

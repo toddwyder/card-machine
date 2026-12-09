@@ -30,7 +30,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SEALED_DIRECTORY, hostKeys, publishableKey, takeIn } from './secret-zero.ts';
+import { PUBLIC_STATE_FILE, SEALED_DIRECTORY, fingerprint, hostKeys, publicState, publishableKey, takeIn, writePublicState } from './secret-zero.ts';
 import { provisionExecutors } from './executors.ts';
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
@@ -312,7 +312,7 @@ export interface DeployResult {
   proxyRevision: string;
   servedBuildId: string;
   /** The public halves of the sealed secrets, in a form a person can seal to. Never a private key. */
-  sealedSecrets: { publishedKey: string; taken: string[]; refused: { envelope: string; reason: string }[] };
+  sealedSecrets: { publishedKey: string; fingerprint: string; taken: string[]; refused: { envelope: string; reason: string }[] };
   /**
    * Which Executor instances are serving out of this release, and what the others still lack. Nothing
    * in the deploy depends on it: an instance that is not ready is one whose token nobody has sealed
@@ -337,7 +337,7 @@ export interface DeployResult {
 //     line here would turn a published deploy into a failed step. What it took and what it left is
 //     the result below, which the job reads; a hard failure alone says anything, and says it on
 //     stderr, which the job does not pipe.
-export const handOverSealedSecrets = (options: { directory?: string; sealed?: string } = {}): DeployResult['sealedSecrets'] => {
+export const handOverSealedSecrets = (options: { directory?: string; sealed?: string; publicFile?: string } = {}): DeployResult['sealedSecrets'] => {
   const sealed = options.sealed ?? SEALED_DIRECTORY;
   try {
     // Anything may create a file here and nobody may list or replace another's, so the drop directory
@@ -346,16 +346,23 @@ export const handOverSealedSecrets = (options: { directory?: string; sealed?: st
     chmodSync(sealed, 0o1733);
     const keys = hostKeys(options.directory);
     const taken = takeIn({ keys, directory: sealed });
+    const refused = [...taken.refused];
+    try {
+      writePublicState(options.publicFile ?? PUBLIC_STATE_FILE, publicState(keys));
+    } catch (error) {
+      refused.push({ envelope: '', reason: `could not publish the key for the sealing page: ${(error as Error).message}` });
+    }
     return {
       publishedKey: publishableKey(keys),
+      fingerprint: fingerprint(keys.publicKey),
       taken: taken.taken.map(entry => `${entry.slot} -> ${entry.path}`),
-      refused: taken.refused,
+      refused,
     };
   } catch (error) {
     // Said once, on stderr, and the deploy continues.
     const reason = (error as Error).message;
     console.error(`could not take in sealed secrets: ${reason}`);
-    return { publishedKey: '', taken: [], refused: [{ envelope: '', reason }] };
+    return { publishedKey: '', fingerprint: '', taken: [], refused: [{ envelope: '', reason }] };
   }
 };
 

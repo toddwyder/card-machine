@@ -19,3 +19,12 @@
 /checks/ @toddwyder
 /scripts/server/ @toddwyder
 /scripts/check-no-regex.ts @toddwyder
+
+# The delivered seal includes its build toolchain and same-origin code. Route handlers do not use
+# layouts, but config, instrumentation, dependencies or another route could replace the response.
+/dashboard/ @toddwyder
+/package.json @toddwyder
+/pnpm-lock.yaml @toddwyder
+/pnpm-workspace.yaml @toddwyder
+/.npmrc @toddwyder
+/tsconfig.json @toddwyder

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { CODEOWNERS_FILE, ROOT_ENTRIES, checkTrustRoot, closureOf, covers, ownersOf } from './trust-root.ts';
+import { CODEOWNERS_FILE, ROOT_ENTRIES, SEAL_ENTRIES, checkSealDelivery, checkTrustRoot, closureOf, covers, ownersOf } from './trust-root.ts';
 
 const repoRoot = join(import.meta.dirname, '..');
 const cli = join(import.meta.dirname, 'trust-root.ts');
@@ -159,4 +159,94 @@ test('the CLI exits 1 and names the file when a root entry is ungated', (t) => {
 
 test('the checked-in tree passes its own check', () => {
   assert.deepEqual(checkTrustRoot(repoRoot), []);
+});
+
+const UP = '../'.repeat(3);
+
+const SEAL_CODEOWNERS = `/dashboard/ @toddwyder
+/package.json @toddwyder
+/pnpm-lock.yaml @toddwyder
+/pnpm-workspace.yaml @toddwyder
+/.npmrc @toddwyder
+/tsconfig.json @toddwyder
+`;
+
+function sealTree(t: { after: (fn: () => void) => void }, codeowners = SEAL_CODEOWNERS) {
+  const { root, write } = fixture(t);
+  write(CODEOWNERS_FILE, codeowners);
+  write('dashboard/lib/base-path.mjs', "export const BASE_PATH = '/control';\n");
+  write('dashboard/next.config.mjs', "import { BASE_PATH } from './lib/base-path.mjs';\nexport default { basePath: BASE_PATH };\n");
+  write('dashboard/lib/seal/drop.ts', 'export const handle = 1;\n');
+  for (const entry of SEAL_ENTRIES.filter(candidate => candidate.path.includes('/app/'))) {
+    write(entry.path, `import { handle } from '${UP}lib/seal/drop.ts';\nexport const GET = handle;\n`);
+  }
+  return { root, write };
+}
+
+test('a sealing page whose files all wait for the code owner passes', t => {
+  const { root } = sealTree(t);
+  assert.deepEqual(checkSealDelivery(root), []);
+});
+
+test('a sealing route that imports a helper outside the gated directories is refused', t => {
+  const { root, write } = sealTree(t, SEAL_CODEOWNERS + '/dashboard/lib/shared.ts\n');
+  write('dashboard/app/api/seal/route.ts', `import { helper } from '${UP}lib/shared.ts';\nexport const POST = helper;\n`);
+  write('dashboard/lib/shared.ts', 'export const helper = 1;\n');
+  const findings = checkSealDelivery(root);
+  assert.deepEqual(findings.map(finding => finding.path), ['dashboard/lib/shared.ts']);
+  assert.ok(findings[0]!.message.includes('dashboard/app/api/seal/route.ts'), findings[0]!.message);
+});
+
+test('an ungated file that writes the drop directory or reads the published key is refused', t => {
+  const { root, write } = sealTree(t, SEAL_CODEOWNERS + '/dashboard/app/other/\n/dashboard/lib/state.ts\n');
+  write('dashboard/app/other/route.ts', "export const DIRECTORY = '/srv/card-machine/sealed';\n");
+  write('dashboard/lib/state.ts', "export const FILE = '/srv/card-machine/secret-zero-public.json';\n");
+  assert.deepEqual(checkSealDelivery(root).map(finding => finding.path), ['dashboard/app/other/route.ts', 'dashboard/lib/state.ts']);
+});
+
+test('a file that could stand in front of the page is refused when CODEOWNERS leaves it out', t => {
+  const { root } = sealTree(t, SEAL_CODEOWNERS + '/dashboard/proxy.ts\n/dashboard/public/\n');
+  assert.deepEqual(checkSealDelivery(root).map(finding => finding.path), ['dashboard/proxy.ts', 'dashboard/public/seal']);
+});
+
+test('a missing sealing route and a new ungated file in its directory are both refused', t => {
+  const { root } = sealTree(t);
+  rmSync(join(root, 'dashboard/app/seal/route.ts'));
+  assert.deepEqual(checkSealDelivery(root).map(finding => finding.path), ['dashboard/app/seal/route.ts']);
+  const loose = sealTree(t, SEAL_CODEOWNERS + '/dashboard/lib/seal/\n');
+  loose.write('dashboard/lib/seal/extra.ts', 'export const extra = 1;\n');
+  const paths = checkSealDelivery(loose.root).map(finding => finding.path);
+  assert.ok(paths.includes('dashboard/lib/seal/extra.ts'), paths.join());
+});
+
+test('the checked-in sealing page passes its own check', () => {
+  assert.deepEqual(checkSealDelivery(repoRoot), []);
+});
+
+test('layouts, build configuration, manifests and dependency locks cannot escape the seal gate', t => {
+  for (const path of ['dashboard/app/layout.tsx', 'dashboard/app/other/page.tsx', 'dashboard/instrumentation.ts', 'dashboard/tsconfig.json', 'dashboard/package.json', 'dashboard/pnpm-lock.yaml', 'package.json', 'pnpm-lock.yaml', '.npmrc']) {
+    const { root, write } = sealTree(t, SEAL_CODEOWNERS + `/${path} @someone-else\n`);
+    write(path, '{}');
+    assert.ok(checkSealDelivery(root).some(finding => finding.path === path), path);
+  }
+});
+
+test('a CODEOWNERS rule with no owners overrides an earlier owner', () => {
+  assert.deepEqual(ownersOf('/dashboard/ @toddwyder\n/dashboard/package.json\n', 'dashboard/package.json'), []);
+});
+
+
+test('the CLI fails closed for an ungated dashboard dependency lock', t => {
+  const { root, write, writeAll } = fixture(t);
+  writeAll();
+  const rootOwners = `${CODEOWNERS}\n/scripts/server/helpers/ @toddwyder\n`;
+  for (const entry of SEAL_ENTRIES) write(entry.path, 'export const VALUE = 1;\n');
+  write('dashboard/pnpm-lock.yaml', 'lockfileVersion: 9\n');
+  write(CODEOWNERS_FILE, rootOwners + SEAL_CODEOWNERS);
+  const clean = spawnSync(process.execPath, [cli], { cwd: root, encoding: 'utf8' });
+  assert.equal(clean.status, 0, clean.stderr);
+  write(CODEOWNERS_FILE, rootOwners + SEAL_CODEOWNERS + '/dashboard/pnpm-lock.yaml @someone-else\n');
+  const refused = spawnSync(process.execPath, [cli], { cwd: root, encoding: 'utf8' });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.ok(refused.stderr.includes('dashboard/pnpm-lock.yaml'), refused.stderr);
 });

@@ -5,7 +5,7 @@
 # which vault that token is scoped to, not by a policy inside the process.
 #
 # Installed and enabled by scripts/server/executors.ts during a deploy, and only once the binary and
-# this account's token are both in place: systemd refuses to start a unit whose LoadCredential= file
+# this account's sealed token are both in place: systemd refuses to start a unit whose credential file
 # is missing, so enabling it early would be a unit that fails on every start.
 
 [Unit]
@@ -22,9 +22,10 @@ WorkingDirectory=/var/lib/card-executor/machine
 Environment=HOME=/var/lib/card-executor/machine
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=EXECUTOR_DATA_DIR=/var/lib/card-executor/machine
-# The vault token, written by the sealed-envelope handoff as root and readable by no one else. A
-# credential rather than an Environment= line, so it is not in this file, in argv or in systemctl show.
-LoadCredential=op-sa-token:/etc/card-machine/executor/machine/op-sa-token
+# The vault token: ciphertext under the credstore, encrypted by the sealed-envelope handoff to a key only
+# root holds, and decrypted by systemd for this unit alone. It is never a plaintext file, never an
+# Environment= line, never in argv, and never in what systemctl show prints.
+LoadCredentialEncrypted=op-sa-token:/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred
 ExecStart=/usr/local/bin/executor daemon run --host 127.0.0.1 --port 4788
 Restart=always
 RestartSec=5

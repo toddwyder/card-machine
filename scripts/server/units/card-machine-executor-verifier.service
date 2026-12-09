@@ -5,7 +5,7 @@
 # it has to be file ownership, so the tool that posts lives in this account and no other.
 #
 # Installed and enabled by scripts/server/executors.ts during a deploy, and only once the binary and
-# this account's token are both in place: systemd refuses to start a unit whose LoadCredential= file
+# this account's sealed token are both in place: systemd refuses to start a unit whose credential file
 # is missing, so enabling it early would be a unit that fails on every start.
 
 [Unit]
@@ -22,7 +22,10 @@ WorkingDirectory=/var/lib/card-executor/verifier
 Environment=HOME=/var/lib/card-executor/verifier
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=EXECUTOR_DATA_DIR=/var/lib/card-executor/verifier
-LoadCredential=op-sa-token:/etc/card-machine/executor/verifier/op-sa-token
+# The vault token: ciphertext under the credstore, encrypted by the sealed-envelope handoff to a key only
+# root holds, and decrypted by systemd for this unit alone. It is never a plaintext file, never an
+# Environment= line, never in argv, and never in what systemctl show prints.
+LoadCredentialEncrypted=op-sa-token:/etc/credstore.encrypted/card-machine.executor-verifier.op-sa-token.cred
 ExecStart=/usr/local/bin/executor daemon run --host 127.0.0.1 --port 4789
 Restart=always
 RestartSec=5

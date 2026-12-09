@@ -18,8 +18,15 @@
 //     sticky bit: anyone may create a file there, nobody may list or overwrite another's, and the
 //     content is ciphertext anyway, so writing it there is not a disclosure.
 //   * The next `card-machine-host deploy` — already the one sanctioned way to be root — takes the
-//     envelopes in, writes each to a root-only path named by an allowlisted slot, and deletes the
-//     envelope. Nobody has to run a privileged command, and no new verb reaches sudoers.
+//     envelopes in, encrypts each one to the host key as a systemd credential named by an allowlisted
+//     slot, and deletes the envelope. Nobody has to run a privileged command, and no new verb reaches
+//     sudoers.
+//
+// The token does not become a file. A root-only file would be the token sitting on disk in plaintext,
+// one bad `chmod`, one backup, one `grep /` away from being read; a systemd credential is ciphertext
+// under /etc/credstore.encrypted that only root holds the key to and only the naming unit can decrypt,
+// so a copy of the file is not a copy of the token. systemd hands the plaintext to that one process in
+// /run/credentials and nowhere else.
 //
 // What this deliberately does not do: hold the plaintext anywhere but in memory, print any part of
 // it, or accept a slot it was not told about. A slot is an exact key in SLOTS; there is no path
@@ -29,13 +36,18 @@
 // browser, and WebCrypto implements P-256 ECDH and not X25519. One envelope format that both ends
 // can write is worth the larger key.
 
-import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SECRET_ZERO_DIRECTORY = '/etc/card-machine/secret-zero';
 export const SEALED_DIRECTORY = '/srv/card-machine/sealed';
+export const PUBLIC_STATE_FILE = '/srv/card-machine/secret-zero-public.json';
+// Root's key, the same one the deploy already encrypts the mastra credentials with: /etc/credstore.encrypted
+// is where systemd looks for `LoadCredentialEncrypted=`, and a file there decrypts only as root.
+export const CREDSTORE = '/etc/credstore.encrypted';
 
 const PRIVATE_KEY_FILE = 'private-key.json';
 const ENVELOPE_VERSION = 1;
@@ -47,8 +59,10 @@ export const SECRET_ZERO_MESSAGE =
   'a sealed envelope has to name a slot this file knows, and only the host private key can open it';
 
 export interface Slot {
-  /** Where the plaintext is written, as root, 0400. */
-  path: string;
+  /** The credential ID: what the unit's `LoadCredentialEncrypted=` names, and what systemd embeds in the file. */
+  name: string;
+  /** The encrypted file under CREDSTORE. Per instance, because three units expose the same ID. */
+  file: string;
   /** What reads it, for the log line. */
   why: string;
 }
@@ -57,20 +71,44 @@ export interface Slot {
 // code-owner-gated file, which is the point: a sealed drop cannot write anywhere else.
 export const SLOTS: Slots = {
   'executor-machine/op-sa-token': {
-    path: '/etc/card-machine/executor/machine/op-sa-token',
+    name: 'op-sa-token',
+    file: 'card-machine.executor-machine.op-sa-token.cred',
     why: 'reads the vault "Julia Agents" on behalf of the proxy account',
   },
   'executor-verifier/op-sa-token': {
-    path: '/etc/card-machine/executor/verifier/op-sa-token',
+    name: 'op-sa-token',
+    file: 'card-machine.executor-verifier.op-sa-token.cred',
     why: 'reads the vault "Julia Verifier" on behalf of the checker account',
   },
   'executor-build/op-sa-token': {
-    path: '/etc/card-machine/executor/build/op-sa-token',
+    name: 'op-sa-token',
+    file: 'card-machine.executor-build.op-sa-token.cred',
     why: 'reads the vault "Julia Build" on behalf of the builder account',
   },
 };
 
 export type Slots = Record<string, Slot>;
+
+/** Where a slot's ciphertext lives. Named after the slot, so the mapping is one lookup and no string work. */
+export const credentialPathOf = (slot: Slot, credstore: string = CREDSTORE): string => join(credstore, slot.file);
+
+// systemd encrypts to a key only root can read, and the ciphertext is useless without it, so a copy of
+// this file is not a copy of the token. The plaintext goes in on stdin: `systemd-creds encrypt` reads
+// `-`, and an argument would put the token in the process list for the length of the call.
+export const saveCredential = (slot: Slot, plaintext: string, credstore: string = CREDSTORE): void => {
+  if (!existsSync(credstore)) mkdirSync(credstore, { recursive: true, mode: 0o700 });
+  const destination = credentialPathOf(slot, credstore);
+  // Written through a temporary name so a reader never sees a half-written credential, and encrypted
+  // before it takes a name that a unit could be started against.
+  const temporary = `${destination}.new`;
+  rmSync(temporary, { force: true });
+  execFileSync('systemd-creds', ['encrypt', `--name=${slot.name}`, '--with-key=host', '-', temporary], {
+    input: plaintext,
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  chmodSync(temporary, 0o600);
+  renameSync(temporary, destination);
+};
 
 const slotOrRefuse = (slot: string, slots: Slots = SLOTS): Slot => {
   const found = Object.prototype.hasOwnProperty.call(slots, slot) ? slots[slot] : undefined;
@@ -172,22 +210,26 @@ export interface Refused {
   reason: string;
 }
 
-// Root's side. Every envelope is either written to its slot and removed, or left in place with a
+// Root's side. Every envelope is either encrypted into its slot and removed, or left in place with a
 // reason: an envelope that could not be opened is not deleted, because the person who sealed it needs
 // to see it was not taken, and the content is ciphertext either way.
 //
-// A slot that already holds a token is refused unless `replace` is set. That is the rotation gate,
+// A slot that already holds a credential is refused unless `replace` is set. That is the rotation gate,
 // and it is also what makes the first drop the one that counts: sealing needs only the public key, so
 // anyone on this box could drop an envelope, and without this a later envelope could quietly displace
-// a token the owner installed. Every take and every refusal is reported in the deploy log.
+// a credential the owner installed. Every take and every refusal is reported in the deploy log.
 export const takeIn = (options: {
   keys: HostKeys;
   directory?: string;
   slots?: Slots;
   replace?: boolean;
+  credstore?: string;
+  save?: (slot: Slot, plaintext: string) => void;
 }): { taken: Taken[]; refused: Refused[] } => {
   const directory = options.directory ?? SEALED_DIRECTORY;
   const slots = options.slots ?? SLOTS;
+  const credstore = options.credstore ?? CREDSTORE;
+  const save = options.save ?? ((slot: Slot, plaintext: string): void => saveCredential(slot, plaintext, credstore));
   if (!existsSync(directory)) return { taken: [], refused: [] };
   const taken: Taken[] = [];
   const refused: Refused[] = [];
@@ -217,20 +259,21 @@ export const takeIn = (options: {
       continue;
     }
     const slot = slotOrRefuse(opened.slot, slots);
-    if (existsSync(slot.path) && options.replace !== true) {
-      refused.push({ envelope: entry, reason: `${slot.path} already holds a token; rotation needs --replace` });
+    const path = credentialPathOf(slot, credstore);
+    if (existsSync(path) && options.replace !== true) {
+      refused.push({ envelope: entry, reason: `${path} already holds a credential; rotation needs --replace` });
       continue;
     }
-    mkdirSync(dirname(slot.path), { recursive: true, mode: 0o700 });
-    // Written through a temporary name so a reader never sees a half-written token, and with the
-    // mode set before the content exists so there is no window where it is group- or world-readable.
-    const temporary = `${slot.path}.new`;
-    rmSync(temporary, { force: true });
-    writeFileSync(temporary, opened.plaintext, { mode: 0o400 });
-    chmodSync(temporary, 0o400);
-    renameSync(temporary, slot.path);
+    try {
+      save(slot, opened.plaintext);
+    } catch (error) {
+      // The envelope stays, so the person who sealed it can see it was not taken. systemd's own words
+      // are the useful part, and they never contain the plaintext it was given on stdin.
+      refused.push({ envelope: entry, reason: `${path} was not written: ${(error as Error).message.split('\n')[0]}` });
+      continue;
+    }
     rmSync(envelope, { force: true });
-    taken.push({ slot: opened.slot, path: slot.path, envelope: entry });
+    taken.push({ slot: opened.slot, path, envelope: entry });
   }
   return { taken, refused };
 };
@@ -238,11 +281,40 @@ export const takeIn = (options: {
 /** What the deploy log prints: the public half, in a form a person can hand to `--seal`. */
 export const publishableKey = (keys: HostKeys): string => JSON.stringify(keys.publicKey);
 
+export const fingerprint = (publicKey: unknown): string => {
+  const { crv, x, y } = publicKey as { crv: string; x: string; y: string };
+  return createHash('sha256').update(`${crv}:${x}:${y}`, 'utf8').digest('hex');
+};
+
+export interface PublicState {
+  version: 1;
+  publicKey: unknown;
+  slots: Record<string, { why: string; status: 'filled' | 'empty' }>;
+}
+
+export const publicState = (keys: HostKeys, slots: Slots = SLOTS, credstore: string = CREDSTORE): PublicState => ({
+  version: 1,
+  publicKey: keys.publicKey,
+  slots: Object.fromEntries(
+    Object.entries(slots).map(([name, slot]) => [
+      name,
+      { why: slot.why, status: existsSync(credentialPathOf(slot, credstore)) ? ('filled' as const) : ('empty' as const) },
+    ]),
+  ),
+});
+
+export const writePublicState = (file: string, state: PublicState): void => {
+  const temporary = `${file}.new`;
+  writeFileSync(temporary, JSON.stringify(state), { mode: 0o644 });
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, file);
+};
+
 // Three verbs, one for each end of the channel:
 //
 //   --public-key            root, on the box: make the keypair if it is missing, print the public half
 //   --seal <slot> --to <key> anybody, anywhere: read the token from stdin, print the envelope
-//   --take [--replace]      root, on the box: empty the drop directory into the slots
+//   --take [--replace]      root, on the box: open the drop directory into the encrypted credentials
 //
 // The token arrives on stdin and never as an argument, so it is not in the process list, and nothing
 // here prints a plaintext.
@@ -282,10 +354,15 @@ const main = (argv: string[]): number => {
 
   if (argv.includes('--take')) {
     if (process.getuid?.() !== 0) {
-      console.error('--take writes root-only files and runs as root, from the deploy');
+      console.error('--take encrypts credentials into the root-only credstore and runs as root, from the deploy');
       return 77;
     }
-    const result = takeIn({ keys: hostKeys(directory), directory: sealed, replace: argv.includes('--replace') });
+    const result = takeIn({
+      keys: hostKeys(directory),
+      directory: sealed,
+      credstore: argumentValue(argv, '--credstore') ?? CREDSTORE,
+      replace: argv.includes('--replace'),
+    });
     console.log(JSON.stringify(result, null, 2));
     return result.refused.length > 0 ? 1 : 0;
   }
