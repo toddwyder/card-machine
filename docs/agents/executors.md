@@ -26,11 +26,21 @@ by the account, because `ProtectSystem=strict` makes everything else read-only t
 ## The GitHub minter
 
 Executor cannot sign RS256 — there is no GitHub plugin and no crypto primitive in its sandbox — so an App key
-cannot become an installation token from inside it at all. `scripts/server/github-minter.ts` is the door:
-loopback only, the PEM arrives in the request as the bearer, it signs one JWT, returns one installation token and
-holds nothing. It runs as `card-executor-machine` from the release, with no `ReadWritePaths` because it writes
-nothing. The PEM itself lives in the machine instance's vault as an `API_CREDENTIAL` field, not as a `DOCUMENT`,
-because a document cannot be resolved into a request value.
+cannot become an installation token from inside it at all. `scripts/server/github-minter.ts` is the door. It is
+iron-proxy's internal token source. It listens on loopback only and answers one request, `POST /token` with an
+`application/x-www-form-urlencoded` body of `grant_type=client_credentials`, `client_id` (the machine App id),
+`client_secret` (the App's PEM, base64) and `scope` (`machine-api` or `machine-git`).
+
+The App, the owner and the repositories (`machine/repos.json`) are fixed in the file, so a caller cannot pick an
+installation, the verifier App or a wider grant. An unknown, duplicate or invalid field, a wrong method, path or
+content type, or a body over 16 KiB is refused before any call leaves the box. GitHub's replies are never
+forwarded: every upstream failure is one fixed `502 upstream_failure`, and GitHub calls never follow a redirect.
+The `machine-git` token is `base64("x-access-token:<token>")` and carries only the contents grant. `expires_in` is
+how long iron-proxy may cache the answer (ten minutes at most, never past the token's own expiry), not when GitHub
+expires the token.
+
+It signs one JWT, returns one installation token and holds nothing. It runs as `card-executor-machine` from the
+release, with no `ReadWritePaths` because it writes nothing.
 
 This is the one place the runbook's "everything through the Executor" shape needed a second process. It is not a
 second way to be root: the unit is installed by the same deploy, from the same release, and its file is in the

@@ -1,123 +1,147 @@
-// The GitHub App token minter.
-//
-// Executor cannot hold a GitHub App key. It has no plugin that signs RS256 — the plugins on the box
-// are desktop-settings, encrypted-secrets, example, file-secrets, graphql, keychain, mcp,
-// onepassword, openapi, provider-service-split, toolkits and workos-vault — and an RSA signature is
-// the only way to become an App. So the one thing that can turn a key into an installation token is
-// this file, and it is built to hold nothing: the key arrives in the request, is used to sign one
-// JWT, and is never written, cached or logged.
-//
-// It listens on loopback only. The caller is the Executor instance whose 1Password connection holds
-// the key as an API_CREDENTIAL field, which is why the key is base64 in a bearer header rather than
-// a credential of this process: a token this file held would be a fifth secret with no reader but
-// this file.
-//
-// The answer is the shape GitHub gives back, narrowed to what a caller needs: `{token, expires_at}`.
-// GitHub installation tokens live an hour, so a caller asks per use and never stores one either.
+// iron-proxy's token source for the machine App. iron-proxy posts an OAuth client-credentials form to
+// `POST /token`: `grant_type=client_credentials`, `client_id` (the machine App id), `client_secret` (the
+// App's PEM, base64) and `scope` (`machine-api` or `machine-git`).
 
-import { createServer, type Server } from 'node:http';
+import { createPrivateKey } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { githubApi as rawGithubApi, signAppJwt } from '../julia-runner-app.mjs';
-
-// The shared helper is JavaScript, so its own type leaves out the options it really reads. The cast is
-// in the same place machine/github-app-identity.ts has it, and for the same reason.
-const githubApi = rawGithubApi as (
-  path: string,
-  options: { token: string; method?: string; body?: unknown; fetchImpl?: typeof fetch },
-) => Promise<unknown>;
+import { z } from 'zod';
+import { MACHINE_APP_ID, MACHINE_TOKEN_PERMISSIONS } from '../../machine/github-app-identity.ts';
+import { signAppJwt } from '../julia-runner-app.mjs';
 
 export const MINTER_HOST = '127.0.0.1';
 export const MINTER_PORT = 4791;
+export const MAX_TOKEN_REQUEST_BYTES = 16 * 1024;
+export const MAX_CACHE_SECONDS = 600;
+const OWNER = 'toddwyder';
+const API = 'https://api.github.com';
+const managedRepositoryNames = z.object({ repos: z.array(z.object({ slug: z.string().min(1) })).nonempty() }).parse(
+  JSON.parse(readFileSync(new URL('../../machine/repos.json', import.meta.url), 'utf8')),
+).repos.map(repository => repository.slug);
+// Git over HTTPS needs only the contents grant.
+const permissionsFor = {
+  'machine-api': MACHINE_TOKEN_PERMISSIONS,
+  'machine-git': { contents: MACHINE_TOKEN_PERMISSIONS.contents, metadata: MACHINE_TOKEN_PERMISSIONS.metadata },
+} as const;
+const tokenRequest = z.strictObject({
+  grant_type: z.literal('client_credentials'),
+  client_id: z.literal(String(MACHINE_APP_ID)),
+  client_secret: z.string().min(1),
+  scope: z.enum(['machine-api', 'machine-git']),
+});
+const installations = z.array(z.object({
+  id: z.number().int().positive().safe(),
+  account: z.object({ login: z.string().optional() }).nullable(),
+}));
+const installationToken = z.object({ token: z.string().min(1), expires_at: z.iso.datetime() });
 
-const DIGITS = '0123456789';
-
-const isDigits = (value: string): boolean => value.length > 0 && value.split('').every((character) => DIGITS.includes(character));
-
-type MinterDependencies = {
-  fetchImpl?: typeof fetch;
-  nowSeconds?: () => number;
-};
-
-type Answer = { status: number; body: Record<string, unknown> };
-
-const json = (status: number, body: Record<string, unknown>): Answer => ({ status, body });
-
-// The bearer is the key, base64, so it survives a header. It is decoded here and nowhere else: the
-// variable holding it goes out of scope when this function returns, and no branch puts it in an
-// answer or a log line.
-const keyFromBearer = (authorization: string | undefined): string | undefined => {
-  if (authorization === undefined) return undefined;
-  const prefix = 'Bearer ';
-  if (!authorization.startsWith(prefix)) return undefined;
-  const encoded = authorization.slice(prefix.length).trim();
-  if (encoded.length === 0) return undefined;
-  const decoded = Buffer.from(encoded, 'base64').toString('utf8');
-  if (!decoded.includes('PRIVATE KEY')) return undefined;
-  return decoded;
-};
-
-export const mint = async (
-  { app, installation, privateKeyPem }: { app: string; installation: string; privateKeyPem: string },
-  { fetchImpl = fetch, nowSeconds = () => Math.floor(Date.now() / 1000) }: MinterDependencies = {},
-): Promise<Answer> => {
-  if (!isDigits(app) || !isDigits(installation)) {
-    return json(400, { error: 'app and installation are numbers, and nothing else' });
-  }
-  const jwt = signAppJwt({ appId: Number(app), privateKeyPem, nowSeconds: nowSeconds() });
-  const minted = (await githubApi(`/app/installations/${installation}/access_tokens`, {
-    token: jwt,
-    method: 'POST',
-    fetchImpl,
-  })) as { token?: string; expires_at?: string } | null;
-  if (typeof minted?.token !== 'string' || minted.token.length === 0) {
-    return json(502, { error: 'GitHub answered without a token' });
-  }
-  return json(201, { token: minted.token, expires_at: minted.expires_at ?? '' });
-};
+type Dependencies = { fetchImpl?: typeof fetch; nowSeconds?: () => number };
+type Answer = { status: number; body: { error: string } | { access_token: string; token_type: 'Bearer'; expires_in: number } };
+type Request = { method: string; url: string; contentType: string; body: string };
+const error = (status: number, code: string): Answer => ({ status, body: { error: code } });
 
 export const answerTo = async (
-  { method, url, authorization }: { method: string; url: string; authorization: string | undefined },
-  dependencies: MinterDependencies = {},
+  request: Request,
+  { fetchImpl = fetch, nowSeconds = () => Math.floor(Date.now() / 1000) }: Dependencies = {},
 ): Promise<Answer> => {
-  if (method !== 'GET') return json(405, { error: 'only GET' });
-  const query = new URL(url, 'http://minter.invalid').searchParams;
-  if (!url.startsWith('/token')) return json(404, { error: 'only /token' });
-  const privateKeyPem = keyFromBearer(authorization);
-  if (privateKeyPem === undefined) {
-    return json(401, { error: 'send the App private key as a base64 bearer token' });
+  if (request.url !== '/token') return error(404, 'not_found');
+  if (request.method !== 'POST') return error(405, 'invalid_request');
+  if (request.contentType.split(';')[0]?.trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+    return error(415, 'invalid_request');
   }
-  return mint(
-    { app: query.get('app') ?? '', installation: query.get('installation') ?? '', privateKeyPem },
-    dependencies,
-  );
+  if (Buffer.byteLength(request.body) > MAX_TOKEN_REQUEST_BYTES) return error(413, 'invalid_request');
+  if (request.body.split('&').some(pair => pair === '')) return error(400, 'invalid_request');
+  const form = new URLSearchParams(request.body);
+  const entries = [...form.entries()];
+  if (new Set(entries.map(([name]) => name)).size !== entries.length) return error(400, 'invalid_request');
+  const parsed = tokenRequest.safeParse(Object.fromEntries(entries));
+  if (!parsed.success) return error(400, 'invalid_request');
+  const { client_secret: base64PrivateKey, scope } = parsed.data;
+  let jwt: string;
+  try {
+    const key = createPrivateKey(Buffer.from(base64PrivateKey, 'base64').toString('utf8'));
+    if (key.asymmetricKeyType !== 'rsa') return error(401, 'invalid_client');
+    jwt = signAppJwt({ appId: MACHINE_APP_ID, privateKeyPem: key.export({ type: 'pkcs8', format: 'pem' }), nowSeconds: nowSeconds() });
+  } catch {
+    return error(401, 'invalid_client');
+  }
+  const call = (path: string, init: RequestInit = {}) => fetchImpl(`${API}${path}`, {
+    ...init,
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+    headers: {
+      authorization: `Bearer ${jwt}`,
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+  });
+  try {
+    const found = await call('/app/installations?per_page=100');
+    if (!found.ok) return error(502, 'upstream_failure');
+    const installation = installations.parse(await found.json()).find(candidate => candidate.account?.login === OWNER);
+    if (!installation) return error(502, 'upstream_failure');
+    const minted = await call(`/app/installations/${installation.id}/access_tokens`, {
+      method: 'POST',
+      body: JSON.stringify({ repositories: managedRepositoryNames, permissions: permissionsFor[scope] }),
+    });
+    if (!minted.ok) return error(502, 'upstream_failure');
+    const token = installationToken.parse(await minted.json());
+    // `expires_in` is how long iron-proxy may cache the answer, not GitHub's `expires_at`. For `machine-git`
+    // the token is `base64("x-access-token:<token>")`, the userinfo git's Basic credential needs.
+    const cacheSeconds = Math.min(MAX_CACHE_SECONDS, Math.floor(Date.parse(token.expires_at) / 1000) - nowSeconds());
+    if (cacheSeconds <= 0) return error(502, 'upstream_failure');
+    return {
+      status: 200,
+      body: {
+        access_token: scope === 'machine-git' ? Buffer.from(`x-access-token:${token.token}`).toString('base64') : token.token,
+        token_type: 'Bearer',
+        expires_in: cacheSeconds,
+      },
+    };
+  } catch {
+    return error(502, 'upstream_failure');
+  }
 };
 
-export const createMinter = (dependencies: MinterDependencies = {}): Server =>
-  createServer((request, response) => {
-    void answerTo(
-      { method: request.method ?? 'GET', url: request.url ?? '/', authorization: request.headers.authorization },
-      dependencies,
-    )
-      .then(({ status, body }) => {
-        // An error from GitHub is passed on as a message and never as a request: the key was in one,
-        // and a response that echoes the request would put it in the caller's log.
-        response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-        response.end(JSON.stringify(body));
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        response.writeHead(502, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-        response.end(JSON.stringify({ error: message }));
-      });
+const readBody = (request: IncomingMessage): Promise<string | null> => new Promise(resolveBody => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  request.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > MAX_TOKEN_REQUEST_BYTES) {
+      chunks.length = 0;
+      resolveBody(null);
+    } else chunks.push(chunk);
   });
+  request.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
+  request.on('error', () => resolveBody(null));
+  request.on('aborted', () => resolveBody(null));
+});
 
-const main = (): void => {
-  const port = Number(process.env.GITHUB_MINTER_PORT ?? String(MINTER_PORT));
-  const server = createMinter();
-  server.listen(port, MINTER_HOST, () => {
-    console.log(`github minter on http://${MINTER_HOST}:${String(port)}; it holds no key`);
+export const createMinter = (dependencies: Dependencies = {}): Server => {
+  const server = createServer((request, response) => {
+    const send = ({ status, body }: Answer): void => {
+      response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' });
+      response.end(JSON.stringify(body));
+    };
+    if (request.url !== '/token' || request.method !== 'POST') {
+      send(error(request.url !== '/token' ? 404 : 405, 'invalid_request'));
+      request.resume();
+      return;
+    }
+    void readBody(request).then(body => body === null ? error(413, 'invalid_request') : answerTo({
+      method: request.method ?? '', url: request.url ?? '', contentType: request.headers['content-type'] ?? '', body,
+    }, dependencies)).then(send).catch(() => send(error(502, 'upstream_failure')));
   });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+  server.timeout = 30_000;
+  return server;
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  createMinter().listen(Number(process.env.GITHUB_MINTER_PORT ?? MINTER_PORT), MINTER_HOST);
+}

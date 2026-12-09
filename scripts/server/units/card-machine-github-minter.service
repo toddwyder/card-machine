@@ -1,9 +1,6 @@
 # The GitHub App token minter: loopback only, and it holds no key.
 #
-# Executor cannot sign RS256. There is no GitHub plugin and no crypto primitive in its sandbox, so an
-# App key cannot become an installation token from inside it. This process is the door: the PEM
-# arrives in the request from the Executor instance whose 1Password connection holds it as an
-# API_CREDENTIAL field, signs one JWT and goes out of scope when the request returns.
+# Executor cannot sign RS256: there is no GitHub plugin and no crypto primitive in its sandbox.
 #
 # It runs from the release `current` names, which is root-owned and published from origin/main, so
 # what this service runs is what merged.
