@@ -23,6 +23,17 @@ its listeners are loopback and why the card's container gets no other way to the
 It is best effort like the Executors: a proxy that is not ready is one whose token nobody has sealed yet, so
 the unit is left stopped and `ironProxy.missing` in the deploy report names what it is waiting for.
 
+## The port a card uses
+
+`proxy.tunnel_listen` holds `127.0.0.1:3128`, the port a card is told to use. A card's call to an `https://`
+URL starts with `CONNECT`, and only the tunnel listener answers `CONNECT`; it also answers absolute-form HTTP,
+so one `HTTPS_PROXY` covers both schemes. A `CONNECT` sent to the plain `http_listen` port is refused 400 and
+the audit log still records the allowlist as `allow`, which reads like a working door. Measured on the box: a
+`POST` to Command Code with `authorization: Bearer placeholder-from-container` came back 200 through the
+tunnel listener, the audit line named `injected: {"secret":"/secrets/cc-key","locations":["header:Authorization"]}`,
+and the same container had no key in its environment, no `/secrets`, and no proxy route that prints one
+(`/healthz` is the word `OK`; `/metrics`, `/config` and `/secrets` are 404).
+
 ## The token it reads with
 
 iron-proxy takes its 1Password service-account token from `OP_SERVICE_ACCOUNT_TOKEN` and has no file option

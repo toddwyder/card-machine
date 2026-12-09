@@ -133,6 +133,22 @@ describe('the config the box runs', () => {
     assert.equal(spawnSync('test', ['-e', `${config}.new`]).status, 1, 'the temporary name is renamed away, not left behind');
   });
 
+  it('gives the CONNECT listener the port a card is told to use, on loopback only', () => {
+    // A card's https:// tool call is a CONNECT, and only the tunnel listener answers CONNECT. On the
+    // plain http port the same request is refused 400 while the audit log says allow, so a config with
+    // no tunnel listener is a door that reads open and carries nothing.
+    const text = readFileSync(new URL('./iron-proxy.yaml', import.meta.url), 'utf8');
+    const addresses = text
+      .split('\n')
+      .filter((line) => line.includes('_listen:'))
+      .map((line) => line.split('"')[1] ?? '');
+    assert.deepEqual(addresses.sort(), ['127.0.0.1:3128', '127.0.0.1:3129', '127.0.0.1:3130']);
+    assert.ok(
+      text.includes('tunnel_listen: "127.0.0.1:3128"'),
+      'the tunnel listener must hold the port cards are told to use',
+    );
+  });
+
   it('leaves an identical file alone, so a deploy does not rewrite what it already wrote', () => {
     const box = scratch();
     const config = join(box, 'iron-proxy.yaml');
