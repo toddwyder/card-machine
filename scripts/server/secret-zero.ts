@@ -63,32 +63,46 @@ export interface Slot {
   name: string;
   /** The encrypted file under CREDSTORE. Per instance, because three units expose the same ID. */
   file: string;
+  /**
+   * The one vault this token reads. A service account is scoped to a vault, so the vault is the
+   * identity: two slots naming the same vault hold the same token, and a token sealed for one vault
+   * must not reach a slot that names another.
+   */
+  vault: string;
   /** What reads it, for the log line. */
   why: string;
 }
 
 // The complete set of destinations an envelope may name. Adding one is a diff in a
 // code-owner-gated file, which is the point: a sealed drop cannot write anywhere else.
+//
+// Two slots name one vault. The machine Executor and the proxy both read "Julia Agents", and a
+// service account is one token for one vault, so that is one token in two places and one paste:
+// https://linear.app/julia-next/issue/JUL-314. The identity rule below holds them to it.
 export const SLOTS: Slots = {
   'executor-machine/op-sa-token': {
     name: 'op-sa-token',
     file: 'card-machine.executor-machine.op-sa-token.cred',
-    why: 'reads the vault "Julia Agents" on behalf of the proxy account',
+    vault: 'Julia Agents',
+    why: 'the machine Executor the agents reach the card machine through, and the minter',
   },
   'executor-verifier/op-sa-token': {
     name: 'op-sa-token',
     file: 'card-machine.executor-verifier.op-sa-token.cred',
-    why: 'reads the vault "Julia Verifier" on behalf of the checker account',
+    vault: 'Julia Verifier',
+    why: 'the checker, which is the only account holding the tool that posts a verdict',
   },
   'executor-build/op-sa-token': {
     name: 'op-sa-token',
     file: 'card-machine.executor-build.op-sa-token.cred',
-    why: 'reads the vault "Julia Build" on behalf of the builder account',
+    vault: 'Julia Build',
+    why: 'the builder, which gets Command Code, Sentry, Axiom and Linear and nothing else',
   },
   'iron-proxy/op-sa-token': {
     name: 'op-sa-token',
     file: 'card-machine.iron-proxy.op-sa-token.cred',
-    why: 'reads the vault "Julia Agents" for the proxy, which puts a key on an approved request and on nothing else',
+    vault: 'Julia Agents',
+    why: 'the proxy, which puts a key on an approved request and on nothing else',
   },
 };
 
@@ -215,6 +229,39 @@ export interface Refused {
   reason: string;
 }
 
+/** Reading a credential back needs root: systemd decrypts it with the machine's host key. */
+export const readCredential = (slot: Slot, credstore: string = CREDSTORE): string | null => {
+  const path = credentialPathOf(slot, credstore);
+  if (!existsSync(path)) return null;
+  try {
+    return execFileSync('systemd-creds', ['decrypt', `--name=${slot.name}`, path, '-'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+};
+
+// A 1Password service-account token reads one vault. The machine Executor and the proxy read the same
+// vault, so they are the same token in two places, and one paste can fill both. That only works if the
+// two slots agree, and if no other vault's slot gets handed a token that reads a vault it does not name.
+// Both directions are checked, because each of them is the same leak: a token in a slot that cannot use
+// it is a token loose in an account it was not made for.
+export const tokenIdentityProblem = (
+  candidate: { slot: string; vault: string; plaintext: string },
+  others: { slot: string; vault: string; plaintext: string | null }[],
+): string | null => {
+  for (const other of others) {
+    if (other.plaintext === null) continue;
+    if (other.vault === candidate.vault) {
+      if (other.plaintext !== candidate.plaintext) {
+        return `it shares the vault "${candidate.vault}" with ${other.slot}, which holds a different token, so one of the two reads another account`;
+      }
+    } else if (other.plaintext === candidate.plaintext) {
+      return `it is the token ${other.slot} already holds, and that slot names the vault "${other.vault}"`;
+    }
+  }
+  return null;
+};
+
 // Root's side. Every envelope is either encrypted into its slot and removed, or left in place with a
 // reason: an envelope that could not be opened is not deleted, because the person who sealed it needs
 // to see it was not taken, and the content is ciphertext either way.
@@ -230,14 +277,18 @@ export const takeIn = (options: {
   replace?: boolean;
   credstore?: string;
   save?: (slot: Slot, plaintext: string) => void;
+  read?: (slot: Slot) => string | null;
 }): { taken: Taken[]; refused: Refused[] } => {
   const directory = options.directory ?? SEALED_DIRECTORY;
   const slots = options.slots ?? SLOTS;
   const credstore = options.credstore ?? CREDSTORE;
   const save = options.save ?? ((slot: Slot, plaintext: string): void => saveCredential(slot, plaintext, credstore));
+  const read = options.read ?? ((slot: Slot): string | null => readCredential(slot, credstore));
   if (!existsSync(directory)) return { taken: [], refused: [] };
   const taken: Taken[] = [];
   const refused: Refused[] = [];
+  // Tokens this deploy has already written, so two envelopes arriving together are held to the same rule.
+  const written: { slot: string; vault: string; plaintext: string }[] = [];
   for (const entry of readdirSync(directory).sort()) {
     const envelope = join(directory, entry);
     // `lstat`, not `stat`: the drop directory is one anyone may write to, so an entry may be a symlink
@@ -269,6 +320,19 @@ export const takeIn = (options: {
       refused.push({ envelope: entry, reason: `${path} already holds a credential; rotation needs --replace` });
       continue;
     }
+    const problem = tokenIdentityProblem(
+      { slot: opened.slot, vault: slot.vault, plaintext: opened.plaintext },
+      [
+        ...written,
+        ...Object.entries(slots)
+          .filter(([name]) => name !== opened.slot)
+          .map(([name, other]) => ({ slot: name, vault: other.vault, plaintext: read(other) })),
+      ],
+    );
+    if (problem !== null) {
+      refused.push({ envelope: entry, reason: `refused the token for ${opened.slot}: ${problem}` });
+      continue;
+    }
     try {
       save(slot, opened.plaintext);
     } catch (error) {
@@ -277,6 +341,7 @@ export const takeIn = (options: {
       refused.push({ envelope: entry, reason: `${path} was not written: ${(error as Error).message.split('\n')[0]}` });
       continue;
     }
+    written.push({ slot: opened.slot, vault: slot.vault, plaintext: opened.plaintext });
     rmSync(envelope, { force: true });
     taken.push({ slot: opened.slot, path, envelope: entry });
   }
@@ -294,7 +359,7 @@ export const fingerprint = (publicKey: unknown): string => {
 export interface PublicState {
   version: 1;
   publicKey: unknown;
-  slots: Record<string, { why: string; status: 'filled' | 'empty' }>;
+  slots: Record<string, { vault: string; why: string; status: 'filled' | 'empty' }>;
 }
 
 export const publicState = (keys: HostKeys, slots: Slots = SLOTS, credstore: string = CREDSTORE): PublicState => ({
@@ -303,7 +368,7 @@ export const publicState = (keys: HostKeys, slots: Slots = SLOTS, credstore: str
   slots: Object.fromEntries(
     Object.entries(slots).map(([name, slot]) => [
       name,
-      { why: slot.why, status: existsSync(credentialPathOf(slot, credstore)) ? ('filled' as const) : ('empty' as const) },
+      { vault: slot.vault, why: slot.why, status: existsSync(credentialPathOf(slot, credstore)) ? ('filled' as const) : ('empty' as const) },
     ]),
   ),
 });

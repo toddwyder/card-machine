@@ -94,14 +94,14 @@ const readBody = async (request: Request): Promise<string | Refusal> => {
 export interface PublicState {
   version: 1;
   publicKey: { kty: string; crv: string; x: string; y: string };
-  slots: Record<string, { why: string; status: 'filled' | 'empty' }>;
+  slots: Record<string, { vault: string; why: string; status: 'filled' | 'empty' }>;
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 
 export const readState = (file: string): PublicState | Refusal => {
   const unavailable: Refusal = { status: 503, error: 'the box has not published its key yet; it does that on a deploy' };
-  let parsed: { version?: unknown; publicKey?: Record<string, unknown>; slots?: Record<string, { why?: unknown; status?: unknown }> };
+  let parsed: { version?: unknown; publicKey?: Record<string, unknown>; slots?: Record<string, { vault?: unknown; why?: unknown; status?: unknown }> };
   try {
     parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
@@ -112,7 +112,7 @@ export const readState = (file: string): PublicState | Refusal => {
   if (parsed.version !== 1 || !key || key.kty !== 'EC' || key.crv !== 'P-256' || !isText(key.x) || !isText(key.y) || !parsed.slots) return unavailable;
   const slots: PublicState['slots'] = {};
   for (const [name, slot] of Object.entries(parsed.slots)) {
-    if (typeof slot === 'object' && slot !== null && isText(slot.why) && (slot.status === 'filled' || slot.status === 'empty')) slots[name] = { why: slot.why, status: slot.status };
+    if (typeof slot === 'object' && slot !== null && isText(slot.vault) && isText(slot.why) && (slot.status === 'filled' || slot.status === 'empty')) slots[name] = { vault: slot.vault, why: slot.why, status: slot.status };
   }
   return { version: 1, publicKey: { kty: 'EC', crv: 'P-256', x: key.x, y: key.y }, slots };
 };

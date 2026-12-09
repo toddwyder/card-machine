@@ -18,6 +18,11 @@ that account. One instance with three connections would put every key behind one
 | `verifier` | `card-executor-verifier` | 4789 | Julia Verifier | the checker posts the verdict, and no other account has a tool that can |
 | `build` | `card-executor-build` | 4790 | Julia Build | the builder gets Command Code, Sentry, Axiom and Linear, and nothing else |
 
+The proxy in [docs/agents/iron-proxy.md](iron-proxy.md) reads Julia Agents as well, because the key it puts on an
+approved request comes from the same vault. A service-account token is scoped to one vault, so those two slots
+hold one token sealed twice rather than two tokens: three vaults, three pastes at `/control/seal`, four
+credential files. [docs/agents/secret-zero.md](secret-zero.md) holds the handoff to that rule.
+
 The accounts have no home and no login shell. Their state is `/var/lib/card-executor/<instance>`, 0700 and owned
 by the account, because `ProtectSystem=strict` makes everything else read-only to them. Their token is
 `/etc/credstore.encrypted/card-machine.executor-<instance>.op-sa-token.cred`: ciphertext under the host key,
