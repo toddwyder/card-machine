@@ -380,8 +380,87 @@ const ensurePrerequisites = (): string[] => {
   return taken;
 };
 
+export const SWAP_FILES = { swaps: '/proc/swaps', meminfo: '/proc/meminfo', fstab: '/etc/fstab', fstabBefore: '/etc/fstab.before-no-swap' };
+export type SwapFiles = typeof SWAP_FILES;
+export const RELEASE_BUILD_RESERVE_KIB = 512 * 1024;
+export const SWAP_DISABLED_MARK = '# swap disabled by card-machine-host (JUL-314): ';
+
+const fieldsOf = (line: string): string[] => line.split(' ').join('\t').split('\t').filter(field => field.length > 0);
+
+const kibOf = (field: string | undefined, what: string): number => {
+  const kib = field !== undefined && field.length > 0 && field.split('').every(character => '0123456789'.includes(character)) ? Number(field) : NaN;
+  if (!Number.isSafeInteger(kib)) refuse(`${what} reads "${field ?? ''}", not a number of KiB; nothing was changed`);
+  return kib;
+};
+
+// /proc/swaps is a header, then `name type size used priority`.
+export const swapsInUseKiB = (procSwaps: string): number[] =>
+  procSwaps
+    .split('\n')
+    .slice(1)
+    .filter(line => line.trim().length > 0)
+    .map(line => kibOf(fieldsOf(line)[3], `/proc/swaps used for "${line.trim()}"`));
+
+export const memAvailableKiB = (meminfo: string): number => {
+  const fields = meminfo.split('\n').map(fieldsOf).find(line => line[0] === 'MemAvailable:');
+  if (fields?.[2] !== 'kB') refuse('/proc/meminfo has no MemAvailable in kB, so the box cannot tell whether memory can take swap back; nothing was changed');
+  return kibOf(fields?.[1], '/proc/meminfo MemAvailable');
+};
+
+const isSwapLine = (line: string): boolean => {
+  const fields = fieldsOf(line);
+  return fields.length >= 3 && !fields[0]!.startsWith('#') && fields[2] === 'swap';
+};
+
+export const fstabWithoutSwap = (fstab: string): string =>
+  fstab
+    .split('\n')
+    .map(line => (isSwapLine(line) ? `${SWAP_DISABLED_MARK}${line}` : line))
+    .join('\n');
+
+export interface SwapPlan {
+  swapoff: boolean;
+  fstab: string | null;
+}
+
+export const planNoSwap = (files: SwapFiles): SwapPlan => {
+  const inUse = swapsInUseKiB(readFileSync(files.swaps, 'utf8'));
+  const fstab = readFileSync(files.fstab, 'utf8');
+  if (inUse.length > 0) {
+    const used = inUse.reduce((total, kib) => total + kib, 0);
+    const available = memAvailableKiB(readFileSync(files.meminfo, 'utf8'));
+    if (available < used + RELEASE_BUILD_RESERVE_KIB) {
+      refuse(`swap holds ${String(used)} KiB and only ${String(available)} KiB of memory is available, less than that plus ${String(RELEASE_BUILD_RESERVE_KIB)} KiB, so turning swap off could end a process; nothing was changed. Free memory and deploy again.`);
+    }
+  }
+  return { swapoff: inUse.length > 0, fstab: fstab.split('\n').some(isSwapLine) ? fstabWithoutSwap(fstab) : null };
+};
+
+const hasSwap = (plan: SwapPlan): boolean => plan.swapoff || plan.fstab !== null;
+
+export const ensureNoSwap = (files: SwapFiles = SWAP_FILES, swapoff = (): void => void run('/usr/sbin/swapoff', ['-a'])): string[] => {
+  const plan = planNoSwap(files);
+  const taken: string[] = [];
+  if (plan.swapoff) {
+    swapoff();
+    taken.push('swapoff -a');
+  }
+  if (plan.fstab !== null) {
+    try {
+      writeFileSync(files.fstabBefore, readFileSync(files.fstab), { flag: 'wx', mode: 0o644 });
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+    }
+    writeFileSync(`${files.fstab}.new`, plan.fstab, { mode: 0o644 });
+    renameSync(`${files.fstab}.new`, files.fstab);
+    taken.push(`commented every swap line in ${files.fstab}`);
+  }
+  if (hasSwap(planNoSwap(files))) refuse('the box still has swap after the deploy turned it off');
+  return taken;
+};
+
 export const deploy = async (): Promise<DeployResult> => {
-  const prerequisites = ensurePrerequisites();
+  const prerequisites = [...ensureNoSwap(), ...ensurePrerequisites()];
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
   const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
@@ -571,6 +650,7 @@ export const main = async (argv: string[]): Promise<number> => {
         const target = realpathSync(fallback);
         if (!existsSync(join(target, LOADER_PAYLOAD))) refuse(`${fallback} names ${target}, which has no deploy tool to run`);
       }
+      if (hasSwap(planNoSwap(SWAP_FILES))) refuse('the box has swap, or a swap line in /etc/fstab, so memory can reach a disk; a deploy turns it off');
       // Asked through the installed file and the shim, so this covers the loader, the symlink and the
       // payload it chooses, in the shape the deploy job runs it.
       const answer = run(HOST_TOOL, [HANDSHAKE]);

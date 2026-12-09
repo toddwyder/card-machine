@@ -44,6 +44,8 @@ ExecStart=/usr/local/bin/node machine/mastra-server.ts
 Restart=always
 RestartSec=5
 MemoryMax=2G
+LimitCORE=1
+MemorySwapMax=0
 KillMode=control-group
 TimeoutStopSec=30
 
