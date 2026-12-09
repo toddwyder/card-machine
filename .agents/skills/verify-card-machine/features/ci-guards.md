@@ -6,6 +6,7 @@
 - `checks/no-sweeps.ts` rejects whole-server sweeps and operations outside a run's own units and directory.
 - `.dependency-cruiser.ts` requires code to be reached from a live entry point and forbids importing deleted modules.
 - `.github/workflows/ci.yml` and `scripts/check-before-push.ts` run the repository checks.
+- The `server-tests` CI job runs `node scripts/test-owners.ts --run server`, and the `checks` status fails when it fails.
 
 ## Proof
 
