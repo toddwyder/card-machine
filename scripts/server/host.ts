@@ -325,7 +325,53 @@ const servedBuildId = async (): Promise<string> => {
   return parsed.b;
 };
 
+// What cards in containers need from the box. The deploy installs it because the deploy is the only
+// path to root, and every step is skipped once it already holds. uidmap and slirp4netns let the
+// operator run a rootless Docker of its own, which can reach nothing the operator cannot already
+// reach; card-launcher is the one user that holds the box's Docker, and no agent runs as it.
+export const HOST_PACKAGES = ['uidmap', 'slirp4netns'];
+export const LAUNCHER_USER = 'card-launcher';
+
+export interface HostFacts {
+  installed: (name: string) => boolean;
+  userExists: (user: string) => boolean;
+  groups: (user: string) => string[];
+}
+
+export const prerequisiteSteps = (facts: HostFacts): Array<[string, string[]]> => {
+  const steps: Array<[string, string[]]> = [];
+  const missing = HOST_PACKAGES.filter(name => !facts.installed(name));
+  if (missing.length > 0) steps.push(['apt-get', ['install', '-y', ...missing]]);
+  const exists = facts.userExists(LAUNCHER_USER);
+  if (!exists) {
+    steps.push(['useradd', ['--system', '--create-home', '--shell', '/usr/sbin/nologin', '--comment', 'card machine launcher, the one user with docker', LAUNCHER_USER]]);
+  }
+  if (!exists || !facts.groups(LAUNCHER_USER).includes('docker')) steps.push(['usermod', ['-aG', 'docker', LAUNCHER_USER]]);
+  return steps;
+};
+
+const answers = (command: string, args: string[]): string | null => {
+  try {
+    return run(command, args);
+  } catch {
+    return null;
+  }
+};
+
+const liveHostFacts: HostFacts = {
+  installed: name => answers('dpkg-query', ['-W', '-f', '${Status}', name]) === 'install ok installed',
+  userExists: user => answers('id', ['-u', user]) !== null,
+  groups: user => (answers('id', ['-nG', user]) ?? '').split(' '),
+};
+
+const ensurePrerequisites = (): void => {
+  for (const [command, args] of prerequisiteSteps(liveHostFacts)) {
+    run(command, args, { env: { DEBIAN_FRONTEND: 'noninteractive' } });
+  }
+};
+
 export const deploy = async (): Promise<DeployResult> => {
+  ensurePrerequisites();
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
   const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
