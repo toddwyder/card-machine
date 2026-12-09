@@ -7,12 +7,12 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { HOST_PACKAGES, LAUNCHER_USER, LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, handOverSealedSecrets, isCommitSha, isLiveUnit, prerequisiteSteps, pruneReleases, releaseDirectory, USAGE } from './host.ts';
+import { HOST_PACKAGES, LAUNCHER_USER, LIVE_UNITS, PROXY_UNIT, RUNUSER, Refusal, SWAP_DISABLED_MARK, RELEASE_BUILD_RESERVE_KIB, VIEW_UNIT, assertPayloadAnswers, ensureNoSwap, exportTree, fstabWithoutSwap, handOverSealedSecrets, isCommitSha, isLiveUnit, prerequisiteSteps, pruneReleases, releaseDirectory, swapsInUseKiB, USAGE } from './host.ts';
 import { fingerprint } from './secret-zero.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
@@ -253,9 +253,9 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
     written.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
     return true;
   }) as typeof process.stdout.write;
-  let result: ReturnType<typeof handOverSealedSecrets>;
+  let result: Awaited<ReturnType<typeof handOverSealedSecrets>>;
   try {
-    result = handOverSealedSecrets({ directory: join(root, 'keys'), sealed, publicFile });
+    result = await handOverSealedSecrets({ directory: join(root, 'keys'), sealed, publicFile });
   } finally {
     process.stdout.write = writing;
   }
@@ -278,6 +278,14 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
   assert.equal(result.fingerprint, fingerprint(published));
 });
 
+test('a lone copy of this file answers the handshake', t => {
+  const root = mkdtempSync(join(tmpdir(), 'host-alone-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(cli, join(root, 'host.ts'));
+  const answer = execFileSync(process.execPath, [join(root, 'host.ts'), '--handshake'], { encoding: 'utf8', cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  assert.equal(answer, 'ok');
+});
+
 // The deploy is the only path to root, so what cards in containers need from the box is installed
 // there. A box that already has it is left alone, and a box that has part of it gets only the rest.
 test('a box that already has every prerequisite gets no step', () => {
@@ -296,4 +304,99 @@ test('a bare box gets the packages, the launcher user, and docker for that user 
 test('a launcher user without docker is added to it, and only the missing package is installed', () => {
   const steps = prerequisiteSteps({ installed: name => name === 'uidmap', userExists: () => true, groups: () => ['card-launcher'] });
   assert.deepEqual(steps, [['apt-get', ['install', '-y', 'slirp4netns']], ['usermod', ['-aG', 'docker', LAUNCHER_USER]]]);
+});
+
+const SWAPS_IN_USE = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile                               file\t\t2097148\t\t739808\t\t-2\n';
+const SWAPS_OFF = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n';
+const SWAP_FSTAB = 'LABEL=cloudimg-rootfs\t/\t ext4\tdiscard,commit=30,errors=remount-ro\t0 1\n# /swapfile none swap sw 0 0 is how it used to be written\n/swapfile none swap sw 0 0\n';
+const meminfo = (availableKiB: number | string): string => `MemTotal:        7938172 kB\nMemAvailable:   ${String(availableKiB)} kB\n`;
+
+const swapBox = (t: { after: (fn: () => void) => void }, options: { swaps: string; available: number | string; fstab: string; takes?: boolean }) => {
+  const root = mkdtempSync(join(tmpdir(), 'host-swap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = { swaps: join(root, 'swaps'), meminfo: join(root, 'meminfo'), fstab: join(root, 'fstab'), fstabBefore: join(root, 'fstab.before-no-swap') };
+  writeFileSync(files.swaps, options.swaps);
+  writeFileSync(files.meminfo, meminfo(options.available));
+  writeFileSync(files.fstab, options.fstab, { mode: 0o644 });
+  const box = { files, swapoffs: 0, ensure: (): string[] => ensureNoSwap(files, () => {
+    box.swapoffs += 1;
+    if (options.takes !== false) writeFileSync(files.swaps, SWAPS_OFF);
+  }) };
+  return box;
+};
+
+const refusedWith = (text: string) => (error: Error): boolean => error instanceof Refusal && error.message.includes(text);
+
+test('active swap usage is read in KiB', () => {
+  assert.deepEqual(swapsInUseKiB(SWAPS_IN_USE), [739808]);
+  assert.deepEqual(swapsInUseKiB(SWAPS_OFF), []);
+});
+
+test('a box with no swap, running or in fstab, gets no step and no file touched', t => {
+  const b = swapBox(t, { swaps: SWAPS_OFF, available: 1, fstab: '# /swapfile none swap sw 0 0\n' });
+  assert.deepEqual(b.ensure(), []);
+  assert.equal(b.swapoffs, 0);
+  assert.equal(existsSync(b.files.fstabBefore), false);
+});
+
+test('swap is turned off now and for the next boot, the original fstab kept beside it, and a rerun changes nothing', t => {
+  const b = swapBox(t, { swaps: SWAPS_IN_USE, available: 5339000, fstab: SWAP_FSTAB });
+  assert.deepEqual(b.ensure(), ['swapoff -a', `commented every swap line in ${b.files.fstab}`]);
+  const after = readFileSync(b.files.fstab, 'utf8');
+  assert.equal(after, SWAP_FSTAB.replace('\n/swapfile', `\n${SWAP_DISABLED_MARK}/swapfile`));
+  assert.equal(readFileSync(b.files.fstabBefore, 'utf8'), SWAP_FSTAB);
+  assert.equal(statSync(b.files.fstab).mode & 0o777, 0o644);
+
+  assert.deepEqual(b.ensure(), []);
+  assert.equal(b.swapoffs, 1);
+  assert.equal(readFileSync(b.files.fstab, 'utf8'), after);
+  assert.equal(readFileSync(b.files.fstabBefore, 'utf8'), SWAP_FSTAB, 'a later deploy keeps the first copy');
+});
+
+test('swap that memory cannot take back is refused before anything changes, and just enough is not refused', t => {
+  const short = swapBox(t, { swaps: SWAPS_IN_USE, available: 739808 + RELEASE_BUILD_RESERVE_KIB - 1, fstab: SWAP_FSTAB });
+  assert.throws(() => short.ensure(), refusedWith('nothing was changed'));
+  assert.equal(short.swapoffs, 0);
+  assert.equal(readFileSync(short.files.fstab, 'utf8'), SWAP_FSTAB);
+  assert.equal(existsSync(short.files.fstabBefore), false);
+
+  const enough = swapBox(t, { swaps: SWAPS_IN_USE, available: 739808 + RELEASE_BUILD_RESERVE_KIB, fstab: SWAP_FSTAB });
+  assert.equal(enough.ensure().length, 2);
+});
+
+test('a number the kernel files do not hold is refused, never read as zero, a guess or hex', t => {
+  for (const used of ['lots', '0x7fffffff', '1e3', '-5', '']) {
+    const b = swapBox(t, { swaps: `${SWAPS_OFF}/swapfile file 2097148 ${used}`, available: 5339000, fstab: SWAP_FSTAB });
+    assert.throws(() => b.ensure(), refusedWith('not a number of KiB'), `used "${used}"`);
+    assert.equal(b.swapoffs, 0);
+  }
+  for (const available of ['plenty', '9.5', '']) {
+    const b = swapBox(t, { swaps: SWAPS_IN_USE, available, fstab: SWAP_FSTAB });
+    assert.throws(() => b.ensure(), refusedWith('nothing was changed'), `available "${available}"`);
+    assert.equal(b.swapoffs, 0);
+  }
+  const noLine = swapBox(t, { swaps: SWAPS_IN_USE, available: 1, fstab: SWAP_FSTAB });
+  writeFileSync(noLine.files.meminfo, 'MemTotal: 1 kB\n');
+  assert.throws(() => noLine.ensure(), refusedWith('MemAvailable'));
+});
+
+test('swap off now but in fstab gets only the fstab change; swap on but not in fstab gets only swapoff', t => {
+  const inFstab = swapBox(t, { swaps: SWAPS_OFF, available: 1, fstab: SWAP_FSTAB });
+  assert.deepEqual(inFstab.ensure(), [`commented every swap line in ${inFstab.files.fstab}`]);
+  assert.equal(inFstab.swapoffs, 0);
+
+  const bare = 'LABEL=BOOT /boot ext4 defaults 0 2\n';
+  const running = swapBox(t, { swaps: SWAPS_IN_USE, available: 5339000, fstab: bare });
+  assert.deepEqual(running.ensure(), ['swapoff -a']);
+  assert.equal(readFileSync(running.files.fstab, 'utf8'), bare);
+});
+
+test('swap still there after swapoff is a refusal, not a success', t => {
+  const b = swapBox(t, { swaps: SWAPS_IN_USE, available: 5339000, fstab: SWAP_FSTAB, takes: false });
+  assert.throws(() => b.ensure(), refusedWith('still has swap'));
+});
+
+test('only swap lines change: other lines, comments and a missing final newline stay as written', () => {
+  const text = 'a / ext4 defaults 0 1\n#/s none swap sw 0 0\n/s\tnone\tswap\tsw\t0\t0\n/t none swap sw 0 0';
+  assert.equal(fstabWithoutSwap(text), `a / ext4 defaults 0 1\n#/s none swap sw 0 0\n${SWAP_DISABLED_MARK}/s\tnone\tswap\tsw\t0\t0\n${SWAP_DISABLED_MARK}/t none swap sw 0 0`);
 });

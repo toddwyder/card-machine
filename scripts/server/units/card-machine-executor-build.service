@@ -26,10 +26,12 @@ Environment=EXECUTOR_DATA_DIR=/var/lib/card-executor/build
 # root holds, and decrypted by systemd for this unit alone. It is never a plaintext file, never an
 # Environment= line, never in argv, and never in what systemctl show prints.
 LoadCredentialEncrypted=op-sa-token:/etc/credstore.encrypted/card-machine.executor-build.op-sa-token.cred
-ExecStart=/usr/local/bin/executor daemon run --host 127.0.0.1 --port 4790
+ExecStart=/usr/local/bin/executor daemon run --foreground --hostname 127.0.0.1 --port 4790
 Restart=always
 RestartSec=5
 MemoryMax=1G
+LimitCORE=1
+MemorySwapMax=0
 KillMode=control-group
 NoNewPrivileges=yes
 ProtectSystem=strict

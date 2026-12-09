@@ -218,7 +218,7 @@ describe('the checked-in units', () => {
       assert.equal(text.includes(`User=${instance.user}`), true, `${instance.name} runs as its own account`);
       assert.equal(text.includes(`Group=${instance.user}`), true);
       assert.equal(
-        text.includes(`ExecStart=/usr/local/bin/executor daemon run --host 127.0.0.1 --port ${instance.port}`),
+        text.includes(`ExecStart=/usr/local/bin/executor daemon run --foreground --hostname 127.0.0.1 --port ${instance.port}`),
         true,
         `${instance.name} listens on ${instance.port}`,
       );

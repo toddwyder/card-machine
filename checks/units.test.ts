@@ -21,6 +21,8 @@ ExecStart=/usr/local/bin/node index.ts
 Restart=always
 RestartSec=5
 MemoryMax=1G
+LimitCORE=1
+MemorySwapMax=0
 KillMode=control-group
 
 [Install]
@@ -125,6 +127,36 @@ test('a unit with no memory cap, or an infinite one, fails', t => {
 
   f.write('card-machine-mastra.service', GOOD_SERVICE.replace('MemoryMax=1G', 'MemoryMax=infinity'));
   assert.ok(checkUnits(f.root).some(finding => finding.message.includes('MemoryMax is infinity')));
+});
+
+test('a unit that can dump core or swap fails, and each message names the lines to add', t => {
+  const f = fixture(t);
+  f.writeAll();
+  const cases: Array<[string, string, string]> = [
+    ['LimitCORE=1\n', '', 'LimitCORE is missing'],
+    ['LimitCORE=1', 'LimitCORE=0', 'LimitCORE is 0'],
+    ['LimitCORE=1', 'LimitCORE=infinity', 'LimitCORE is infinity'],
+    ['LimitCORE=1', 'LimitCORE=1:infinity', 'LimitCORE is 1:infinity'],
+    ['LimitCORE=1', 'LimitCORE=1\nLimitCORE=infinity', 'LimitCORE is infinity'],
+    ['LimitCORE=1', 'LimitCORE=1\nLimitCORE=', 'LimitCORE is empty'],
+    ['MemorySwapMax=0\n', '', 'MemorySwapMax is missing'],
+    ['MemorySwapMax=0', 'MemorySwapMax=infinity', 'MemorySwapMax is infinity'],
+    ['MemorySwapMax=0', 'MemorySwapMax=0\nMemorySwapMax=1G', 'MemorySwapMax is 1G'],
+  ];
+  for (const [from, to, expected] of cases) {
+    f.write('card-machine-run-view.service', GOOD_SERVICE.replace(from, to));
+    const findings = checkUnits(f.root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.ok(findings[0]!.message.includes(expected), findings[0]!.message);
+    assert.ok(findings[0]!.message.includes('LimitCORE=1 and MemorySwapMax=0'), findings[0]!.message);
+  }
+  f.write('card-machine-run-view.service', GOOD_SERVICE);
+
+  f.write(
+    'actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf',
+    GOOD_SERVICE.split('[Install]')[0]!.replace('LimitCORE=1\n', ''),
+  );
+  assert.ok(checkUnits(f.root).some(finding => finding.message.includes('LimitCORE is missing')));
 });
 
 test('a unit whose KillMode leaves children behind fails, because the unit can look up while dead', t => {

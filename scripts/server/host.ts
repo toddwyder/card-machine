@@ -30,8 +30,11 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PUBLIC_STATE_FILE, SEALED_DIRECTORY, fingerprint, hostKeys, publicState, publishableKey, takeIn, writePublicState } from './secret-zero.ts';
-import { provisionExecutors } from './executors.ts';
+// The installed host tool is this one file: install-tool.ts copies it to /usr/local/lib/card-machine
+// and the loader asks it --handshake before trusting a release payload. A static import of a sibling
+// module would make every one of those copies fail to load, so the two that need the release's own
+// tree (the sealed handoff and the Executor accounts) are imported where they are used, after the
+// handshake has been answered.
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
 export const MIRROR = '/opt/card-machine/git/card-machine.git';
@@ -337,7 +340,8 @@ export interface DeployResult {
 //     line here would turn a published deploy into a failed step. What it took and what it left is
 //     the result below, which the job reads; a hard failure alone says anything, and says it on
 //     stderr, which the job does not pipe.
-export const handOverSealedSecrets = (options: { directory?: string; sealed?: string; publicFile?: string } = {}): DeployResult['sealedSecrets'] => {
+export const handOverSealedSecrets = async (options: { directory?: string; sealed?: string; publicFile?: string } = {}): Promise<DeployResult['sealedSecrets']> => {
+  const { PUBLIC_STATE_FILE, SEALED_DIRECTORY, fingerprint, hostKeys, publicState, publishableKey, takeIn, writePublicState } = await import('./secret-zero.ts');
   const sealed = options.sealed ?? SEALED_DIRECTORY;
   try {
     // Anything may create a file here and nobody may list or replace another's, so the drop directory
@@ -433,8 +437,87 @@ const ensurePrerequisites = (): string[] => {
   return taken;
 };
 
+export const SWAP_FILES = { swaps: '/proc/swaps', meminfo: '/proc/meminfo', fstab: '/etc/fstab', fstabBefore: '/etc/fstab.before-no-swap' };
+export type SwapFiles = typeof SWAP_FILES;
+export const RELEASE_BUILD_RESERVE_KIB = 512 * 1024;
+export const SWAP_DISABLED_MARK = '# swap disabled by card-machine-host (JUL-314): ';
+
+const fieldsOf = (line: string): string[] => line.split(' ').join('\t').split('\t').filter(field => field.length > 0);
+
+const kibOf = (field: string | undefined, what: string): number => {
+  const kib = field !== undefined && field.length > 0 && field.split('').every(character => '0123456789'.includes(character)) ? Number(field) : NaN;
+  if (!Number.isSafeInteger(kib)) refuse(`${what} reads "${field ?? ''}", not a number of KiB; nothing was changed`);
+  return kib;
+};
+
+// /proc/swaps is a header, then `name type size used priority`.
+export const swapsInUseKiB = (procSwaps: string): number[] =>
+  procSwaps
+    .split('\n')
+    .slice(1)
+    .filter(line => line.trim().length > 0)
+    .map(line => kibOf(fieldsOf(line)[3], `/proc/swaps used for "${line.trim()}"`));
+
+export const memAvailableKiB = (meminfo: string): number => {
+  const fields = meminfo.split('\n').map(fieldsOf).find(line => line[0] === 'MemAvailable:');
+  if (fields?.[2] !== 'kB') refuse('/proc/meminfo has no MemAvailable in kB, so the box cannot tell whether memory can take swap back; nothing was changed');
+  return kibOf(fields?.[1], '/proc/meminfo MemAvailable');
+};
+
+const isSwapLine = (line: string): boolean => {
+  const fields = fieldsOf(line);
+  return fields.length >= 3 && !fields[0]!.startsWith('#') && fields[2] === 'swap';
+};
+
+export const fstabWithoutSwap = (fstab: string): string =>
+  fstab
+    .split('\n')
+    .map(line => (isSwapLine(line) ? `${SWAP_DISABLED_MARK}${line}` : line))
+    .join('\n');
+
+export interface SwapPlan {
+  swapoff: boolean;
+  fstab: string | null;
+}
+
+export const planNoSwap = (files: SwapFiles): SwapPlan => {
+  const inUse = swapsInUseKiB(readFileSync(files.swaps, 'utf8'));
+  const fstab = readFileSync(files.fstab, 'utf8');
+  if (inUse.length > 0) {
+    const used = inUse.reduce((total, kib) => total + kib, 0);
+    const available = memAvailableKiB(readFileSync(files.meminfo, 'utf8'));
+    if (available < used + RELEASE_BUILD_RESERVE_KIB) {
+      refuse(`swap holds ${String(used)} KiB and only ${String(available)} KiB of memory is available, less than that plus ${String(RELEASE_BUILD_RESERVE_KIB)} KiB, so turning swap off could end a process; nothing was changed. Free memory and deploy again.`);
+    }
+  }
+  return { swapoff: inUse.length > 0, fstab: fstab.split('\n').some(isSwapLine) ? fstabWithoutSwap(fstab) : null };
+};
+
+const hasSwap = (plan: SwapPlan): boolean => plan.swapoff || plan.fstab !== null;
+
+export const ensureNoSwap = (files: SwapFiles = SWAP_FILES, swapoff = (): void => void run('/usr/sbin/swapoff', ['-a'])): string[] => {
+  const plan = planNoSwap(files);
+  const taken: string[] = [];
+  if (plan.swapoff) {
+    swapoff();
+    taken.push('swapoff -a');
+  }
+  if (plan.fstab !== null) {
+    try {
+      writeFileSync(files.fstabBefore, readFileSync(files.fstab), { flag: 'wx', mode: 0o644 });
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+    }
+    writeFileSync(`${files.fstab}.new`, plan.fstab, { mode: 0o644 });
+    renameSync(`${files.fstab}.new`, files.fstab);
+    taken.push(`commented every swap line in ${files.fstab}`);
+  }
+  if (hasSwap(planNoSwap(files))) refuse('the box still has swap after the deploy turned it off');
+  return taken;
+};
+
 export const deploy = async (): Promise<DeployResult> => {
-  const prerequisites = ensurePrerequisites();
+  const prerequisites = [...ensureNoSwap(), ...ensurePrerequisites()];
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
   const buildIdFile = join(release, 'dashboard', '.next', 'BUILD_ID');
@@ -538,7 +621,7 @@ export const deploy = async (): Promise<DeployResult> => {
       viewMainPid: Number(unitValue(VIEW_UNIT, 'MainPID')),
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
-      sealedSecrets: handOverSealedSecrets(),
+      sealedSecrets: await handOverSealedSecrets(),
       executors: { ready: [], waiting: [] },
       prerequisites,
     };
@@ -547,7 +630,7 @@ export const deploy = async (): Promise<DeployResult> => {
     if (!(result.proxyMainPid > 0) || !(result.viewMainPid > 0)) refuse('a restarted unit has no main process');
     // Only a release that has answered is one an Executor may be pointed at. Started before the checks
     // above, an instance would be serving a release the deploy is about to roll back.
-    result.executors = provisionExecutors();
+    result.executors = (await import('./executors.ts')).provisionExecutors();
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
@@ -629,6 +712,7 @@ export const main = async (argv: string[]): Promise<number> => {
         const target = realpathSync(fallback);
         if (!existsSync(join(target, LOADER_PAYLOAD))) refuse(`${fallback} names ${target}, which has no deploy tool to run`);
       }
+      if (hasSwap(planNoSwap(SWAP_FILES))) refuse('the box has swap, or a swap line in /etc/fstab, so memory can reach a disk; a deploy turns it off');
       // Asked through the installed file and the shim, so this covers the loader, the symlink and the
       // payload it chooses, in the shape the deploy job runs it.
       const answer = run(HOST_TOOL, [HANDSHAKE]);

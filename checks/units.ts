@@ -76,6 +76,17 @@ export const REQUIRED_UNITS = [
   'actions.runner.toddwyder-card-machine.card-machine-vps.service.d/override.conf',
 ];
 
+// A unit's memory must not reach a disk. MemorySwapMax=0 keeps it out of swap. LimitCORE=1, not 0,
+// keeps it out of a core dump: when core_pattern pipes to a program (apport here), the kernel ignores
+// RLIMIT_CORE except the value 1, which aborts the dump before the program runs (do_coredump in
+// fs/coredump.c, and core(5)). A process that lowers its own soft limit to 0 reopens the pipe.
+export const MEMORY_TO_DISK = new Map([
+  ['LimitCORE', '1'],
+  ['MemorySwapMax', '0'],
+]);
+
+export const MEMORY_TO_DISK_MESSAGE = 'a server unit must keep its memory off disk: LimitCORE=1 and MemorySwapMax=0';
+
 export const START_LIMIT_INTERVAL_SEC = '60';
 export const START_LIMIT_BURST = '5';
 
@@ -164,6 +175,13 @@ function checkOne(root: string, path: string): Finding[] {
   const memoryMax = valueOf(entries, 'Service', 'MemoryMax');
   if (!memoryMax) add(`[Service] MemoryMax is missing; ${UNIT_MESSAGE}`);
   else if (memoryMax === 'infinity') add(`[Service] MemoryMax is infinity, which caps nothing; ${UNIT_MESSAGE}`);
+
+  // systemd applies a key's last assignment, so every one has to be the required value.
+  for (const [key, required] of MEMORY_TO_DISK) {
+    const values = entries.filter(entry => entry.section === 'Service' && entry.key === key).map(entry => entry.value);
+    if (values.length === 0) add(`[Service] ${key} is missing; ${MEMORY_TO_DISK_MESSAGE}`);
+    for (const value of values.filter(value => value !== required)) add(`[Service] ${key} is ${value || 'empty'}; ${MEMORY_TO_DISK_MESSAGE}`);
+  }
 
   const killMode = valueOf(entries, 'Service', 'KillMode');
   if (!killMode) add(`[Service] KillMode is missing; ${KILL_MODE_MESSAGE}`);
