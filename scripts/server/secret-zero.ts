@@ -29,13 +29,14 @@
 // browser, and WebCrypto implements P-256 ECDH and not X25519. One envelope format that both ends
 // can write is worth the larger key.
 
-import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SECRET_ZERO_DIRECTORY = '/etc/card-machine/secret-zero';
 export const SEALED_DIRECTORY = '/srv/card-machine/sealed';
+export const PUBLIC_STATE_FILE = '/srv/card-machine/secret-zero-public.json';
 
 const PRIVATE_KEY_FILE = 'private-key.json';
 const ENVELOPE_VERSION = 1;
@@ -237,6 +238,30 @@ export const takeIn = (options: {
 
 /** What the deploy log prints: the public half, in a form a person can hand to `--seal`. */
 export const publishableKey = (keys: HostKeys): string => JSON.stringify(keys.publicKey);
+
+export const fingerprint = (publicKey: unknown): string => {
+  const { crv, x, y } = publicKey as { crv: string; x: string; y: string };
+  return createHash('sha256').update(`${crv}:${x}:${y}`, 'utf8').digest('hex');
+};
+
+export interface PublicState {
+  version: 1;
+  publicKey: unknown;
+  slots: Record<string, { why: string; status: 'filled' | 'empty' }>;
+}
+
+export const publicState = (keys: HostKeys, slots: Slots = SLOTS): PublicState => ({
+  version: 1,
+  publicKey: keys.publicKey,
+  slots: Object.fromEntries(Object.entries(slots).map(([name, slot]) => [name, { why: slot.why, status: existsSync(slot.path) ? 'filled' : 'empty' }])),
+});
+
+export const writePublicState = (file: string, state: PublicState): void => {
+  const temporary = `${file}.new`;
+  writeFileSync(temporary, JSON.stringify(state), { mode: 0o644 });
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, file);
+};
 
 // Three verbs, one for each end of the channel:
 //

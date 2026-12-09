@@ -27,6 +27,42 @@ Nothing new reaches sudoers: the deploy is already the one sanctioned way to be 
 is not a reason for a second verb. Nothing runs on a timer, so the person sealing does not have to coordinate
 with anything.
 
+## Sealing in a browser
+
+`https://ovh.tail91f394.ts.net/control/seal` does step 2 for a person with nothing but a browser. The page
+fetches the public key, shows its fingerprint, and seals each pasted token with WebCrypto: P-256 ECDH, then
+HKDF-SHA256 with `card-machine-secret-zero:<slot>`, then AES-256-GCM with the slot as additional data, which is
+the envelope above without a change. The token never leaves the browser; `POST /control/api/seal` receives
+the envelope, checks its shape and size, and writes it into the drop directory as `web-<slot>.json`. Root
+takes it in on the next deploy, which is the only thing that opens it.
+
+- **Key.** Every deploy writes `/srv/card-machine/secret-zero-public.json` (0644, root): the public key and,
+  per slot, `filled` or `empty`. The status is as of the last deploy. The deploy report carries the same key's
+  `sealedSecrets.fingerprint`; the page works its own out from the key it fetched, so compare the two before
+  pasting a token. A mismatch means the page was not given the key root made.
+- **Who may use it.** The routes answer a request carrying `Tailscale-User-Login` for the code owner. Port
+  4314 is open to every local user, so that header is a filter for requests that did not come through the
+  tailnet and nothing more: anyone on the box can write it.
+- **Forged requests.** A POST needs `Sec-Fetch-Site: same-origin`, an `Origin` whose host matches the request, the JSON media type and the
+  `x-seal-request` header. A page on another site cannot send them without a preflight, and nothing here grants
+  one (Next answers OPTIONS with 204 and no Access-Control headers). A browser that does not send `Sec-Fetch-Site` is refused.
+- **Size.** A secret is at most 4096 bytes, a request body at most 16 KiB, read as a stream and cut off at the
+  limit. One file per slot: a second send is refused until the deploy has taken the first.
+- **No caching, no leaks.** The page, the key and every answer are `no-store`. The server sees only
+  ciphertext, and its refusals are fixed sentences that never repeat a request. The page's one script is
+  pinned by hash in a Content-Security-Policy that allows no other script and connects only to this origin.
+- **Gated.** CODEOWNERS covers the entire dashboard, including layouts, routes, instrumentation, public
+  files, package manifests and dependency locks. It also covers root package manifests, dependency locks,
+  pnpm configuration and TypeScript configuration. `checks/trust-root.ts` enforces those owners and
+  follows the seal entries' relative imports. A route handler does not render a Next layout, but other
+  code on the same origin and the build toolchain can replace what the browser receives.
+- **Browser lifetime.** The field is cleared before encryption starts, disabled while sending, and cleared
+  on `pagehide` and `pageshow`. The request holds ciphertext only. JavaScript strings and browser or OS
+  memory cannot be securely erased, and this does not protect against a compromised browser or extension.
+
+
+"Received" means an envelope is waiting. It does not say who sealed it: see the first-drop limit below.
+
 ## Slots
 
 A slot is an exact key in `SLOTS` in `scripts/server/secret-zero.ts` — there is no path built from input, so an
@@ -60,13 +96,14 @@ Adding a destination is a diff in a file the code owner approves, which is the p
 
 ## What it does not do
 
-- It does not close the window before the first drop. Root publishes the key on one deploy, and between then
+- It does not close the window before the first drop, and the page does not close it either. Root publishes the key on one deploy, and between then
   and the exchange anyone on the box could race a stranger's envelope in. Every take and every refusal is in
   the deploy log, so this is visible rather than silent; a further step would be to print a fingerprint and
   have the person check it before sealing.
-- It does not give the sealing person a browser. The same three steps work in WebCrypto — P-256 ECDH, then
-  HKDF-SHA256 with `card-machine-secret-zero:<slot>`, then AES-256-GCM with the slot as additional data —
-  which is why the curve is P-256 rather than the smaller X25519 node also has. A mission-control page can
-  come later without changing the envelope.
 - It says nothing about who may read the token once it is in its slot. That is file ownership: 0400 root, and
   the unit that needs it takes it through `LoadCredential=`.
+- It does not stop a local user from dropping an envelope without the page, or from sending the page's own
+  routes a forged `Tailscale-User-Login`. Either one claims a slot first. The deploy log names every take, and
+  nothing in this file can tell a stranger's token from the owner's. A check that the installed token authenticates as the expected service account, which the Executor seeding step has still to do, would.
+- It does not let an unrelated local user's file at `web-<slot>.json` be replaced: the sticky drop directory
+  refuses it, so a squatter can block the page's send for that slot until root clears the file.

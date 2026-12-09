@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { LIVE_UNITS, PROXY_UNIT, RUNUSER, VIEW_UNIT, assertPayloadAnswers, exportTree, handOverSealedSecrets, isCommitSha, isLiveUnit, pruneReleases, releaseDirectory, USAGE } from './host.ts';
+import { fingerprint } from './secret-zero.ts';
 
 const cli = join(import.meta.dirname, 'host.ts');
 
@@ -240,6 +241,7 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
   const root = mkdtempSync(join(tmpdir(), 'card-host-sealed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sealed = join(root, 'sealed');
+  const publicFile = join(root, 'secret-zero-public.json');
   mkdirSync(sealed);
   // Not an envelope, so this is the path where the handoff has something to say about an entry it
   // could not open. It is left in place and named in the result rather than thrown or printed.
@@ -253,7 +255,7 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
   }) as typeof process.stdout.write;
   let result: ReturnType<typeof handOverSealedSecrets>;
   try {
-    result = handOverSealedSecrets({ directory: join(root, 'keys'), sealed });
+    result = handOverSealedSecrets({ directory: join(root, 'keys'), sealed, publicFile });
   } finally {
     process.stdout.write = writing;
   }
@@ -268,4 +270,10 @@ test('the sealed-secret handoff says nothing on stdout, and reports what it did'
   assert.equal(published.d, undefined, 'a private key in the deploy report is the whole leak');
   // Silence is only safe if the drop directory is still a drop directory.
   assert.equal(statSync(sealed).mode & 0o7777, 0o1733);
+  assert.equal(statSync(publicFile).mode & 0o777, 0o644);
+  const page = readFileSync(publicFile, 'utf8');
+  assert.deepEqual(JSON.parse(page).publicKey, published);
+  assert.equal(page.includes('"d"'), false);
+  assert.equal(page.includes('/etc/card-machine'), false, 'slot names and status, never a path');
+  assert.equal(result.fingerprint, fingerprint(published));
 });

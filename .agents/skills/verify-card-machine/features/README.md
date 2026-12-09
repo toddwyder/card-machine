@@ -5,6 +5,7 @@ Match `git diff --name-only origin/main...HEAD` to the current surfaces below. C
 | Feature | Source paths | Proof guide |
 | --- | --- | --- |
 | Stopped Mission control and Start | `dashboard/app/page.tsx`, `dashboard/app/api/start/route.ts`, `dashboard/tests/start-server.ts`, `e2e.config.ts` | [Mission control](session.md) |
+| Sealing page and its routes | `dashboard/app/seal/`, `dashboard/app/api/seal/`, `dashboard/lib/seal/`, `scripts/server/secret-zero.ts`, `checks/trust-root.ts` | [Sealing page](sealing-page.md) |
 | GitHub App credential and sandbox boundaries | `machine/github-app-identity.ts` | [GitHub identity](github-identity-verdict.md) |
 | Single role-model reader | `machine/models.ts`, `scripts/check-role-models.ts` | [Models](models-and-harness.md) |
 | Linear attachment and GitHub branch lookup | `machine/pull-request-lookup.ts` | [PR lookup](card-pipeline.md) |

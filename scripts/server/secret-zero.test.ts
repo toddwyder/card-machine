@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { SLOTS, hostKeys, publishableKey, seal, takeIn, unseal } from './secret-zero.ts';
+import { createHash } from 'node:crypto';
+import { SLOTS, fingerprint, hostKeys, publicState, publishableKey, seal, takeIn, unseal, writePublicState } from './secret-zero.ts';
 
 const roots: string[] = [];
 const scratch = (): string => {
@@ -165,5 +166,29 @@ describe('the sealed handoff', () => {
     assert.equal(paths.length, 3);
     for (const path of paths) assert.equal(path.startsWith('/etc/card-machine/executor/'), true);
     for (const slot of Object.values(SLOTS)) assert.equal(slot.why.length > 0, true);
+  });
+});
+
+describe('what the sealing page reads', () => {
+  it('publishes slot names and whether each is filled, never a path or a private field', () => {
+    const box = scratch();
+    const keys = hostKeys(box);
+    const filled = join(box, 'filled');
+    writeFileSync(filled, 'x');
+    const state = publicState(keys, { 'a/filled': { path: filled, why: 'one' }, 'b/empty': { path: join(box, 'empty'), why: 'two' } });
+    assert.deepEqual(state.slots, { 'a/filled': { why: 'one', status: 'filled' }, 'b/empty': { why: 'two', status: 'empty' } });
+    const file = join(box, 'public.json');
+    writePublicState(file, state);
+    assert.equal(statSync(file).mode & 0o777, 0o644);
+    const text = readFileSync(file, 'utf8');
+    assert.equal(text.includes(box), false);
+    assert.equal(text.includes('"d"'), false);
+  });
+
+  it('fingerprints the public key the way the page does: SHA-256 over curve, x and y', () => {
+    const keys = hostKeys(scratch());
+    const { crv, x, y } = keys.publicKey as { crv: string; x: string; y: string };
+    assert.equal(fingerprint(keys.publicKey), createHash('sha256').update(`${crv}:${x}:${y}`).digest('hex'));
+    assert.equal(fingerprint(keys.publicKey).length, 64);
   });
 });
