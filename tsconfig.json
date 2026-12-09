@@ -31,6 +31,9 @@
     ".dependency-cruiser.ts",
     "scripts/**/*.ts",
     "dashboard/app/api/start/route.ts",
+    "dashboard/app/seal/route.ts",
+    "dashboard/app/api/seal/**/*.ts",
+    "dashboard/lib/seal/**/*.ts",
     ".agents/skills/verify-card-machine/scripts/**/*.ts"
   ]
 }

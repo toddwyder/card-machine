@@ -1,0 +1,42 @@
+# Executor for the machine account: the one the agents reach the card machine through.
+#
+# One Executor instance per Unix account, because Executor mints one bearer token per instance and has
+# no per-caller identity. What this account may read is decided by who owns its 1Password token and
+# which vault that token is scoped to, not by a policy inside the process.
+#
+# Installed and enabled by scripts/server/executors.ts during a deploy, and only once the binary and
+# this account's sealed token are both in place: systemd refuses to start a unit whose credential file
+# is missing, so enabling it early would be a unit that fails on every start.
+
+[Unit]
+Description=Executor for the card machine machine account
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=card-executor-machine
+Group=card-executor-machine
+WorkingDirectory=/var/lib/card-executor/machine
+Environment=HOME=/var/lib/card-executor/machine
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=EXECUTOR_DATA_DIR=/var/lib/card-executor/machine
+# The vault token: ciphertext under the credstore, encrypted by the sealed-envelope handoff to a key only
+# root holds, and decrypted by systemd for this unit alone. It is never a plaintext file, never an
+# Environment= line, never in argv, and never in what systemctl show prints.
+LoadCredentialEncrypted=op-sa-token:/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred
+ExecStart=/usr/local/bin/executor daemon run --foreground --hostname 127.0.0.1 --port 4788
+Restart=always
+RestartSec=5
+MemoryMax=1G
+LimitCORE=1
+MemorySwapMax=0
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/var/lib/card-executor/machine
+
+[Install]
+WantedBy=multi-user.target

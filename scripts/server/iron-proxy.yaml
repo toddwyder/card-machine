@@ -1,0 +1,69 @@
+# The door out of a card container, as it stands today: shut.
+#
+# scripts/server/iron-proxy.ts writes this file to /etc/card-machine/iron-proxy.yaml (0640,
+# root:card-iron-proxy) on every deploy, so this copy in the release is the one the proxy runs. Nothing
+# is approved yet: the allowlist has no rules, so every outbound request a card makes through the proxy
+# is refused, and the list of hosts a card may reach is a diff here that waits for the code owner.
+#
+# Model traffic is not in this file on purpose. Card model calls go to the proxy unit on loopback
+# (card-machine-mastra.service), which is the only thing that holds a model key; a card never talks to a
+# model vendor directly. This proxy is for the service calls a card's tools make.
+#
+# The secrets transform is not switched on yet either. Its references
+# (source: 1password, secret_ref: op://<vault>/<item>/<field>) name items in Todd's 1Password, and
+# guessing them would put a rule in the trust root that no one checked. Until they are written down, the
+# proxy allows the hosts that are approved and injects nothing: a request that needs a key arrives
+# without one and fails, which is the safe direction.
+
+dns:
+  # Cards reach the proxy by an explicit HTTPS_PROXY, not by DNS interception, so the built-in resolver
+  # stays off. It owns port 53 and the box already has one.
+  enabled: false
+
+proxy:
+  # Loopback only, for now. When a card's container is added to the default bridge network, this becomes
+  # that bridge's address and the port is unreachable from anywhere else: the proxy is the door, and a
+  # second door would be the whole problem back again.
+  http_listen: "127.0.0.1:3128"
+  https_listen: "127.0.0.1:3129"
+  # Model and tool endpoints legitimately take longer than the 30s default to answer.
+  upstream_response_header_timeout: "5m"
+
+metrics:
+  listen: "127.0.0.1:3120"
+
+tls:
+  # Terminating TLS is what makes a request readable, which is what an allowlist rule with a method and a
+  # path needs, and what injecting a header needs. The CA lives under /etc/card-machine/iron-proxy with a
+  # root-only key; scripts/server/iron-proxy.ts makes it once and never copies the key anywhere.
+  mode: "mitm"
+  ca_cert: "/etc/card-machine/iron-proxy/ca.crt"
+  ca_key: "/etc/card-machine/iron-proxy/ca.key"
+
+transforms:
+  - name: allowlist
+    config:
+      # Deny by default: a request is allowed only when a rule matches it. An empty list here means no
+      # card can reach anything, which is the correct state until the hosts are agreed.
+      # Rules take this shape:
+      #   rules:
+      #     - host: "api.github.com"
+      #       methods: ["GET", "POST"]
+      #       paths: ["/repos/*", "/installation/*"]
+      rules: []
+
+  # - name: secrets
+  #   config:
+  #     secrets:
+  #       # replace mode: the container sends the placeholder, the proxy swaps in the real value for a
+  #       # request that matches the rules. require: true refuses a matching request that arrives without
+  #       # the placeholder, so nothing can reach the host around the swap.
+  #       - source:
+  #           type: 1password
+  #           secret_ref: op://<vault>/<item>/<field>
+  #         replace:
+  #           proxy_value: "<placeholder handed to the container>"
+  #           match_headers: ["authorization"]
+  #           require: true
+  #         rules:
+  #           - host: "api.github.com"

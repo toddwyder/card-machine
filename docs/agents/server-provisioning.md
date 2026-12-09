@@ -117,6 +117,9 @@ only plaintext copy is `/run/credentials/card-machine-mastra.service/`, readable
 - `card-machine.command-code-key` — the Command Code plan key (`COMMANDCODE_API_KEY` in `keys.json`).
   The proxy reads it and hands each run unit a token, so no agent and no generated `settings.json`
   ever holds it; `checks/no-secrets.ts` fails a checkout that carries one.
+- `card-machine.executor-{machine,verifier,build}.op-sa-token` — the three Executor vault tokens. These are not
+  written here: they arrive through the sealing page and the handoff (`docs/agents/secret-zero.md`), and each
+  Executor unit loads its own with `LoadCredentialEncrypted=`.
 - `card-machine.hand-token` — a token the operator's own sessions present to the proxy. The script
   writes it once to `/home/ubuntu/.config/julia-agents/hand-token` (mode 600) and rewrites the
   `CommandCode` entry in `~/.local/share/mastracode/settings.json` to

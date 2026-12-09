@@ -53,3 +53,32 @@ test('a sibling import that climbs past the repository root fails', t => {
   const failures = checkNoJuliaReach(dir);
   assert.match(failures.join('\n'), /lib\/planted\.mjs:1: relative import past the repository root/);
 });
+
+test('a file of this repository called julia-something is not a reach', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'no-julia-reach-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'scripts/server'), { recursive: true });
+  writeFileSync(join(dir, 'scripts/julia-runner-app.mjs'), 'export const sign = 1;\n');
+  writeFileSync(
+    join(dir, 'scripts/server/minter.ts'),
+    "import { sign } from '../julia-runner-app.mjs';\n",
+  );
+
+  assert.deepEqual(checkNoJuliaReach(dir), []);
+});
+
+test('a relative import to a julia-named path that is not in this checkout still fails', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'no-julia-reach-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'scripts/server'), { recursive: true });
+  writeFileSync(
+    join(dir, 'scripts/server/minter.ts'),
+    "import { sign } from '../julia-runner-app.mjs';\n",
+  );
+
+  const failures = checkNoJuliaReach(dir);
+  assert.ok(
+    failures.join('\n').includes('scripts/server/minter.ts:1: julia-next local checkout path'),
+    failures.join('\n'),
+  );
+});

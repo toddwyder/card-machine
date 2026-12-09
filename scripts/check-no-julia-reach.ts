@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const CODE_EXTENSIONS = new Set([
@@ -40,11 +40,41 @@ function climbsOutOfRepo(file: string, specifier: string): boolean {
   return climb > depth;
 }
 
+function relativeSpecifiers(line: string): string[] {
+  const specifiers: string[] = [];
+  for (const [, specifier] of line.matchAll(/['"]((?:\.\.\/)[^'"]*)['"]/g)) specifiers.push(specifier);
+  return specifiers;
+}
+
 export function relativeReach(file: string, line: string): string | null {
-  for (const [, specifier] of line.matchAll(/['"]((?:\.\.\/)[^'"]*)['"]/g)) {
+  for (const specifier of relativeSpecifiers(line)) {
     if (APP_LIB_IMPORT.test(specifier) && climbsOutOfRepo(file, specifier)) return specifier;
   }
   return null;
+}
+
+// `import { x } from '../julia-runner-app.mjs'` names a file in this repository, and the checkout
+// pattern below cannot tell that from `../julia-next/...`. Blanking the specifiers that name files
+// sitting in this checkout lets the pattern see only paths that really leave it.
+function maskRepositoryImports(root: string, file: string, line: string): string {
+  let masked = line;
+  for (const specifier of relativeSpecifiers(line)) {
+    if (!namesFileInCheckout(root, file, specifier)) continue;
+    masked = masked.split(`'${specifier}'`).join(`'${' '.repeat(specifier.length)}'`);
+    masked = masked.split(`"${specifier}"`).join(`"${' '.repeat(specifier.length)}"`);
+  }
+  return masked;
+}
+
+// The patterns are a guess at what a path into another repository looks like, and one of this
+// repository's own files is called `julia-runner-app.mjs`. A relative path that lands on a file in
+// this checkout is not a reach into another one, whatever the folder it names is called; a path that
+// climbs out or lands on nothing still is.
+function namesFileInCheckout(root: string, file: string, specifier: string): boolean {
+  if (!specifier.startsWith('..')) return false;
+  const destination = relative(root, resolve(root, dirname(file), specifier));
+  if (destination === '' || destination.startsWith('..')) return false;
+  return existsSync(join(root, destination));
 }
 
 function listFiles(root: string): string[] {
@@ -79,7 +109,7 @@ export function checkNoJuliaReach(root: string = process.cwd()): string[] {
     if (!existsSync(full)) continue;
     const lines = readFileSync(full, 'utf8').split(/\r?\n/);
     for (const [index, rawLine] of lines.entries()) {
-      const line = rawLine.replace(/https:\/\/linear\.app\/julia-next[^\s'"`]*/gi, '');
+      const line = maskRepositoryImports(root, file, rawLine.replace(/https:\/\/linear\.app\/julia-next[^\s'"`]*/gi, ''));
       for (const { label, pattern } of REACH_PATTERNS) {
         const match = line.match(pattern);
         if (match) {

@@ -13,6 +13,9 @@ import type { IConfiguration } from 'dependency-cruiser';
 
 const START_AND_MISSION_CONTROL = [
   '^dashboard/app/api/start/route\\.ts$',
+  '^dashboard/app/seal/route\\.ts$',
+  '^dashboard/app/api/seal/route\\.ts$',
+  '^dashboard/app/api/seal/key/route\\.ts$',
   '^dashboard/app/page\\.tsx$',
   '^dashboard/app/layout\\.jsx$',
   '^dashboard/next\\.config\\.mjs$',
@@ -72,6 +75,8 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/server/lockdown\\.ts$',
   // The deploy's first step, named by path from .github/workflows/deploy-mission-control.yml.
   '^scripts/server/deploy-checkout\\.ts$',
+  // Started by path from card-machine-github-minter.service: a unit, not an import, reaches it.
+  '^scripts/server/github-minter\\.ts$',
   // The route check, run by hand or as the last step of a card run, named rather than imported.
   '^checks/gemini-route\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.

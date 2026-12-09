@@ -1,0 +1,35 @@
+# The GitHub App token minter: loopback only, and it holds no key.
+#
+# Executor cannot sign RS256: there is no GitHub plugin and no crypto primitive in its sandbox.
+#
+# It runs from the release `current` names, which is root-owned and published from origin/main, so
+# what this service runs is what merged.
+
+[Unit]
+Description=GitHub App token minter for the card machine
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=card-executor-machine
+Group=card-executor-machine
+WorkingDirectory=/srv/card-machine/current
+Environment=HOME=/var/lib/card-executor/machine
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=GITHUB_MINTER_PORT=4791
+ExecStart=/usr/local/bin/node /srv/card-machine/current/scripts/server/github-minter.ts
+Restart=always
+RestartSec=5
+MemoryMax=256M
+LimitCORE=1
+MemorySwapMax=0
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

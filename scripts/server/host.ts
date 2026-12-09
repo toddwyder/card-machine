@@ -30,6 +30,11 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+// The installed host tool is this one file: install-tool.ts copies it to /usr/local/lib/card-machine
+// and the loader asks it --handshake before trusting a release payload. A static import of a sibling
+// module would make every one of those copies fail to load, so the two that need the release's own
+// tree (the sealed handoff and the Executor accounts) are imported where they are used, after the
+// handshake has been answered.
 
 export const REPOSITORY_URL = 'https://github.com/toddwyder/card-machine.git';
 export const MIRROR = '/opt/card-machine/git/card-machine.git';
@@ -309,9 +314,68 @@ export interface DeployResult {
   viewMainPid: number;
   proxyRevision: string;
   servedBuildId: string;
+  /** The public halves of the sealed secrets, in a form a person can seal to. Never a private key. */
+  sealedSecrets: { publishedKey: string; fingerprint: string; taken: string[]; refused: { envelope: string; reason: string }[] };
+  /**
+   * Which Executor instances are serving out of this release, and what the others still lack. Nothing
+   * in the deploy depends on it: an instance that is not ready is one whose token nobody has sealed
+   * yet, which is the state this box is in on the day the code lands.
+   */
+  executors: { ready: string[]; waiting: { instance: string; missing: string[] }[] };
+  /**
+   * Whether the one door cards have to the outside is open. Every request a card's agents make is supposed
+   * to arrive here, where the allowlist refuses what nobody approved and the real key is swapped in. A
+   * report that says it is not ready is a report that says no card can make an approved call yet, which is
+   * the expected state until the token this proxy reads with has been sealed.
+   */
+  ironProxy: { ready: boolean; missing: string[] };
   // What the deploy set up on the box this time; empty when it already had everything.
   prerequisites: string[];
 }
+
+// Sealed envelopes are opened here because this is already root, already gated by origin/main, and
+// already the only thing a merge can change. Four properties matter and each is deliberate:
+//
+//   * It cannot fail the deploy. A handoff that is wrong is a handoff nobody has made yet, and a
+//     deploy that refuses over it would take mission control down for a token no service needs yet.
+//     The outcome is in the result instead, which is what the deploy log shows.
+//   * It is the only way a root-only file appears without a person at a console. Adding a sudo verb
+//     for it would widen the privileged surface for something that happens once per rotation.
+//   * The published key is in the same result, so the person who seals does not have to run anything
+//     on the box to learn where to send the envelope.
+//   * It says nothing on stdout. The deploy job tees stdout into the report it parses as JSON, so one
+//     line here would turn a published deploy into a failed step. What it took and what it left is
+//     the result below, which the job reads; a hard failure alone says anything, and says it on
+//     stderr, which the job does not pipe.
+export const handOverSealedSecrets = async (options: { directory?: string; sealed?: string; publicFile?: string } = {}): Promise<DeployResult['sealedSecrets']> => {
+  const { PUBLIC_STATE_FILE, SEALED_DIRECTORY, fingerprint, hostKeys, publicState, publishableKey, takeIn, writePublicState } = await import('./secret-zero.ts');
+  const sealed = options.sealed ?? SEALED_DIRECTORY;
+  try {
+    // Anything may create a file here and nobody may list or replace another's, so the drop directory
+    // can be written by the user mission control runs as and read only by root.
+    mkdirSync(sealed, { recursive: true, mode: 0o733 });
+    chmodSync(sealed, 0o1733);
+    const keys = hostKeys(options.directory);
+    const taken = takeIn({ keys, directory: sealed });
+    const refused = [...taken.refused];
+    try {
+      writePublicState(options.publicFile ?? PUBLIC_STATE_FILE, publicState(keys));
+    } catch (error) {
+      refused.push({ envelope: '', reason: `could not publish the key for the sealing page: ${(error as Error).message}` });
+    }
+    return {
+      publishedKey: publishableKey(keys),
+      fingerprint: fingerprint(keys.publicKey),
+      taken: taken.taken.map(entry => `${entry.slot} -> ${entry.path}`),
+      refused,
+    };
+  } catch (error) {
+    // Said once, on stderr, and the deploy continues.
+    const reason = (error as Error).message;
+    console.error(`could not take in sealed secrets: ${reason}`);
+    return { publishedKey: '', fingerprint: '', taken: [], refused: [{ envelope: '', reason }] };
+  }
+};
 
 // Mission control is a Next.js app, and the build id it serves is in the RSC payload of /control.
 const servedBuildId = async (): Promise<string> => {
@@ -564,11 +628,21 @@ export const deploy = async (): Promise<DeployResult> => {
       viewMainPid: Number(unitValue(VIEW_UNIT, 'MainPID')),
       proxyRevision: String(((await waitFor(20, () => getJson('http://127.0.0.1:4477/revision'))) as { revision?: string }).revision ?? ''),
       servedBuildId: await waitFor(20, servedBuildId),
+      sealedSecrets: await handOverSealedSecrets(),
+      executors: { ready: [], waiting: [] },
+      ironProxy: { ready: false, missing: [] },
       prerequisites,
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
     if (!(result.proxyMainPid > 0) || !(result.viewMainPid > 0)) refuse('a restarted unit has no main process');
+    // Only a release that has answered is one an Executor may be pointed at. Started before the checks
+    // above, an instance would be serving a release the deploy is about to roll back.
+    result.executors = (await import('./executors.ts')).provisionExecutors();
+    // The door itself. Like the Executors it is best effort: a proxy with no sealed token is installed and
+    // left stopped, and the report says which of the four things it is waiting for. It writes nothing to
+    // stdout, because what it returns is what the deploy prints.
+    result.ironProxy = (await import('./iron-proxy.ts')).provisionIronProxy();
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
