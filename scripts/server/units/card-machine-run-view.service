@@ -27,6 +27,8 @@ ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 1
 Restart=always
 RestartSec=5
 MemoryMax=1G
+LimitCORE=1
+MemorySwapMax=0
 KillMode=control-group
 TimeoutStopSec=30
 
