@@ -73,6 +73,7 @@ envelope cannot aim the write at a file of its author's choosing. Today:
 | `executor-machine/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-machine.op-sa-token.cred` | the Executor that reads vault "Julia Agents" for the proxy account |
 | `executor-verifier/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-verifier.op-sa-token.cred` | the Executor that reads vault "Julia Verifier" for the checker account |
 | `executor-build/op-sa-token` | `/etc/credstore.encrypted/card-machine.executor-build.op-sa-token.cred` | the Executor that reads vault "Julia Build" for the builder |
+| `iron-proxy/op-sa-token` | `/etc/credstore.encrypted/card-machine.iron-proxy.op-sa-token.cred` | the egress proxy, which puts a key only on a request it approved ([docs/agents/iron-proxy.md](iron-proxy.md)) |
 
 The file is ciphertext under the host key, not a token: a copy of it is not a copy of the secret, because only
 root can decrypt it and systemd does that for the naming unit alone. The credential ID in every file is

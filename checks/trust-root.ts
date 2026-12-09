@@ -50,6 +50,7 @@ export const ROOT_ENTRIES: { path: string; why: string }[] = [
   { path: 'scripts/server/doctor.ts', why: 'run by hand as root: reads every home on the box' },
   { path: 'scripts/server/secret-zero.ts', why: 'opens sealed envelopes into root-only paths during the deploy' },
   { path: 'scripts/server/executors.ts', why: 'creates accounts and installs units as root during the deploy' },
+  { path: 'scripts/server/iron-proxy.ts', why: 'installs the egress proxy, its binary and its CA as root during the deploy' },
 ];
 
 export interface Finding {

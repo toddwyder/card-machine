@@ -1,0 +1,49 @@
+# iron-proxy: the one door a card container has to the outside.
+#
+# A card's agents run with placeholder values where a key would be. The only process that holds the
+# real ones is this one: it matches an outbound request against the allowlist in
+# /etc/card-machine/iron-proxy.yaml, refuses anything the allowlist does not name, and swaps the real
+# secret into the request for the hosts that are named. A container that leaks its placeholder leaks
+# nothing, because the placeholder is not the key.
+#
+# scripts/server/iron-proxy.ts installs this file and the binary on every deploy, and enables the unit
+# only once a sealed 1Password token is in place; until then it is stopped and the deploy report says
+# what it is waiting for. systemd refuses to start a unit whose credential file is missing, so enabling
+# it early would be a unit that fails on every start.
+#
+# iron-proxy reads its 1Password service-account token from the environment and has no file option for
+# it, so the process is started through one shell line that reads the credential systemd decrypted for
+# this unit and execs into the proxy. That keeps the token out of this file, out of argv, out of
+# `systemctl show`, and out of every file on disk: it exists only in the environment of the process
+# that needs it. $$ is systemd's escape for a literal $, so the shell reads /run/credentials itself.
+
+[Unit]
+Description=iron-proxy: the only door out of the card containers
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=card-iron-proxy
+Group=card-iron-proxy
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# The 1Password service-account token: ciphertext under the credstore, encrypted by the sealed-envelope
+# handoff to a key only root holds, and decrypted by systemd for this unit alone.
+LoadCredentialEncrypted=op-sa-token:/etc/credstore.encrypted/card-machine.iron-proxy.op-sa-token.cred
+ExecStart=/bin/sh -c 'OP_SERVICE_ACCOUNT_TOKEN="$$(cat "$$CREDENTIALS_DIRECTORY/op-sa-token")" exec /usr/local/bin/iron-proxy -config /etc/card-machine/iron-proxy.yaml'
+Restart=always
+RestartSec=5
+MemoryMax=1G
+LimitCORE=1
+MemorySwapMax=0
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=card-iron-proxy
+ReadWritePaths=/run/card-iron-proxy
+
+[Install]
+WantedBy=multi-user.target

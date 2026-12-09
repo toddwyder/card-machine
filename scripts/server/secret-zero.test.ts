@@ -222,7 +222,7 @@ describe('the sealed handoff', () => {
 
   it('names every slot as a credential in the root-only credstore', () => {
     const slots = Object.values(SLOTS);
-    assert.equal(slots.length, 3);
+    assert.equal(slots.length, 4, 'three Executor accounts and the proxy that fronts them');
     for (const slot of slots) {
       assert.equal(slot.name, 'op-sa-token', 'the unit asks for the credential by this name');
       assert.equal(slot.file.endsWith('.cred'), true, 'systemd 255 only loads a file ending in .cred');

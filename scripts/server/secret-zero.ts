@@ -85,6 +85,11 @@ export const SLOTS: Slots = {
     file: 'card-machine.executor-build.op-sa-token.cred',
     why: 'reads the vault "Julia Build" on behalf of the builder account',
   },
+  'iron-proxy/op-sa-token': {
+    name: 'op-sa-token',
+    file: 'card-machine.iron-proxy.op-sa-token.cred',
+    why: 'reads the vault "Julia Agents" for the proxy, which puts a key on an approved request and on nothing else',
+  },
 };
 
 export type Slots = Record<string, Slot>;

@@ -322,6 +322,13 @@ export interface DeployResult {
    * yet, which is the state this box is in on the day the code lands.
    */
   executors: { ready: string[]; waiting: { instance: string; missing: string[] }[] };
+  /**
+   * Whether the one door cards have to the outside is open. Every request a card's agents make is supposed
+   * to arrive here, where the allowlist refuses what nobody approved and the real key is swapped in. A
+   * report that says it is not ready is a report that says no card can make an approved call yet, which is
+   * the expected state until the token this proxy reads with has been sealed.
+   */
+  ironProxy: { ready: boolean; missing: string[] };
   // What the deploy set up on the box this time; empty when it already had everything.
   prerequisites: string[];
 }
@@ -623,6 +630,7 @@ export const deploy = async (): Promise<DeployResult> => {
       servedBuildId: await waitFor(20, servedBuildId),
       sealedSecrets: await handOverSealedSecrets(),
       executors: { ready: [], waiting: [] },
+      ironProxy: { ready: false, missing: [] },
       prerequisites,
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
@@ -631,6 +639,10 @@ export const deploy = async (): Promise<DeployResult> => {
     // Only a release that has answered is one an Executor may be pointed at. Started before the checks
     // above, an instance would be serving a release the deploy is about to roll back.
     result.executors = (await import('./executors.ts')).provisionExecutors();
+    // The door itself. Like the Executors it is best effort: a proxy with no sealed token is installed and
+    // left stopped, and the report says which of the four things it is waiting for. It writes nothing to
+    // stdout, because what it returns is what the deploy prints.
+    result.ironProxy = (await import('./iron-proxy.ts')).provisionIronProxy();
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
