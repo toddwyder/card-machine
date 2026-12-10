@@ -268,17 +268,17 @@ test('a dry run names the folders it would use and starts nothing', (t) => {
   writeFileSync(join(runDir, 'card.json'), JSON.stringify(CARD));
 
   const launcher = fileURLToPath(new URL('./launcher.ts', import.meta.url));
-  const result = spawnSync(process.execPath, [launcher, '--run-dir', 'jul-900', '--repo', repo, '--dry-run'], {
-    cwd: root,
-    env: { ...process.env, GH_TOKEN: 'dummy' },
-    encoding: 'utf8',
-  });
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [launcher, ...args], { cwd: root, env: { ...process.env, GH_TOKEN: 'dummy' }, encoding: 'utf8' });
 
+  const result = run('--run-dir', 'jul-900', '--repo', repo, '--dry-run');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `dry run: nothing started\nrun folder: ${runDir}\nworktree: ${join(runDir, 'worktree')}\n`);
-  assert.deepEqual(readdirSync(runDir), ['card.json']);
 
-  const noFolder = spawnSync(process.execPath, [launcher, '--run-dir', '--dry-run'], { cwd: root, encoding: 'utf8' });
-  assert.equal(noFolder.status, 2);
-  assert.equal(noFolder.stdout, '');
+  for (const mistake of ['--dryrun', '--dry-run=true']) {
+    assert.equal(run('--run-dir', 'jul-900', '--repo', repo, mistake).status, 2, mistake);
+  }
+  assert.equal(run('--run-dir', '--dry-run').status, 2, 'no folder named');
+
+  assert.deepEqual(readdirSync(runDir), ['card.json']);
 });

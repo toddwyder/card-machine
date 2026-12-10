@@ -9,6 +9,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { basename, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { MACHINE_TOKEN_PERMISSIONS, buildSandboxGitHubEnv, mintInstallationToken } from './github-app-identity.ts';
 import { unitName } from './unit-runner.ts';
@@ -443,28 +444,44 @@ export async function launch(input: LaunchInput): Promise<{ record: RunRecord; c
   return startRun(paths, card, { session: input.session ?? runSession, env });
 }
 
-function flag(argv: string[], name: string): string | null {
-  const index = argv.indexOf(name);
-  if (index < 0 || index + 1 >= argv.length) return null;
-  return argv[index + 1] ?? null;
+const USAGE = 'usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]\n';
+
+/** Strict: an unknown or malformed argument throws, so a misspelled --dry-run never starts a real run. */
+function readArgs(argv: string[]) {
+  return parseArgs({
+    args: argv,
+    options: {
+      'run-dir': { type: 'string' },
+      repo: { type: 'string' },
+      settings: { type: 'string' },
+      'dry-run': { type: 'boolean' },
+    },
+  }).values;
 }
 
 /** By hand for now: `node machine/launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]`. */
 export async function main(argv: string[]): Promise<number> {
-  const runDir = flag(argv, '--run-dir');
-  if (!runDir || runDir.startsWith('--')) {
-    process.stderr.write('usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]\n');
+  let args: ReturnType<typeof readArgs>;
+  try {
+    args = readArgs(argv);
+  } catch (error) {
+    process.stderr.write(`${reason(error)}\n${USAGE}`);
+    return 2;
+  }
+  const runDir = args['run-dir'];
+  if (!runDir) {
+    process.stderr.write(USAGE);
     return 2;
   }
   const paths = launcherPaths(runDir);
-  if (argv.includes('--dry-run')) {
+  if (args['dry-run']) {
     process.stdout.write(`dry run: nothing started\nrun folder: ${paths.runDir}\nworktree: ${paths.worktree}\n`);
     return 0;
   }
   const result = await launch({
     runDir,
-    repoRoot: flag(argv, '--repo') ?? process.cwd(),
-    settingsSource: flag(argv, '--settings') ?? DEFAULT_SETTINGS,
+    repoRoot: args.repo ?? process.cwd(),
+    settingsSource: args.settings ?? DEFAULT_SETTINGS,
     env: await sessionEnv(paths),
   });
   process.stderr.write(`thread ${result.record.threadId} ${result.completed ? 'completed' : 'stopped'}\n`);
