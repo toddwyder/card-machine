@@ -39,6 +39,7 @@ const CI = [
   '^scripts/check-no-julia-reach\\.ts$',
   '^scripts/check-branch-pr\\.mjs$',
   '^checks/no-self-hosted-pr\\.ts$',
+  '^checks/review-names-head\\.ts$',
   '^checks/no-sweeps\\.ts$',
   '^checks/lockfiles\\.ts$',
   '^checks/units\\.ts$',
