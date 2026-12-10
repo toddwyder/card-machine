@@ -277,4 +277,8 @@ test('a dry run names the folders it would use and starts nothing', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `dry run: nothing started\nrun folder: ${runDir}\nworktree: ${join(runDir, 'worktree')}\n`);
   assert.deepEqual(readdirSync(runDir), ['card.json']);
+
+  const noFolder = spawnSync(process.execPath, [launcher, '--run-dir', '--dry-run'], { cwd: root, encoding: 'utf8' });
+  assert.equal(noFolder.status, 2);
+  assert.equal(noFolder.stdout, '');
 });

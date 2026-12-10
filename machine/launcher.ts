@@ -452,7 +452,7 @@ function flag(argv: string[], name: string): string | null {
 /** By hand for now: `node machine/launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]`. */
 export async function main(argv: string[]): Promise<number> {
   const runDir = flag(argv, '--run-dir');
-  if (!runDir) {
+  if (!runDir || runDir.startsWith('--')) {
     process.stderr.write('usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]\n');
     return 2;
   }
