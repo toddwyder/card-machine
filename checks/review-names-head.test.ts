@@ -62,17 +62,17 @@ test('an unknown review state is an error, not a pass', () => {
 
 const run = (...args: string[]) => spawnSync('node', [cli, ...args], { encoding: 'utf8' });
 
-test('offline mode exits 0 when every reviewer read the head', () => {
+test('with shas given the check exits 0 when every reviewer read the head', () => {
   assert.equal(run('--head', HEAD, '--reviewed', HEAD, '--reviewed', HEAD).status, 0);
 });
 
-test('offline mode exits 1 and names each stale reviewer', () => {
+test('with shas given the check exits 1 and names each stale reviewer', () => {
   const result = run('--head', HEAD, '--reviewed', OLD, '--reviewed', HEAD);
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes('reviewer-1 read'));
 });
 
-test('offline mode exits 2 on bad arguments', () => {
+test('with shas given the check exits 2 on bad arguments', () => {
   assert.equal(run().status, 2);
   assert.equal(run('--reviewed', HEAD).status, 2);
   assert.equal(run('--repo', 'o/n').status, 2);
