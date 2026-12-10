@@ -77,6 +77,8 @@ const WORK_THAT_RUNS_ON_A_CHECKOUT = [
   '^scripts/server/deploy-checkout\\.ts$',
   // Started by path from card-machine-github-minter.service: a unit, not an import, reaches it.
   '^scripts/server/github-minter\\.ts$',
+  // Run by path, by hand until Start is wired: one card, one session, one run folder.
+  '^machine/launcher\\.ts$',
   // The route check, run by hand or as the last step of a card run, named rather than imported.
   '^checks/gemini-route\\.ts$',
   // Named by the browser suite's own webServer command rather than imported.

@@ -3,7 +3,7 @@
 Read /home/ubuntu/home/AGENTS.md first; it holds the shared rules. This file holds what is specific to card-machine, the machine that runs cards for every project.
 
 ## Work
-- Cards are stopped for the rebuild. Start stays in mission control but says so and starts nothing until PR 9 wires it to the `cardRun` workflow; no script starts a card.
+- Cards are stopped for the rebuild. Start stays in mission control but says so and starts nothing. The old stage runner is gone: `machine/launcher.ts` is how a card starts, run by hand with `--run-dir` until Start is wired to it.
 - A specific model lives only in the pstack models file, `~/.agents/pstack-models.md`. The machine's models reader is the only code that names its lines; no guard in this repository enforces a criterion's wording.
 - `check-branch-pr` fails any branch that is pushed without a pull request. Run `pnpm run check:before-push` before a branch's first push. It runs every CI check this machine can run without a network account, in CI's order.
 - Card runs read shared skills, pstack included, from `/home/ubuntu/home`; this repo keeps only its own skill, `verify-card-machine`, in `.agents/skills/`, read from the checkout. Edit a skill in the folder it lives in.
