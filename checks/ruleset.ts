@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 export const RULESET_FILE = fileURLToPath(new URL('../rulesets/main.json', import.meta.url));
 export const REPOS_FILE = fileURLToPath(new URL('../machine/repos.json', import.meta.url));
 export const VERIFIER_APP_ID = 6003704;
-export const REQUIRED_CONTEXTS = ['checks', 'card-verifier/verdict'];
+export const REQUIRED_CONTEXTS = ['checks', 'review-names-head', 'card-verifier/verdict'];
 
 export interface RequiredCheck {
   context: string;
