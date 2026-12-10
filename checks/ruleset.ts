@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 export const RULESET_FILE = fileURLToPath(new URL('../rulesets/main.json', import.meta.url));
 export const REPOS_FILE = fileURLToPath(new URL('../machine/repos.json', import.meta.url));
 export const VERIFIER_APP_ID = 6003704;
+export const ACTIONS_APP_ID = 15368;
 export const REQUIRED_CONTEXTS = ['checks', 'review-names-head', 'card-verifier/verdict'];
 
 export interface RequiredCheck {
@@ -122,6 +123,8 @@ export function checkRulesetShape(ruleset: Ruleset): string[] {
       if (!found) add(`missing required check ${required}`);
       else if (required === 'card-verifier/verdict' && found.integration_id !== VERIFIER_APP_ID) {
         add(`required check card-verifier/verdict is not tied to app ${VERIFIER_APP_ID}`);
+      } else if (required === 'review-names-head' && found.integration_id !== ACTIONS_APP_ID) {
+        add(`required check review-names-head is not tied to GitHub Actions (app ${ACTIONS_APP_ID})`);
       }
     }
   }
