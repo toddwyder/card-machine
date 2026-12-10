@@ -279,6 +279,7 @@ test('a dry run names the folders it would use and starts nothing', (t) => {
     assert.equal(run('--run-dir', 'jul-900', '--repo', repo, mistake).status, 2, mistake);
   }
   assert.equal(run('--run-dir', '--dry-run').status, 2, 'no folder named');
+  assert.equal(run('--run-dir', 'jul-900', '--run-dir', 'jul-901', '--repo', repo, '--dry-run').status, 2, 'two folders named');
 
   assert.deepEqual(readdirSync(runDir), ['card.json']);
 });

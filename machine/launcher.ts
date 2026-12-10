@@ -446,9 +446,9 @@ export async function launch(input: LaunchInput): Promise<{ record: RunRecord; c
 
 const USAGE = 'usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]\n';
 
-/** Strict: an unknown or malformed argument throws, so a misspelled --dry-run never starts a real run. */
+/** Strict: an unknown, malformed or repeated argument throws, so a misspelled --dry-run never starts a real run and a repeated --run-dir never picks a card silently. */
 function readArgs(argv: string[]) {
-  return parseArgs({
+  const { values, tokens } = parseArgs({
     args: argv,
     options: {
       'run-dir': { type: 'string' },
@@ -456,7 +456,15 @@ function readArgs(argv: string[]) {
       settings: { type: 'string' },
       'dry-run': { type: 'boolean' },
     },
-  }).values;
+    tokens: true,
+  });
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue;
+    if (seen.has(token.name)) throw new Error(`Option '--${token.name}' was given more than once`);
+    seen.add(token.name);
+  }
+  return values;
 }
 
 /** By hand for now: `node machine/launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]`. */
