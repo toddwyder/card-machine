@@ -32,7 +32,7 @@ function goodObservation(expected: Ruleset): ObservedRepository {
 test('the checked-in rule requires a pull request, the code owner, checks and the verifier app', () => {
   const expected = loadRuleset();
   assert.deepEqual(checkRulesetShape(expected), []);
-  assert.deepEqual(REQUIRED_CONTEXTS, ['checks', 'card-verifier/verdict']);
+  assert.deepEqual(REQUIRED_CONTEXTS, ['checks', 'review-names-head', 'card-verifier/verdict']);
   assert.equal(expected.bypass_actors?.length, 0);
   assert.equal(VERIFIER_APP_ID, 6003704);
 });
@@ -98,6 +98,16 @@ test('a verdict check from any app but the verifier is refused', () => {
   verdict.integration_id = 6003075;
   const messages = checkObservation(observed, expected).map(finding => finding.message);
   assert.ok(messages.includes(`required check card-verifier/verdict is not tied to app ${VERIFIER_APP_ID}`));
+});
+
+test('a review check any writer could post as a plain status is refused', () => {
+  const expected = loadRuleset();
+  const observed = goodObservation(expected);
+  const status = observed.ruleset!.rules.find(rule => rule.type === 'required_status_checks')!;
+  const review = status.parameters!.required_status_checks!.find(check => check.context === 'review-names-head')!;
+  delete review.integration_id;
+  const messages = checkObservation(observed, expected).map(finding => finding.message);
+  assert.ok(messages.includes('required check review-names-head is not tied to GitHub Actions (app 15368)'));
 });
 
 test('a rule that lets a merge through without the code owner is refused', () => {

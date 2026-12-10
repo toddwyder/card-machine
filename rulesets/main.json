@@ -29,6 +29,10 @@
             "context": "checks"
           },
           {
+            "context": "review-names-head",
+            "integration_id": 15368
+          },
+          {
             "context": "card-verifier/verdict",
             "integration_id": 6003704
           }

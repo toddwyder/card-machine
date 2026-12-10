@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs every CI check this machine can run without a network account, in the
 // same order CI runs them, so a push carries no failure the local machine could
-// already see. The two CI-only checks stay named at the end as not run here.
+// already see. The CI-only checks stay named at the end as not run here.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -31,7 +31,7 @@ const CHECKS: Check[] = [
   { name: 'Every code file is reached from a live entry point', command: 'pnpm', args: ['run', 'guard:reach'] },
 ];
 
-const CI_ONLY = ['Validate the Renovate configuration (needs the network).', 'Check every branch has an open pull request (needs a GitHub token).'];
+const CI_ONLY = ['Validate the Renovate configuration (needs the network).', 'Check every branch has an open pull request (needs a GitHub token).', 'Check the reviews name the pull request head (needs a GitHub token).'];
 
 function main(): void {
   for (const check of CHECKS) {
