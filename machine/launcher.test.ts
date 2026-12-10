@@ -180,7 +180,7 @@ test('the first run sends the card, saves the thread, and stops when the turn co
   const { paths, sessions } = runFixture(t);
   const result = await startRun(paths, CARD, {
     session: record(sessions, () => ({ threadId: 'thread-1', completed: true })),
-    env: {},
+    env: process.env,
   });
 
   assert.equal(sessions.requests.length, 1);
@@ -200,7 +200,7 @@ test('the thread is saved the moment it is named, so a kill loses nothing', asyn
       sessions.requests.push(request);
       return { threadId: 'thread-early', completed: true };
     },
-    env: {},
+    env: process.env,
   });
 
   assert.deepEqual(savedDuringTheRun, { threadId: 'thread-early', unit: 'card-jul-900-owner' });
@@ -211,7 +211,7 @@ test('a turn that dies is continued on the same thread exactly once', async (t) 
   const { paths, sessions } = runFixture(t);
   const result = await startRun(paths, CARD, {
     session: record(sessions, request => ({ threadId: 'thread-1', completed: request.threadId !== null })),
-    env: {},
+    env: process.env,
   });
 
   assert.equal(sessions.requests.length, 2);
@@ -226,7 +226,7 @@ test('running the launcher again continues the saved thread instead of starting 
 
   const result = await startRun(paths, CARD, {
     session: record(sessions, request => ({ threadId: 'thread-1', completed: request.threadId !== null })),
-    env: {},
+    env: process.env,
   });
 
   assert.equal(sessions.requests.length, 1);
@@ -241,7 +241,7 @@ test('a resume that also dies stops there', async (t) => {
 
   const result = await startRun(paths, CARD, {
     session: record(sessions, () => ({ threadId: 'thread-1', completed: false })),
-    env: {},
+    env: process.env,
   });
 
   assert.equal(sessions.requests.length, 1);
@@ -251,7 +251,7 @@ test('a resume that also dies stops there', async (t) => {
 test('a session that never names a thread leaves nothing to resume, and says so', async (t) => {
   const { paths, sessions } = runFixture(t);
   await assert.rejects(
-    startRun(paths, CARD, { session: record(sessions, () => ({ threadId: null, completed: false })), env: {} }),
+    startRun(paths, CARD, { session: record(sessions, () => ({ threadId: null, completed: false })), env: process.env }),
     says('ended before it named a thread'),
   );
   assert.equal(existsSync(paths.runFile), false);

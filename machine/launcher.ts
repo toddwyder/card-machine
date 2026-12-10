@@ -11,7 +11,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { MACHINE_TOKEN_PERMISSIONS, buildSandboxGitHubEnv, mintInstallationToken } from './github-app-identity.ts';
-import { isUnitName, unitName } from './unit-runner.ts';
+import { unitName } from './unit-runner.ts';
 
 export const SKILL_FILE = '/home/ubuntu/home/.agents/skills/poteto-mode/SKILL.md';
 export const DEFAULT_SETTINGS = '/home/ubuntu/.local/share/mastracode/settings.json';
@@ -331,9 +331,6 @@ export interface StartRunOptions {
 /** The four decisions this file owns: first message or continue, save the thread, resume once. */
 export async function startRun(paths: LauncherPaths, card: Card, options: StartRunOptions): Promise<{ record: RunRecord; completed: boolean }> {
   const unit = unitName(basename(paths.runDir), 'owner');
-  if (!isUnitName(unit)) {
-    throw new Error(`the run folder ${paths.runDir} cannot name a unit: use lowercase letters, digits and dashes`);
-  }
   const existing = readRunRecord(paths.runFile);
   let threadId = existing?.threadId ?? null;
   const save = (id: string): void => {
@@ -409,23 +406,27 @@ async function mintToken(repo: string): Promise<string> {
 }
 
 /**
- * The environment the session runs in: the operator's own GitHub token when there is one, otherwise
- * one minted for this card. Both go through the sandbox builder, so no App key, 1Password variable
- * or personal login reaches the session and `gh` reads its config from the run folder. Only main()
- * builds it, which is why launch() never holds a credential.
+ * The environment the session runs in: a `GH_TOKEN` already in the environment is used as it stands,
+ * which is how the card-machine service will pass the token it minted; started by hand there is none,
+ * so this mints one for the card's repository alone. Both go through the sandbox builder, so no App
+ * key, 1Password variable or personal login reaches the session and `gh` reads its config from the
+ * run folder. Only main() builds it; launch() takes the environment it is given and never falls back
+ * to one of its own.
  */
 export async function sessionEnv(paths: LauncherPaths, baseEnv: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
   const card = readCard(paths.card);
   const operatorToken = baseEnv.GH_TOKEN?.trim();
   const token = operatorToken || (await mintToken(card.repo));
-  return buildSandboxGitHubEnv({ baseEnv, token, ghConfigDir: join(paths.home, '.config', 'gh') });
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  Object.assign(env, buildSandboxGitHubEnv({ baseEnv, token, ghConfigDir: join(paths.home, '.config', 'gh') }));
+  return env;
 }
 
 export interface LaunchInput {
   runDir: string;
   repoRoot: string;
   settingsSource?: string;
-  env?: NodeJS.ProcessEnv;
+  env: NodeJS.ProcessEnv;
   session?: Session;
 }
 
@@ -436,8 +437,7 @@ export async function launch(input: LaunchInput): Promise<{ record: RunRecord; c
   ensureWorktree({ repoRoot: input.repoRoot, worktree: paths.worktree, branch: `card/${card.identifier}` });
   prepareHome(paths.home);
   prepareSettings(paths.appData, input.settingsSource ?? DEFAULT_SETTINGS);
-  const base = input.env ?? process.env;
-  const env: NodeJS.ProcessEnv = { ...base, HOME: paths.home, MASTRA_APP_DATA_DIR: paths.appData, GIT_TERMINAL_PROMPT: '0' };
+  const env: NodeJS.ProcessEnv = { ...input.env, HOME: paths.home, MASTRA_APP_DATA_DIR: paths.appData, GIT_TERMINAL_PROMPT: '0' };
   return startRun(paths, card, { session: input.session ?? runSession, env });
 }
 
