@@ -6,7 +6,7 @@
 // session, and keeps its thread id.
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -84,14 +84,16 @@ export interface LauncherPaths {
 }
 
 export function launcherPaths(runDir: string): LauncherPaths {
+  // Absolute, because `git -C <repo> worktree add` reads a relative path from the repo, not from here.
+  const root = resolve(runDir);
   return {
-    runDir,
-    card: join(runDir, 'card.json'),
-    worktree: join(runDir, 'worktree'),
-    home: join(runDir, 'home'),
-    appData: join(runDir, 'mastracode'),
-    events: join(runDir, 'events.jsonl'),
-    runFile: join(runDir, 'run.json'),
+    runDir: root,
+    card: join(root, 'card.json'),
+    worktree: join(root, 'worktree'),
+    home: join(root, 'home'),
+    appData: join(root, 'mastracode'),
+    events: join(root, 'events.jsonl'),
+    runFile: join(root, 'run.json'),
   };
 }
 
@@ -447,14 +449,18 @@ function flag(argv: string[], name: string): string | null {
   return argv[index + 1] ?? null;
 }
 
-/** By hand for now: `node machine/launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>]`. */
+/** By hand for now: `node machine/launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]`. */
 export async function main(argv: string[]): Promise<number> {
   const runDir = flag(argv, '--run-dir');
   if (!runDir) {
-    process.stderr.write('usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>]\n');
+    process.stderr.write('usage: launcher.ts --run-dir <dir> [--repo <checkout>] [--settings <file>] [--dry-run]\n');
     return 2;
   }
   const paths = launcherPaths(runDir);
+  if (argv.includes('--dry-run')) {
+    process.stdout.write(`dry run: nothing started\nrun folder: ${paths.runDir}\nworktree: ${paths.worktree}\n`);
+    return 0;
+  }
   const result = await launch({
     runDir,
     repoRoot: flag(argv, '--repo') ?? process.cwd(),

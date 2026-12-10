@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CONTINUE_MESSAGE,
   SKILL_FILE,
@@ -255,4 +257,24 @@ test('a session that never names a thread leaves nothing to resume, and says so'
     says('ended before it named a thread'),
   );
   assert.equal(existsSync(paths.runFile), false);
+});
+
+test('a dry run names the folders it would use and starts nothing', (t) => {
+  const root = realpathSync(scratch(t, 'dry'));
+  const runDir = join(root, 'jul-900');
+  const repo = join(root, 'empty-repo');
+  mkdirSync(runDir);
+  mkdirSync(repo);
+  writeFileSync(join(runDir, 'card.json'), JSON.stringify(CARD));
+
+  const launcher = fileURLToPath(new URL('./launcher.ts', import.meta.url));
+  const result = spawnSync(process.execPath, [launcher, '--run-dir', 'jul-900', '--repo', repo, '--dry-run'], {
+    cwd: root,
+    env: { ...process.env, GH_TOKEN: 'dummy' },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `dry run: nothing started\nrun folder: ${runDir}\nworktree: ${join(runDir, 'worktree')}\n`);
+  assert.deepEqual(readdirSync(runDir), ['card.json']);
 });
