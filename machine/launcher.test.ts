@@ -268,8 +268,10 @@ test('a dry run names the folders it would use and starts nothing', (t) => {
   writeFileSync(join(runDir, 'card.json'), JSON.stringify(CARD));
 
   const launcher = fileURLToPath(new URL('./launcher.ts', import.meta.url));
+  // No GH_TOKEN, no HOME to find keys in: a dry run that reaches for a credential has nothing to use and fails here.
+  const { GH_TOKEN: _token, GITHUB_TOKEN: _githubToken, ...inherited } = process.env;
   const run = (...args: string[]) =>
-    spawnSync(process.execPath, [launcher, ...args], { cwd: root, env: { ...process.env, GH_TOKEN: 'dummy' }, encoding: 'utf8' });
+    spawnSync(process.execPath, [launcher, ...args], { cwd: root, env: { ...inherited, HOME: root }, encoding: 'utf8' });
 
   const result = run('--run-dir', 'jul-900', '--repo', repo, '--dry-run');
   assert.equal(result.status, 0, result.stderr);
