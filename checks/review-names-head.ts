@@ -32,10 +32,16 @@ function counted(review: ReviewRecord): boolean {
   return review.state !== 'DISMISSED' && review.state !== 'PENDING';
 }
 
-export function reviewNamesHead(headSha: string, reviews: ReviewRecord[]): Verdict {
+/** The author's login, or null when no author is known (offline mode). The author never reviews their own pull request. */
+export function reviewNamesHead(headSha: string, reviews: ReviewRecord[], author: string | null): Verdict {
   const latest = new Map<string, ReviewRecord>();
+  let ignored = 0;
   for (const review of reviews) {
     if (!counted(review)) continue;
+    if (review.login === author) {
+      ignored += 1;
+      continue;
+    }
     latest.delete(review.login); // a login's latest review replaces its earlier one
     latest.set(review.login, review);
   }
@@ -45,7 +51,11 @@ export function reviewNamesHead(headSha: string, reviews: ReviewRecord[]): Verdi
     current: review.commitId === headSha,
   }));
   if (reviewers.length === 0) {
-    return { ok: false, reason: 'no-reviews', reviewers, lines: [`no review of head ${headSha}: the pull request has no counted review`] };
+    const line =
+      ignored > 0
+        ? `no review of head ${headSha} by anyone but the author (${author}): ${ignored} ${ignored === 1 ? 'review' : 'reviews'} by the author ignored`
+        : `no review of head ${headSha}: the pull request has no counted review`;
+    return { ok: false, reason: 'no-reviews', reviewers, lines: [line] };
   }
   const lines = reviewers.map(
     (reader) => `${reader.login} read ${reader.commitId}${reader.current ? '' : ` (stale, head is ${headSha})`}`,
@@ -80,10 +90,16 @@ async function getJson(url: string, token: string): Promise<unknown> {
   return response.json();
 }
 
-export async function fetchHeadAndReviews(repo: string, pr: number, token: string): Promise<{ head: string; reviews: ReviewRecord[] }> {
+export async function fetchHeadAndReviews(
+  repo: string,
+  pr: number,
+  token: string,
+): Promise<{ head: string; author: string; reviews: ReviewRecord[] }> {
   const pull = asRecord(await getJson(`${API}/repos/${repo}/pulls/${pr}`, token), 'pull request');
   const head = asRecord(pull.head, 'pull request head').sha;
   if (typeof head !== 'string' || head === '') throw new Error('pull request has no head sha');
+  const author = asRecord(pull.user, 'pull request user').login;
+  if (typeof author !== 'string' || author === '') throw new Error('pull request has no author login');
   const reviews: ReviewRecord[] = [];
   for (let page = 1; ; page += 1) {
     const body = await getJson(`${API}/repos/${repo}/pulls/${pr}/reviews?per_page=100&page=${page}`, token);
@@ -91,7 +107,7 @@ export async function fetchHeadAndReviews(repo: string, pr: number, token: strin
     reviews.push(...body.map(parseReview));
     if (body.length < 100) break;
   }
-  return { head, reviews };
+  return { head, author, reviews };
 }
 
 type Mode = { kind: 'live'; repo: string; pr: number } | { kind: 'offline'; head: string; reviewed: string[] } | { kind: 'usage'; why: string };
@@ -133,9 +149,11 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
   let head: string;
+  let author: string | null;
   let reviews: ReviewRecord[];
   if (mode.kind === 'offline') {
     head = mode.head;
+    author = null;
     reviews = mode.reviewed.map((commitId, index) => ({ login: `reviewer-${index + 1}`, commitId, state: 'COMMENTED' }));
   } else {
     const token = process.env.GITHUB_TOKEN;
@@ -143,9 +161,9 @@ async function main(argv: string[]): Promise<number> {
       console.error(`GITHUB_TOKEN is not set\n${USAGE}`);
       return 2;
     }
-    ({ head, reviews } = await fetchHeadAndReviews(mode.repo, mode.pr, token));
+    ({ head, author, reviews } = await fetchHeadAndReviews(mode.repo, mode.pr, token));
   }
-  const verdict = reviewNamesHead(head, reviews);
+  const verdict = reviewNamesHead(head, reviews, author);
   if (verdict.ok) {
     console.log(`Every reviewer read head ${head}:\n${verdict.lines.join('\n')}`);
     return 0;
