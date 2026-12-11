@@ -25,7 +25,7 @@
     "test:e2e": "e2e run"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "0.21.1",
+    "@agentclientprotocol/sdk": "2.13.0",
     "@linear/sdk": "^104.1.0",
     "@mastra/acp": "0.4.5",
     "@sentry/node": "^11.0.0",
