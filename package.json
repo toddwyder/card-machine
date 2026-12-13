@@ -12,6 +12,7 @@
     "check:no-timer": "node scripts/check-no-timer.ts",
     "test:mutation": "stryker run stryker.config.mjs",
     "check:no-self-hosted-pr": "node checks/no-self-hosted-pr.ts",
+    "check:review-names-head": "node checks/review-names-head.ts",
     "check:no-sweeps": "node checks/no-sweeps.ts",
     "check:lockfiles": "node checks/lockfiles.ts",
     "check:units": "node checks/units.ts",
