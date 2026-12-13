@@ -1,0 +1,17 @@
+# Arena brief: disk report in the deploy
+
+Goal: find out exactly what fills the server's disk, root-only parts included, without giving agents any power beyond reading sizes, reached through card-machine's own deploy.
+
+Grounding (read all): /home/ubuntu/.t3/worktrees/card-machine/t3-fdc829aa-1b0558c043e32aa1/.audit/disk-map/trace.md (decided shape: "Shape A, hardened (final)"), the lead's draft /home/ubuntu/.t3/worktrees/card-machine/t3-fdc829aa-1b0558c043e32aa1/.audit/disk-report.draft.ts (written for setpriv; the final shape replaces setpriv with a systemd-run transient unit for du, dumpe2fs and the probes), and AGENTS.md plus scripts/server/host.ts in your checkout.
+
+Produce, in YOUR OWN worktree (isolation worktree; first run `git fetch origin && git reset --hard origin/main`):
+1. scripts/server/disk-report.ts: one self-contained module, node: imports only, no regex anywhere (scripts/check-no-regex.ts). `writeDiskReport(viewPid)` never throws, writes /srv/card-machine/disk-report.json atomically (tmp, chown root:<ubuntu gid>, 0640, rename), prints NOTHING about the report on stdout or stderr (the repo is public and the deploy's stdout and stderr reach the Actions log; one fixed stderr line on failure is fine), returns a short numeric summary.
+   - du over `/`: ONE `du -x -a -0 -B1 --time` run (hardlinks counted once), streamed, keeping entries at depth <= 1 or >= 0.5 GiB, run via `systemd-run --wait --pipe --quiet --collect` with User=nobody, Group=nogroup, AmbientCapabilities and CapabilityBoundingSet = CAP_DAC_READ_SEARCH, NoNewPrivileges, ProtectSystem=strict, ProtectHome=read-only, PrivateNetwork, RuntimeMaxSec, MemoryMax, Nice=19. Not DynamicUser (implies PrivateTmp, hides /tmp). Same sandbox for `dumpe2fs -h <device>` and for the refusal probes.
+   - root in-process: df, /proc scan (cwd/exe/root/fd/maps per pid, unit from cgroup; deleted-but-open files on the root device deduped by inode, allocated bytes), owner via stat + /etc/passwd, `docker system df -v`.
+   - probes, each harmless if it somehow worked, each recorded {attempt, exit, said, refused}: append to the report, rm the report, touch /root/.disk-report-probe, kill -s 0 <view pid> (never SIGCONT via kill: same-session SIGCONT is allowed, measured), systemctl kill --signal=SIGCONT and systemctl stop card-machine-run-view.service.
+2. Wire into scripts/server/host.ts deploy() after the release prune: dynamic import inside a try (an import failure must not reach the rollback), result in DeployResult.diskReport with a doc comment.
+3. Add scripts/server/disk-report.ts to ROOT_ENTRIES in checks/trust-root.ts.
+4. scripts/server/disk-report.test.ts (node:test, style of iron-proxy.test.ts), behaviour not implementation: du record parsing (tab in path, junk), listing threshold, cgroup -> unit, ancestor walk, deleted-open dedupe, probes target only the report, the /root probe and the run-view unit, and the systemd-run argv carries the read-only properties. Make sure the repo's test runner picks it up.
+5. Run the package tests and `pnpm run check:before-push` (or every part of it that runs offline); fix failures. Commit (message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`). Do not push or open a PR.
+
+Reply: a short rationale naming alternatives you considered and rejected, test/check output summary, and `pwd`, `git branch --show-current`, `git rev-parse HEAD`.

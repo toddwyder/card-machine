@@ -1,0 +1,9 @@
+# Put the disk collector in its own transient service
+
+Choose D'. After release pruning, move the report call outside the rollback try in `host.ts`. Launch fixed code from the new root-owned release through `systemd-run --wait`. Accept no caller inputs and keep the sudo verbs unchanged. Return only a fixed status in `DeployResult.diskReport`. Discard launcher and unit output on both streams. Keep paths and diagnostics in the private report.
+
+Use `Type=exec` with `RuntimeMaxSec`, `TimeoutStartSec`, `TimeoutStopSec`, and `MemoryMax`. A systemd `Type=oneshot` ignores `RuntimeMaxSec`. Cap collection at 30 minutes. Give the deploy's wait a separate deadline that includes startup and shutdown in case systemd stalls. Collection delays deploy completion within that budget. An import error, failed launch, timeout, or collector OOM leaves the published release in place. Uninterruptible kernel I/O can outlast the unit deadline.
+
+Use `ProtectSystem=strict` and grant write access to a dedicated root-owned report directory for staging and atomic rename. Publish the report as root:ubuntu with mode 0640. ENOSPC can leave the prior report in place, so report failure even if an old file exists. Run du and filesystem probes as nobody with only `CAP_DAC_READ_SEARCH` and a read-only mount view. Keep host PID visibility and `CAP_SYS_PTRACE` for root's fixed `/proc` metadata scan. Drop mount administration. The filesystem sandbox constrains ordinary writes. The Docker socket can still order host writes, and ptrace authority reaches other processes. Use fixed Docker accounting and metadata operations in trusted code. Treat Docker sizes as attribution within the filesystem totals and report any unexplained bytes as a residual.
+
+Reject A because its root scan, Docker call, and report write share the deploy's privileges and resource limits. A hung scan can withhold deploy JSON, and a collector OOM can kill the deploy before its catch runs.
