@@ -20,6 +20,7 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { grantsOf, isBlanketGrant } from './break-glass.ts';
 import { HOST_TOOL as HOST_TOOL_CONSTANT, LOCKDOWN_FILE, PROXY_UNIT, RUNUSER, VIEW_UNIT } from './host.ts';
 
 const HOST_TOOL = HOST_TOOL_CONSTANT;
@@ -41,7 +42,7 @@ const asRoot = (attempt: string, command: string, args: string[]): string => {
   }
 };
 
-const ubuntuSudoList = (): string => asRoot('reading what ubuntu may run', RUNUSER, ['-u', 'ubuntu', '--', 'sudo', '-n', '-l']);
+const ubuntuSudoList = (): string => asRoot('reading what ubuntu may run', RUNUSER, ['-u', 'ubuntu', '--', 'sudo', '-n', '-ll']);
 
 const main = (argv: string[]): void => {
   if (process.getuid?.() !== 0) refuse('run this as root: sudo pnpm run server:lockdown --apply');
@@ -59,14 +60,15 @@ const main = (argv: string[]): void => {
       say(`${HOST_TOOL} status ${unit}: ${status.split('\n')[0]}`);
     }
 
-    const before = ubuntuSudoList();
-    if (!before.includes('ALL')) refuse('ubuntu does not hold the blanket grant any more; nothing to remove, and this is not the box this expected');
+    if (!grantsOf(ubuntuSudoList()).some(isBlanketGrant)) refuse('ubuntu does not hold the blanket grant any more; nothing to remove, and this is not the box this expected');
 
     asRoot(`removing ${LOCKDOWN_FILE}`, 'rm', ['-f', LOCKDOWN_FILE]);
     say(`${LOCKDOWN_FILE}: removed`);
 
+    // Only root for any command without a password is the blanket grant. Break-glass's (ALL : ALL) ALL
+    // asks Todd's password every time, so it stays; scripts/server/break-glass.ts says why.
     const after = ubuntuSudoList();
-    if (after.includes('(ALL)') || after.includes('NOPASSWD: ALL')) {
+    if (grantsOf(after).some(isBlanketGrant)) {
       refuse(`ubuntu still holds the blanket grant after removing ${LOCKDOWN_FILE}; stop and look at /etc/sudoers`);
     }
     say('ubuntu no longer holds root. What is left:');

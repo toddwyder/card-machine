@@ -51,6 +51,7 @@ export const ROOT_ENTRIES: { path: string; why: string }[] = [
   { path: 'scripts/server/secret-zero.ts', why: 'opens sealed envelopes into root-only paths during the deploy' },
   { path: 'scripts/server/executors.ts', why: 'creates accounts and installs units as root during the deploy' },
   { path: 'scripts/server/iron-proxy.ts', why: 'installs the egress proxy, its binary and its CA as root during the deploy' },
+  { path: 'scripts/server/break-glass.ts', why: "installs the break-glass sudoers file and sets ubuntu's password as root during the deploy" },
   { path: 'scripts/server/disk-report.ts', why: 'the deploy runs it as root in a confined unit: measures the whole disk and writes the report' },
 ];
 

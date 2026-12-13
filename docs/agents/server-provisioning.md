@@ -53,7 +53,9 @@ arguments:
     card-machine-host status card-machine-mastra.service
     card-machine-host status card-machine-run-view.service
 
-Nothing else. In particular `ubuntu` cannot install a unit file, cannot `systemctl stop` anything, and
+Nothing else without a password. The one other grant is break-glass, `(ALL:ALL) ALL` behind Todd's
+password asked every time, which no agent can use; [break-glass.md](break-glass.md) says why it is
+there. In particular `ubuntu` cannot install a unit file, cannot `systemctl stop` anything, and
 cannot pick a unit name: both names are literals in the rule, and the tool refuses anything outside
 its own list before it reaches systemctl. That is what a deploy is allowed to be.
 

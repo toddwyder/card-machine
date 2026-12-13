@@ -30,6 +30,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { BreakGlassReport } from './break-glass.ts';
 // The installed host tool is this one file: install-tool.ts copies it to /usr/local/lib/card-machine
 // and the loader asks it --handshake before trusting a release payload. A static import of a sibling
 // module would make every one of those copies fail to load, so the two that need the release's own
@@ -62,6 +63,9 @@ export const VIEW_UNIT = 'card-machine-run-view.service';
 // The units this file may act on. A restart of one of these is a deploy; anything else is not this
 // file's business, and `restart sshd` or `restart some-new-thing` never reaches systemctl.
 export const LIVE_UNITS = [PROXY_UNIT, VIEW_UNIT];
+// Every command ubuntu's one card-machine sudoers rule names: provision-host.ts writes the rule from it,
+// and break-glass.ts holds ubuntu's effective grant to it.
+export const HOST_SUDO_COMMANDS = ['deploy', 'verify', ...LIVE_UNITS.map(unit => `restart ${unit}`), ...LIVE_UNITS.map(unit => `status ${unit}`)].map(verb => `${HOST_TOOL} ${verb}`);
 
 
 export const USAGE = `usage: card-machine-host deploy
@@ -329,6 +333,8 @@ export interface DeployResult {
    * the expected state until the token this proxy reads with has been sealed.
    */
   ironProxy: { ready: boolean; missing: string[] };
+  /** Whether a person can reach root with Todd's password, and anything else ubuntu can run as root. */
+  breakGlass: BreakGlassReport;
   // What the deploy set up on the box this time; empty when it already had everything.
   prerequisites: string[];
   /**
@@ -714,6 +720,7 @@ export const deploy = async (): Promise<DeployResult> => {
       sealedSecrets: await handOverSealedSecrets(),
       executors: { ready: [], waiting: [] },
       ironProxy: { ready: false, missing: [] },
+      breakGlass: { sudoers: { status: 'failed', reason: 'not reached' }, password: { status: 'waiting', reason: 'not reached' }, findings: [] },
       prerequisites,
       diskReport: diskReportOf(null, startedAt, false),
     };
@@ -727,6 +734,9 @@ export const deploy = async (): Promise<DeployResult> => {
     // left stopped, and the report says which of the four things it is waiting for. It writes nothing to
     // stdout, because what it returns is what the deploy prints.
     result.ironProxy = (await import('./iron-proxy.ts')).provisionIronProxy();
+    // The deploy is the only path to root, so it is what installs the person's way in. Best effort and
+    // silent on stdout like the two above; what it did and what it found are in the report.
+    result.breakGlass = (await import('./break-glass.ts')).provisionBreakGlass();
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
