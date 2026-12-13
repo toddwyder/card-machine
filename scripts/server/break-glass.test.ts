@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { HASH_FILE, SUDOERS_FILE, SUDOERS_TEXT, grantsOf, hostBox, isBlanketGrant, provisionBreakGlass, type Box, type HashFile } from './break-glass.ts';
-import { HOST_SUDO_COMMANDS } from './host.ts';
+import { HOST_SUDO_COMMANDS, RUNUSER } from './host.ts';
 
 const SHA512 = '$6$abcdefgh$RITeQX/LFz6PKZNYqNfQzzPFuGVqnVUeniAZMfVg0WifQMvuLTBoFhJ36IXuV7xu4LipSRCWQfg/LCkgmK831/';
 const YESCRYPT = '$y$j9T$abcdefghijklmnopqrstu.$CNH4jUPZu7XqkUwa4a.SBSXW5VPEbfz5KlFruC0o5m.';
@@ -18,6 +18,7 @@ const ALLOWS = 'port 22\npasswordauthentication yes\nkbdinteractiveauthenticatio
 const entry = (source: string, runAs: string[], options: string, commands: string[]): string =>
   [`Sudoers entry: ${source}`, `    RunAsUsers: ${runAs[0]}`, ...(runAs[1] ? [`    RunAsGroups: ${runAs[1]}`] : []), ...(options ? [`    Options: ${options}`] : []), '    Commands:', ...commands.map(command => `\t${command}`), ''].join('\n');
 const HOST_ENTRY = entry('/etc/sudoers.d/card-machine-host', ['root'], '!authenticate', HOST_SUDO_COMMANDS);
+const HOST = { sudoCommands: HOST_SUDO_COMMANDS, runuser: RUNUSER };
 const BREAK_GLASS_ENTRY = entry(SUDOERS_FILE, ['ALL', 'ALL'], '', ['ALL']);
 const listing = (...entries: string[]): string =>
   ['Matching Defaults entries for ubuntu on box:', '    env_reset, timestamp_timeout=0', '', 'User ubuntu may run the following commands on box:', '', ...entries].join('\n');
@@ -86,7 +87,7 @@ const machine = ({
 describe('the break-glass sudoers file', () => {
   it('is installed when missing, checked alone and then with the whole policy', () => {
     const box = machine();
-    const report = provisionBreakGlass(box.box);
+    const report = provisionBreakGlass(HOST, box.box);
     assert.deepEqual(report.sudoers, { status: 'installed', reason: '' });
     assert.equal(box.files.get(SUDOERS_FILE), SUDOERS_TEXT);
     assert.deepEqual([...box.files.keys()], [SUDOERS_FILE]);
@@ -98,7 +99,7 @@ describe('the break-glass sudoers file', () => {
   it('leaves a file that is already there alone', () => {
     const files = new Map([[SUDOERS_FILE, 'ubuntu ALL=(ALL:ALL) ALL\n']]);
     const box = machine({ files });
-    const report = provisionBreakGlass(box.box);
+    const report = provisionBreakGlass(HOST, box.box);
     assert.deepEqual(report.sudoers, { status: 'present', reason: '' });
     assert.equal(files.get(SUDOERS_FILE), 'ubuntu ALL=(ALL:ALL) ALL\n');
     assert.equal(box.seen.ran.filter(command => command.startsWith('visudo')).length, 0);
@@ -107,7 +108,7 @@ describe('the break-glass sudoers file', () => {
   it('removes only its new file when the whole policy fails with it', () => {
     const files = new Map([['/etc/sudoers.d/card-machine-host', 'ubuntu ALL=(root) NOPASSWD: ...\n']]);
     const box = machine({ files, policyValid: current => !current.has(SUDOERS_FILE) });
-    const report = provisionBreakGlass(box.box);
+    const report = provisionBreakGlass(HOST, box.box);
     assert.equal(report.sudoers.status, 'failed');
     assert.ok(report.sudoers.reason.includes('so that file was removed'));
     assert.deepEqual([...files.keys()], ['/etc/sudoers.d/card-machine-host']);
@@ -115,7 +116,7 @@ describe('the break-glass sudoers file', () => {
 
   it('adds nothing to a policy that was already invalid', () => {
     const box = machine({ policyValid: () => false });
-    assert.equal(provisionBreakGlass(box.box).sudoers.status, 'failed');
+    assert.equal(provisionBreakGlass(HOST, box.box).sudoers.status, 'failed');
     assert.equal(box.files.size, 0);
   });
 
@@ -127,7 +128,7 @@ describe('the break-glass sudoers file', () => {
 describe("ubuntu's password", () => {
   it('is set from the hash while the account is locked, on stdin, and never reported', () => {
     const box = machine();
-    const report = provisionBreakGlass(box.box);
+    const report = provisionBreakGlass(HOST, box.box);
     assert.deepEqual(report.password, { status: 'set', reason: '' });
     assert.deepEqual(box.seen.stdin, [`ubuntu:${SHA512}\n`]);
     assert.ok(box.seen.ran.includes('chpasswd -e'));
@@ -137,13 +138,13 @@ describe("ubuntu's password", () => {
 
   it('is set while the account has no password at all, and from a yescrypt hash', () => {
     const box = machine({ password: 'NP', hashFile: { kind: 'file', uid: 1000, mode: 0o600, text: YESCRYPT } });
-    assert.equal(provisionBreakGlass(box.box).password.status, 'set');
+    assert.equal(provisionBreakGlass(HOST, box.box).password.status, 'set');
     assert.deepEqual(box.seen.stdin, [`ubuntu:${YESCRYPT}\n`]);
   });
 
   it('is left alone once set, and the hash file is not read again', () => {
     const box = machine({ password: 'P' });
-    assert.deepEqual(provisionBreakGlass(box.box).password, { status: 'present', reason: '' });
+    assert.deepEqual(provisionBreakGlass(HOST, box.box).password, { status: 'present', reason: '' });
     assert.equal(box.seen.hashReads, 0);
     assert.deepEqual(box.seen.stdin, []);
   });
@@ -177,7 +178,7 @@ describe("ubuntu's password", () => {
   for (const { guard, options, says } of waits) {
     it(`waits on ${guard}`, () => {
       const box = machine(options);
-      const report = provisionBreakGlass(box.box);
+      const report = provisionBreakGlass(HOST, box.box);
       assert.equal(report.password.status, 'waiting');
       assert.ok(report.password.reason.includes(says), report.password.reason);
       assert.deepEqual(box.seen.stdin, []);
@@ -188,18 +189,18 @@ describe("ubuntu's password", () => {
 
 describe("ubuntu's effective grant", () => {
   it('holds only the card-machine-host verbs and break-glass after an install', () => {
-    assert.deepEqual(provisionBreakGlass(machine().box).findings, []);
+    assert.deepEqual(provisionBreakGlass(HOST, machine().box).findings, []);
   });
 
   it('reports a NOPASSWD grant nobody expected', () => {
     const otherGrants = entry('/etc/sudoers.d/90-cloud-init-users', ['ALL'], '!authenticate', ['ALL']);
-    const report = provisionBreakGlass(machine({ otherGrants }).box);
+    const report = provisionBreakGlass(HOST, machine({ otherGrants }).box);
     assert.deepEqual(report.findings, ['/etc/sudoers.d/90-cloud-init-users: (ALL) !authenticate ALL']);
   });
 
   it('reports a host verb that is not on the allowlist, and sudo -n working', () => {
     const otherGrants = entry('/etc/sudoers.d/card-machine-host', ['root'], '!authenticate', ['/usr/local/sbin/card-machine-host restart sshd.service']);
-    const report = provisionBreakGlass(machine({ otherGrants, sudoWithoutPassword: true }).box);
+    const report = provisionBreakGlass(HOST, machine({ otherGrants, sudoWithoutPassword: true }).box);
     assert.deepEqual(report.findings, ['ubuntu runs sudo -n true without a password', '/etc/sudoers.d/card-machine-host: (root) !authenticate /usr/local/sbin/card-machine-host restart sshd.service']);
   });
 

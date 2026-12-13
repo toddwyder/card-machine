@@ -19,7 +19,6 @@
 
 import { spawnSync } from 'node:child_process';
 import { chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { HOST_SUDO_COMMANDS, RUNUSER } from './host.ts';
 
 const OPERATOR = 'ubuntu';
 const OPERATOR_UID = 1000;
@@ -245,21 +244,29 @@ export const grantsOf = (listing: string): Grant[] => {
 const passwordless = (grant: Grant): boolean => grant.options.includes('!authenticate');
 /** Root for any command without a password: what cloud-init's NOPASSWD: ALL gave ubuntu. */
 export const isBlanketGrant = (grant: Grant): boolean => passwordless(grant) && grant.command === 'ALL';
-const isHostVerb = (grant: Grant): boolean =>
-  grant.runAs === 'root' && grant.options.length === 1 && passwordless(grant) && HOST_SUDO_COMMANDS.includes(grant.command);
+const isHostVerb = (grant: Grant, host: HostTool): boolean =>
+  grant.runAs === 'root' && grant.options.length === 1 && passwordless(grant) && host.sudoCommands.includes(grant.command);
 const isBreakGlass = (grant: Grant): boolean => grant.runAs === 'ALL : ALL' && !passwordless(grant) && grant.command === 'ALL';
 const describeGrant = (grant: Grant): string => [`${grant.source}:`, `(${grant.runAs})`, grant.options.join(', '), grant.command].filter(Boolean).join(' ');
 
-const grantFindings = (box: Box): string[] => {
+const grantFindings = (box: Box, host: HostTool): string[] => {
   const findings: string[] = [];
-  if (box.run(RUNUSER, ['-u', OPERATOR, '--', SUDO, '-n', 'true']).ok) findings.push(`${OPERATOR} runs sudo -n true without a password`);
+  if (box.run(host.runuser, ['-u', OPERATOR, '--', SUDO, '-n', 'true']).ok) findings.push(`${OPERATOR} runs sudo -n true without a password`);
   const listing = box.run(SUDO, ['-ll', '-U', OPERATOR]);
   if (!listing.ok) return [...findings, `sudo -ll -U ${OPERATOR} did not answer`];
-  const unexpected = grantsOf(listing.stdout).filter(grant => !isHostVerb(grant) && !isBreakGlass(grant));
+  const unexpected = grantsOf(listing.stdout).filter(grant => !isHostVerb(grant, host) && !isBreakGlass(grant));
   return [...findings, ...unexpected.map(describeGrant)];
 };
 
-export const provisionBreakGlass = (box: Box = hostBox): BreakGlassReport => {
+// From host.ts, which loads this file with import() while its own top level still awaits main(). A
+// static import of host.ts here would wait on that await for ever, and node exits 13 mid-deploy.
+export interface HostTool {
+  /** Every command ubuntu's card-machine-host sudoers rule names. */
+  sudoCommands: string[];
+  runuser: string;
+}
+
+export const provisionBreakGlass = (host: HostTool, box: Box = hostBox): BreakGlassReport => {
   const report: BreakGlassReport = { sudoers: { status: 'failed', reason: '' }, password: { status: 'failed', reason: '' }, findings: [] };
   try {
     report.sudoers = installSudoers(box);
@@ -272,7 +279,7 @@ export const provisionBreakGlass = (box: Box = hostBox): BreakGlassReport => {
     report.password = { status: 'failed', reason: failure(error) };
   }
   try {
-    report.findings = grantFindings(box);
+    report.findings = grantFindings(box, host);
   } catch (error) {
     report.findings = [`could not read ${OPERATOR}'s grant: ${failure(error)}`];
   }

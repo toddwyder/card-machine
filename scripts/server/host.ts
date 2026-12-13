@@ -736,7 +736,7 @@ export const deploy = async (): Promise<DeployResult> => {
     result.ironProxy = (await import('./iron-proxy.ts')).provisionIronProxy();
     // The deploy is the only path to root, so it is what installs the person's way in. Best effort and
     // silent on stdout like the two above; what it did and what it found are in the report.
-    result.breakGlass = (await import('./break-glass.ts')).provisionBreakGlass();
+    result.breakGlass = (await import('./break-glass.ts')).provisionBreakGlass({ sudoCommands: HOST_SUDO_COMMANDS, runuser: RUNUSER });
     // The new unit is answering, so the operator's copy is no longer a fallback and its file goes:
     // nothing may be left that anything running as ubuntu could start.
     if (retiredOperator) run('rm', ['-f', OPERATOR_RUN_VIEW_UNIT]);
