@@ -11,7 +11,11 @@ import {
   REPORT_DIRECTORY,
   REPORT_PATH,
   ROOT_VIEW,
+  RUNTIME_SECONDS,
   diskReportCommand,
+  gapBytesOf,
+  isUncountedDeleted,
+  ownerOf,
   isListed,
   listedAncestors,
   openDeletedOf,
@@ -22,7 +26,11 @@ import {
   type Attempt,
   type OpenDeletedFile,
 } from './disk-report.ts';
-import { diskReportOf } from './host.ts';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { diskReportOf, readDiskReport } from './host.ts';
 
 describe('a du record', () => {
   it('gives bytes, time and path', () => {
@@ -219,6 +227,15 @@ describe('what the deploy prints', () => {
     assert.equal(diskReportOf(report('ok', '2026-12-13T10:05:00Z'), start, false).status, 'failed');
   });
 
+  it('prints a measuredAt that is not a time as empty, so no path reaches the deploy log', () => {
+    for (const leak of ['/home/ubuntu/secret', '/srv/x 2026-12-13T10:05:00Z', `2026-12-13T10:05:00Z${' '.repeat(40)}`]) {
+      const summary = diskReportOf(report('ok', leak), start, true);
+      assert.equal(summary.measuredAt, '');
+      assert.equal(summary.status, 'failed');
+      assert.ok(!JSON.stringify(summary).includes('/home') && !JSON.stringify(summary).includes('/srv'));
+    }
+  });
+
   it("is 'failed' when there is no report to read", () => {
     assert.equal(diskReportOf(null, start, true).status, 'failed');
   });
@@ -228,5 +245,53 @@ describe('what the deploy prints', () => {
     for (const junk of [42, 'text', [], { attempts: 'x', filesystem: 7 }]) {
       assert.doesNotThrow(() => diskReportOf(junk, start, true));
     }
+  });
+});
+
+describe('reading the report file', () => {
+  it('reads a regular file, and gives null at once for a FIFO or a directory', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'disk-report-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'report.json'), '{"status":"ok"}');
+    assert.deepEqual(readDiskReport(join(dir, 'report.json')), { status: 'ok' });
+    execFileSync('mkfifo', [join(dir, 'fifo')]);
+    assert.equal(readDiskReport(join(dir, 'fifo')), null);
+    assert.equal(readDiskReport(dir), null);
+    assert.equal(readDiskReport(join(dir, 'missing')), null);
+  });
+});
+
+describe('the deadlines', () => {
+  it("the deploy waits longer than the start script, which waits longer than the unit's RuntimeMaxSec", () => {
+    const source = readFileSync(join(import.meta.dirname, 'host.ts'), 'utf8');
+    const line = source.split('\n').find(entry => entry.startsWith('const DISK_REPORT_DEADLINE_MS = ')) ?? '';
+    const deploy = Number(line.slice(line.indexOf('=') + 1).replace(';', '').replaceAll('_', '').trim());
+    assert.equal(RUNTIME_SECONDS, 900);
+    assert.ok(deploy > (RUNTIME_SECONDS + 60) * 1000, String(deploy));
+  });
+});
+
+describe('a deleted file held open', () => {
+  it('counts only when no name links to it, since du counted a linked one already', () => {
+    assert.equal(isUncountedDeleted({ nlink: 0 }), true);
+    assert.equal(isUncountedDeleted({ nlink: 1 }), false);
+  });
+});
+
+describe('the gap', () => {
+  it('is taken from the df after du', () => {
+    const after = { device: '/dev/vda1', sizeBytes: 1000, usedBytes: 500, availableBytes: 500 };
+    assert.equal(gapBytesOf(after, 400, 30), 70);
+  });
+});
+
+describe('the owner of an item', () => {
+  it('is read through the unmounted view, not the mounted path', t => {
+    const view = mkdtempSync(join(tmpdir(), 'disk-view-'));
+    t.after(() => rmSync(view, { recursive: true, force: true }));
+    mkdirSync(join(view, 'only-in-view'));
+    const uid = statSync(join(view, 'only-in-view')).uid;
+    assert.equal(ownerOf('/only-in-view', new Map([[uid, 'someone']]), view), 'someone');
+    assert.equal(ownerOf('/missing', new Map(), view), 'unknown');
   });
 });

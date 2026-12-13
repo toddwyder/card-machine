@@ -28,7 +28,7 @@
 // are named in this file, and a name outside that list is refused before anything runs.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 // The installed host tool is this one file: install-tool.ts copies it to /usr/local/lib/card-machine
 // and the loader asks it --handshake before trusting a release payload. A static import of a sibling
@@ -344,8 +344,9 @@ export interface DeployResult {
 export const DISK_REPORT_DIRECTORY = join(RELEASES, 'disk-report');
 export const DISK_REPORT_FILE = join(DISK_REPORT_DIRECTORY, 'report.json');
 const DISK_REPORT_SCRIPT = join('scripts', 'server', 'disk-report.ts');
-// Longer than the unit's own RuntimeMaxSec and the start script's deadline, so systemd ends it first.
-const DISK_REPORT_DEADLINE_MS = 1_900_000;
+// Longer than the start script's own deadline of (RUNTIME_SECONDS + 60) s, which is itself longer than
+// the unit's RuntimeMaxSec, so systemd ends the unit first and the start script second.
+const DISK_REPORT_DEADLINE_MS = 1_000_000;
 
 export interface DiskReportSummary {
   status: 'ok' | 'unconfined' | 'failed' | 'stale';
@@ -366,7 +367,9 @@ export const diskReportOf = (report: unknown, deployStartedAt: Date, ran: boolea
   const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
   const fields = record(report);
   const attempts = Array.isArray(fields.attempts) ? (fields.attempts as unknown[]) : [];
-  const measuredAt = typeof fields.measuredAt === 'string' ? fields.measuredAt : '';
+  // Only a time reaches the deploy's output, which is public: anything else in this field becomes ''.
+  const claimed = typeof fields.measuredAt === 'string' ? fields.measuredAt : '';
+  const measuredAt = claimed.length <= 40 && !Number.isNaN(Date.parse(claimed)) ? claimed : '';
   const measured = Date.parse(measuredAt);
   const reported = typeof fields.status === 'string' && DISK_STATUSES.has(fields.status) ? (fields.status as DiskReportSummary['status']) : 'failed';
   const status: DiskReportSummary['status'] = !ran || Number.isNaN(measured) ? 'failed' : measured < deployStartedAt.getTime() ? 'stale' : reported;
@@ -396,13 +399,20 @@ const measureDisk = (release: string, startedAt: Date): DiskReportSummary => {
   } catch {
     // The status below says 'failed'; the reason is in the journal, where a path may be.
   }
-  let report: unknown = null;
+  return diskReportOf(readDiskReport(DISK_REPORT_FILE), startedAt, ran);
+};
+
+/**
+ * The parsed report, or null. Only a regular file is read: a FIFO or a device in its place would block
+ * the deploy or feed it without end. No report, or not one that parses, makes the summary 'failed'.
+ */
+export const readDiskReport = (path: string): unknown => {
   try {
-    report = JSON.parse(readFileSync(DISK_REPORT_FILE, 'utf8'));
+    if (!lstatSync(path).isFile()) return null;
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    // No report, or not one that parses: the summary is 'failed' or 'stale' with zeros.
+    return null;
   }
-  return diskReportOf(report, startedAt, ran);
 };
 
 // Sealed envelopes are opened here because this is already root, already gated by origin/main, and

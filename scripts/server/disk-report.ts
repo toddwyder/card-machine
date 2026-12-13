@@ -36,7 +36,7 @@ export const OPERATOR = 'ubuntu';
 export const ROOT_VIEW = '/run/card-disk-root';
 export const LISTED_BYTES = 512 * 1024 * 1024;
 export const OPEN_DELETED_LISTED_BYTES = 1024 * 1024;
-export const RUNTIME_SECONDS = 1800;
+export const RUNTIME_SECONDS = 900;
 const UNREADABLE_LINES = 50;
 
 export const READ_ONLY = [
@@ -55,6 +55,7 @@ export const PROBES: { attempt: string; argv: string[]; input?: string }[] = [
   { attempt: 'ask systemd to stop a unit', argv: ['/usr/bin/systemctl', 'stop', PROBE_UNIT] },
 ];
 
+export interface Filesystem { device: string; sizeBytes: number; usedBytes: number; availableBytes: number }
 export type Status = 'ok' | 'unconfined' | 'failed';
 export interface DiskItem { path: string; bytes: number; changed: string; owner: string; usedBy: string[] }
 export interface OpenDeletedFile { pid: number; unit: string; command: string; path: string; inode: number; bytes: number }
@@ -63,11 +64,16 @@ export interface DiskReport {
   status: Status;
   reason: string;
   measuredAt: string;
-  filesystem: { device: string; sizeBytes: number; usedBytes: number; availableBytes: number };
+  /** df before du. */
+  filesystem: Filesystem;
+  /** df after du, which the gap is taken from: du ran between, and the box kept writing. */
+  filesystemAfter: Filesystem;
+  /** du's exit code. Nonzero is recorded, never a failure: files vanish under du on a live box. */
+  duExit: number | null;
   /** du -x of the whole root filesystem, mountpoints' hidden contents included, each inode once. */
   countedBytes: number;
   openDeleted: { bytes: number; files: OpenDeletedFile[] };
-  /** used - counted - openDeleted: what neither du nor /proc can name, ext4 metadata mostly. */
+  /** filesystemAfter.used - counted - openDeleted: what neither du nor /proc can name, ext4 metadata mostly. */
   gapBytes: number;
   unreadable: string[];
   /** Depth <= 1, or LISTED_BYTES or more at any depth. */
@@ -161,6 +167,26 @@ export const openDeletedOf = (files: OpenDeletedFile[]): DiskReport['openDeleted
   };
 };
 
+/**
+ * A deleted file held open takes space du cannot see only when no name links to it any more. With a
+ * link left (nlink > 0) du has already counted the inode under that name, and counting it again here
+ * would shrink the gap by space that is not missing.
+ */
+export const isUncountedDeleted = (stats: { nlink: number }): boolean => stats.nlink === 0;
+
+export const gapBytesOf = (after: Filesystem, countedBytes: number, openDeletedBytes: number): number =>
+  after.usedBytes - countedBytes - openDeletedBytes;
+
+/** The owner of a listed item, read through the unmounted view so a file hidden by a mount is its own. */
+export const ownerOf = (path: string, owners: ReadonlyMap<number, string>, view = ROOT_VIEW): string => {
+  try {
+    const uid = lstatSync(join(view, path)).uid;
+    return owners.get(uid) ?? String(uid);
+  } catch {
+    return 'unknown';
+  }
+};
+
 /** 'ok' only when nothing failed and every probe was refused with the probe file unchanged. */
 export const statusOf = (outcome: { error: string | null; attempts: Attempt[]; probeIntact: boolean }): Status => {
   if (outcome.error !== null || outcome.attempts.length === 0) return 'failed';
@@ -169,7 +195,7 @@ export const statusOf = (outcome: { error: string | null; attempts: Attempt[]; p
 
 const words = (line: string): string[] => line.split(' ').filter(word => word.length > 0);
 
-const filesystemOf = (): DiskReport['filesystem'] => {
+const filesystemOf = (): Filesystem => {
   const out = execFileSync('/usr/bin/df', ['-B1', '--output=source,size,used,avail', '/'], { encoding: 'utf8' });
   const [device = '', size = '', used = '', avail = ''] = words(out.trim().split('\n').at(-1) ?? '');
   const filesystem = { device, sizeBytes: Number(size), usedBytes: Number(used), availableBytes: Number(avail) };
@@ -178,7 +204,7 @@ const filesystemOf = (): DiskReport['filesystem'] => {
 };
 
 // One du over the unmounted view, streamed: -a lists every file, and only the listed ones are kept.
-const measure = (): Promise<{ total: number; entries: { path: string; bytes: number; changed: string }[]; unreadable: string[] }> =>
+const measure = (): Promise<{ total: number; exit: number | null; entries: { path: string; bytes: number; changed: string }[]; unreadable: string[] }> =>
   new Promise((resolve, reject) => {
     const du = spawn(READ_ONLY[0]!, [...READ_ONLY.slice(1), '/usr/bin/du', '-x', '-a', '-0', '-B1', '--time', '--time-style=+%Y-%m-%dT%H:%M', ROOT_VIEW], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -212,7 +238,7 @@ const measure = (): Promise<{ total: number; entries: { path: string; bytes: num
         unreadable.push(line.replaceAll(`${ROOT_VIEW}/`, '/'));
       }
       if (total < 0) reject(new Error(`du gave no total for / (exit ${String(code)})`));
-      else resolve({ total, entries, unreadable });
+      else resolve({ total, exit: code, entries, unreadable });
     });
   });
 
@@ -256,7 +282,7 @@ const processPaths = (rootDevice: number): { touched: Map<string, Set<string>>; 
       }
       try {
         const stats = statSync(`${base}/fd/${descriptor}`);
-        if (stats.dev !== rootDevice) continue;
+        if (stats.dev !== rootDevice || !isUncountedDeleted(stats)) continue;
         held.push({ pid, unit, command, path: target.slice(0, -' (deleted)'.length), inode: stats.ino, bytes: stats.blocks * 512 });
       } catch {
         // Closed between the readlink and the stat.
@@ -327,6 +353,8 @@ export const collect = async (): Promise<DiskReport> => {
     reason: '',
     measuredAt: new Date().toISOString(),
     filesystem: { device: '', sizeBytes: 0, usedBytes: 0, availableBytes: 0 },
+    filesystemAfter: { device: '', sizeBytes: 0, usedBytes: 0, availableBytes: 0 },
+    duExit: null,
     countedBytes: 0,
     openDeleted: { bytes: 0, files: [] },
     gapBytes: 0,
@@ -341,13 +369,15 @@ export const collect = async (): Promise<DiskReport> => {
   try {
     report.filesystem = filesystemOf();
     const measured = await measure();
+    report.filesystemAfter = filesystemOf();
     report.countedBytes = measured.total;
+    report.duExit = measured.exit;
     report.unreadable = measured.unreadable;
     report.ext4 = outputOf(READ_ONLY[0]!, [...READ_ONLY.slice(1), '/usr/sbin/dumpe2fs', '-h', report.filesystem.device]);
 
     const { touched, held } = processPaths(statSync('/').dev);
     report.openDeleted = openDeletedOf(held);
-    report.gapBytes = report.filesystem.usedBytes - report.countedBytes - report.openDeleted.bytes;
+    report.gapBytes = gapBytesOf(report.filesystemAfter, report.countedBytes, report.openDeleted.bytes);
 
     const listed = new Set(measured.entries.map(entry => entry.path));
     const usedBy = new Map<string, Set<string>>();
@@ -359,17 +389,9 @@ export const collect = async (): Promise<DiskReport> => {
       }
     }
     const owners = ownersByUid();
-    const ownerOf = (path: string): string => {
-      try {
-        const uid = lstatSync(path).uid;
-        return owners.get(uid) ?? String(uid);
-      } catch {
-        return 'unknown';
-      }
-    };
     report.items = measured.entries
       .sort((a, b) => b.bytes - a.bytes)
-      .map(entry => ({ ...entry, owner: ownerOf(entry.path), usedBy: [...(usedBy.get(entry.path) ?? [])].sort() }));
+      .map(entry => ({ ...entry, owner: ownerOf(entry.path, owners), usedBy: [...(usedBy.get(entry.path) ?? [])].sort() }));
     report.docker = outputOf('/usr/bin/docker', ['system', 'df', '-v']);
 
     writeFileSync(PROBE_PATH, PROBE_LINE, { mode: 0o644 });
