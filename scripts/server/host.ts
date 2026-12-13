@@ -62,6 +62,9 @@ export const VIEW_UNIT = 'card-machine-run-view.service';
 // The units this file may act on. A restart of one of these is a deploy; anything else is not this
 // file's business, and `restart sshd` or `restart some-new-thing` never reaches systemctl.
 export const LIVE_UNITS = [PROXY_UNIT, VIEW_UNIT];
+// Every command ubuntu's one card-machine sudoers rule names: provision-host.ts writes the rule from it,
+// and break-glass.ts holds ubuntu's effective grant to it.
+export const HOST_SUDO_COMMANDS = ['deploy', 'verify', ...LIVE_UNITS.map(unit => `restart ${unit}`), ...LIVE_UNITS.map(unit => `status ${unit}`)].map(verb => `${HOST_TOOL} ${verb}`);
 
 
 export const USAGE = `usage: card-machine-host deploy

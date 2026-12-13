@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOST_TOOL, PROXY_UNIT as HOST_PROXY_UNIT, SELF_PATH, VIEW_UNIT as HOST_VIEW_UNIT } from './host.ts';
+import { HOST_SUDO_COMMANDS, HOST_TOOL, SELF_PATH } from './host.ts';
 
 const REPOSITORY = resolve(import.meta.dirname, '..', '..');
 const KEYS = process.env.KEYS ?? '/home/ubuntu/.config/julia-agents/keys.json';
@@ -321,8 +321,8 @@ export const installHostSudoers = (temporary: string): void => {
   writeFileSync(
     file,
     `# The deploy job may publish a release and restart the two live units, through one tool.
-# Written by scripts/server/provision-host.ts. Nothing else on this box grants root to a person.
-ubuntu ALL=(root) NOPASSWD: ${HOST_TOOL} deploy, ${HOST_TOOL} verify, ${HOST_TOOL} restart ${HOST_PROXY_UNIT}, ${HOST_TOOL} restart ${HOST_VIEW_UNIT}, ${HOST_TOOL} status ${HOST_PROXY_UNIT}, ${HOST_TOOL} status ${HOST_VIEW_UNIT}
+# Written by scripts/server/provision-host.ts. A person's way to root is break-glass, in its own file.
+ubuntu ALL=(root) NOPASSWD: ${HOST_SUDO_COMMANDS.join(', ')}
 `,
     { mode: 0o600 },
   );
