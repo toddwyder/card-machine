@@ -28,7 +28,7 @@
 // are named in this file, and a name outside that list is refused before anything runs.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 // The installed host tool is this one file: install-tool.ts copies it to /usr/local/lib/card-machine
 // and the loader asks it --handshake before trusting a release payload. A static import of a sibling
@@ -331,7 +331,89 @@ export interface DeployResult {
   ironProxy: { ready: boolean; missing: string[] };
   // What the deploy set up on the box this time; empty when it already had everything.
   prerequisites: string[];
+  /**
+   * What fills the disk, in numbers and a status only, never a path: this result is printed to the
+   * public deploy log, and the paths are in the report file (root:ubuntu 0640) and the journal. 'ok'
+   * means the report was written and every probe of the sandbox was refused; 'unconfined' means one
+   * got through; 'failed' means the unit or the measuring failed; 'stale' means the report on disk is
+   * older than this deploy.
+   */
+  diskReport: DiskReportSummary;
 }
+
+export const DISK_REPORT_DIRECTORY = join(RELEASES, 'disk-report');
+export const DISK_REPORT_FILE = join(DISK_REPORT_DIRECTORY, 'report.json');
+const DISK_REPORT_SCRIPT = join('scripts', 'server', 'disk-report.ts');
+// Longer than the start script's own deadline of (RUNTIME_SECONDS + 60) s, which is itself longer than
+// the unit's RuntimeMaxSec, so systemd ends the unit first and the start script second.
+const DISK_REPORT_DEADLINE_MS = 1_000_000;
+
+export interface DiskReportSummary {
+  status: 'ok' | 'unconfined' | 'failed' | 'stale';
+  measuredAt: string;
+  usedBytes: number;
+  countedBytes: number;
+  openDeletedBytes: number;
+  gapBytes: number;
+  refused: number;
+  attempts: number;
+}
+
+const DISK_STATUSES = new Set(['ok', 'unconfined', 'failed']);
+
+/** The summary of a report as read from disk. Pure, and it cannot throw whatever the file holds. */
+export const diskReportOf = (report: unknown, deployStartedAt: Date, ran: boolean): DiskReportSummary => {
+  const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
+  const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  const fields = record(report);
+  const attempts = Array.isArray(fields.attempts) ? (fields.attempts as unknown[]) : [];
+  // Only a time reaches the deploy's output, which is public: anything else in this field becomes ''.
+  const claimed = typeof fields.measuredAt === 'string' ? fields.measuredAt : '';
+  const measuredAt = claimed.length <= 40 && !Number.isNaN(Date.parse(claimed)) ? claimed : '';
+  const measured = Date.parse(measuredAt);
+  const reported = typeof fields.status === 'string' && DISK_STATUSES.has(fields.status) ? (fields.status as DiskReportSummary['status']) : 'failed';
+  const status: DiskReportSummary['status'] = !ran || Number.isNaN(measured) ? 'failed' : measured < deployStartedAt.getTime() ? 'stale' : reported;
+  return {
+    status,
+    measuredAt,
+    usedBytes: number(record(fields.filesystem).usedBytes),
+    countedBytes: number(fields.countedBytes),
+    openDeletedBytes: number(record(fields.openDeleted).bytes),
+    gapBytes: number(fields.gapBytes),
+    refused: attempts.filter(entry => record(entry).refused === true).length,
+    attempts: attempts.length,
+  };
+};
+
+// Run after the prune, and it cannot throw: a deploy that published is a success whatever the disk
+// report does. The release's own disk-report.ts starts the confined unit and waits for it; it is run
+// as a child, never imported, and nothing it says reaches the deploy's output, which is public.
+const measureDisk = (release: string, startedAt: Date): DiskReportSummary => {
+  let ran = false;
+  try {
+    mkdirSync(DISK_REPORT_DIRECTORY, { recursive: true, mode: 0o750 });
+    run('chown', ['root:ubuntu', DISK_REPORT_DIRECTORY]);
+    chmodSync(DISK_REPORT_DIRECTORY, 0o750);
+    execFileSync(process.execPath, [join(release, DISK_REPORT_SCRIPT), '--start'], { stdio: 'ignore', timeout: DISK_REPORT_DEADLINE_MS });
+    ran = true;
+  } catch {
+    // The status below says 'failed'; the reason is in the journal, where a path may be.
+  }
+  return diskReportOf(readDiskReport(DISK_REPORT_FILE), startedAt, ran);
+};
+
+/**
+ * The parsed report, or null. Only a regular file is read: a FIFO or a device in its place would block
+ * the deploy or feed it without end. No report, or not one that parses, makes the summary 'failed'.
+ */
+export const readDiskReport = (path: string): unknown => {
+  try {
+    if (!lstatSync(path).isFile()) return null;
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+};
 
 // Sealed envelopes are opened here because this is already root, already gated by origin/main, and
 // already the only thing a merge can change. Four properties matter and each is deliberate:
@@ -524,6 +606,7 @@ export const ensureNoSwap = (files: SwapFiles = SWAP_FILES, swapoff = (): void =
 };
 
 export const deploy = async (): Promise<DeployResult> => {
+  const startedAt = new Date();
   const prerequisites = [...ensureNoSwap(), ...ensurePrerequisites()];
   const sha = fetchMainTip();
   const release = releaseDirectory(sha);
@@ -632,6 +715,7 @@ export const deploy = async (): Promise<DeployResult> => {
       executors: { ready: [], waiting: [] },
       ironProxy: { ready: false, missing: [] },
       prerequisites,
+      diskReport: diskReportOf(null, startedAt, false),
     };
     if (result.proxyRevision !== sha) refuse(`the proxy answers as ${result.proxyRevision}, published ${sha}`);
     if (result.servedBuildId !== buildId) refuse(`mission control serves build ${result.servedBuildId}, built ${buildId}`);
@@ -658,6 +742,7 @@ export const deploy = async (): Promise<DeployResult> => {
       // A deploy that published is a success even if it could not tidy up an old directory.
       console.error(`could not remove an old release: ${(error as Error).message}`);
     }
+    result.diskReport = measureDisk(release, startedAt);
     return result;
   } catch (error) {
     rollBack();
