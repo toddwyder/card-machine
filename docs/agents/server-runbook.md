@@ -14,9 +14,9 @@ The shared key wrapper and the Linear CLI are gone with the old machine. Command
 
 ## Starting a card
 
-Cards are stopped for the rebuild (Todd, 4 Dec). Start stays on mission control but says cards are stopped and starts nothing until PR 9 wires it to the `cardRun` workflow. No script, timer or workflow starts a card.
+Cards are stopped for the rebuild (Todd, 4 Dec). Start stays on mission control but says cards are stopped and starts nothing. The old stage runner is gone: `machine/launcher.ts` is how a card starts, run by hand with `--run-dir` until Start is wired to it. A run is one stock Mastra Code session told to follow pstack on the card, and the launcher keeps only the thread and its unit in `run.json`, so a crash continues the same thread.
 
-There is no run record and no Run view in this build. PR 9 adds the workflow and PR 11 adds the read-only Run view.
+There is no Run view in this build. PR 9 adds the workflow for Start and PR 11 adds the read-only Run view.
 
 ## Mission control
 
